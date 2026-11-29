@@ -29,5 +29,5 @@
 - [x] 5.1a 回收面（后端）：sub2api `DELETE /api/v1/admin/api-keys/:id`（admin，跳过 owner）；packs 部署失败/无法全量绑键时补偿删除已铸键。验证：现网删除探针 key 391 成功；facet pod 内含 deleteUserApiKey（2+1）。
 - [ ] 5.1b 轮换/清理 UI：列出某部署者的 auto 键并按前缀清理孤儿（`wanxing:<pack>:<agent>`）。验证：一个可执行入口 + 干跑清单。
 - [ ] 5.2 铸键端点专用 scope（当前依赖 admin 凭据的整体权限）。
-- [ ] 5.4 fleet 台账漂移护栏：runner 钉节点后 mesh IP 变化 / base_url 手写会再次打错主机（本次 405 的根因）。需要一条「台账 base_url 与实际 hostIP 对账」的巡检。
+- [x] 5.4 fleet 台账漂移护栏：改为部署仓 `AGENT_RUNNER_ROWS` env 声明、facet/platform 启动 upsert（非法 JSON 只 warn）。验证：facet 现网镜像含该解析（4 处），台账三行 base_url/span 与声明一致（serving=100.64.0.9 span64）。
 - [x] 5.3 端口容量：serving runner 32 槽用尽，已 span→64（runner env + facet 台账行同步）。按 2026-10-31 注释，直接抬 span 会让「无 override 的老条目」规划空间不可信（registry 504）；需先给全部条目回填 port_override（以实际在绑端口为准），再抬 span，或新增第二台 serving runner（不同 fleet id + 不同节点）。验证：一笔新部署成功落位（见 4.2）。
