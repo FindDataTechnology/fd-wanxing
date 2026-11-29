@@ -1442,6 +1442,16 @@ test("cloud billing: compute is charged by actual CPU seconds, not wall minutes"
   assert.equal(h.sub.adjustCalls[0].amountUsd, 0.0000166, "2 CPU-seconds × $0.0000083, minute rate 0");
 });
 
+test("cloud billing: a zero-amount turn settles without a subtract(0) that would suspend the caller", async () => {
+  // No minute fee + usage not reported → $0. The billing plane must not be
+  // asked to move zero (it refuses, and the failure ladder suspends callers).
+  const h = shareHarness({ config: { ratePerMin: 0 } });
+  const row = h.core.recordUsage({ caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 30_000, outcome: "ok" });
+  assert.equal(await h.core.trySettle(row), true);
+  assert.equal(h.sub.adjustCalls.length, 0, "no billing-plane call for $0");
+  assert.equal(h.store.usageGet(row.id).settlement_status, "settled");
+});
+
 test("share 2.3 plan, mission, chat, self-call, waived, and unresolved rows never share", async () => {
   const h = shareHarness();
   // Plan row settles locally.

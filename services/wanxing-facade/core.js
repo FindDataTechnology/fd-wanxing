@@ -535,6 +535,17 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     // rate. Waiting on the model is not charged — this is the fairness fix.
     const cpuUsd = Number((cpuSecondsOf(row) * cfg.cpuRateUsd).toFixed(10));
     const amount = Number((serviceUsd + tokenUsd + cpuUsd).toFixed(8));
+    // Zero-amount resource billing: with no minute fee, a turn whose usage was
+    // never reported (no tokens, no CPU) computes to $0. Asking the billing
+    // plane to subtract 0 is an upstream refusal and used to walk the failure
+    // ladder into a caller suspension. Nothing to move = the mark IS the
+    // settlement (the same rule waived rows already follow).
+    if (!(amount > 0)) {
+      store.usageMarkSettled(row.id);
+      store.clearCaller(row.callerId);
+      await creditShare(row);
+      return true;
+    }
     try {
       await sub2api.adjustBalance({
         userId: row.callerId,
