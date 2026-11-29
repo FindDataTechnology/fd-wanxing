@@ -169,20 +169,23 @@ function StatementCard() {
             套餐结算 <b>{stmt.usage?.planMinutes ?? 0}</b> 分钟（{stmt.usage?.planTurns ?? 0} 回合） · 余额路径 <b>{stmt.usage?.legacyMinutes ?? 0}</b> 分钟（{stmt.usage?.legacyTurns ?? 0} 回合）
           </div>
           <div data-testid="my-statement-resources">
-            {stmt.usage?.apiMeasuredTurns > 0 ? (() => {
-              const inTok = stmt.usage.apiTokensIn ?? 0;
-              const outTok = stmt.usage.apiTokensOut ?? 0;
+            {(() => {
+              const inTok = stmt.usage?.apiTokensIn ?? 0;
+              const outTok = stmt.usage?.apiTokensOut ?? 0;
+              const tokMeasured = (stmt.usage?.apiMeasuredTurns ?? 0) > 0;
+              const cpuMs = stmt.usage?.cpuMs ?? 0;
+              const cpuMeasured = (stmt.usage?.cpuMeasuredTurns ?? 0) > 0;
+              if (!tokMeasured && !cpuMeasured) return <>资源读数：尚无 token / CPU 回传（上游未提供）——不计为零。</>;
               const min = (stmt.usage.planMinutes ?? 0) + (stmt.usage.legacyMinutes ?? 0);
               return (
                 <>
-                  资源读数：<b>{fmtTok(inTok + outTok)}</b> tokens（入 {fmtTok(inTok)} · 出 {fmtTok(outTok)}）
-                  {" · "}{stmt.usage.apiMeasuredTurns} 回有读数
-                  {min > 0 && <> · 每计费分钟 <b>{fmtTok((inTok + outTok) / min)}</b> tokens</>}
+                  {tokMeasured && <>tokens <b>{fmtTok(inTok + outTok)}</b>（入 {fmtTok(inTok)} · 出 {fmtTok(outTok)}）</>}
+                  {tokMeasured && cpuMeasured && " · "}
+                  {cpuMeasured && <>CPU <b>{(cpuMs / 1000).toFixed(1)}s</b></>}
+                  {tokMeasured && min > 0 && <> · 每计费分钟 <b>{fmtTok((inTok + outTok) / min)}</b> tokens</>}
                 </>
               );
-            })() : (
-              <>资源读数：尚无 token 回传（上游未提供）——不计为零。</>
-            )}
+            })()}
             <div className="text-[11px] text-slate-400 mt-0.5">Token 是该回合的真实资源消耗，用于校准单价；当前账单仍按计费分钟结算。</div>
           </div>
         </div>

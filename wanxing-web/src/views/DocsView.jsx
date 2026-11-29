@@ -1,7 +1,7 @@
 // The integration one-pager, in-site (docs/wanxing-serving-api.md is the
 // source of truth; this page carries the caller essentials).
 import { A2aSample, ClusterA2aSample, WANXING_BASE } from "../components/A2aSample.jsx";
-import { usePublicStatus, rateCaliber, tokenCaliber } from "../components/StatusStrip.jsx";
+import { usePublicStatus, rateCaliber, tokenCaliber, cpuCaliber } from "../components/StatusStrip.jsx";
 
 const ERRORS = [
   ["401", "INVALID_KEY / UNRESOLVED_KEY", "键形状错 / 键无法解析到账号"],
@@ -21,6 +21,7 @@ export function DocsView() {
   const status = usePublicStatus();
   const rate = rateCaliber(status);
   const token = tokenCaliber(status);
+  const cpu = cpuCaliber(status);
   return (
     <div className="space-y-8 text-sm leading-relaxed">
       <section>
@@ -111,8 +112,9 @@ export function DocsView() {
       <section>
         <h2 className="font-semibold mb-2">计费口径</h2>
         <ul className="list-disc pl-5 space-y-1 text-slate-600 dark:text-slate-400">
-          <li><b>API 车道（A2A）</b>：按回合时长计费，分钟向上取整 × 档位单价{rate ? <>（当前 <span className="font-mono">{rate.text}</span>）</> : ""}，回合结束即时结算到你的调用键。</li>
+          <li><b>API 车道（A2A）</b>：按该回合的实际资源结算——模型 token 用量{token && !token.included ? <>（{token.text}）</> : ""} + 实际 CPU 秒{cpu ? <>（{cpu.text}）</> : ""}{rate?.text ? <>，另有分钟费 <span className="font-mono">{rate.text}</span></> : "；没有平摊的分钟费"}。回合结束即时结算到你的调用键。</li>
           <li><b>模型 token</b>：{token ? (token.included ? "已含在分钟价内，不另计——分钟单价即你为算力与模型消耗支付的全部。" : <>{token.text}，按该回合实际 token 用量穿透结算；该部分全额回收给部署者，平台不在 token 上加价。</>) : "读数暂不可用，以计费面板为准。"}</li>
+          <li><b>计算资源（CPU）</b>：{cpu ? `${cpu.text}，按回合实际 CPU 秒计费。` : "读数暂不可用。"}等待模型的时间不消耗 CPU，因此不产生这笔费用——这是对短、轻回合更公平的地方。常驻内存与存储另按资源计，见部署者账单。</li>
           <li><b>对话 / 嵌入车道</b>：访客免费——平台补贴基线内不计费，超出后用主人池或自带调用键。</li>
           <li><b>失败回合</b>：不计费（仍记账，对账可查）。费率取自结算面自身的生效单价（当前{rate ? ` ${rate.text}` : "读数暂不可用"}），以
             <a className="underline" href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer">计费面板</a>

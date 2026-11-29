@@ -59,7 +59,11 @@ export function statusLine(data) {
 export function rateCaliber(data) {
   const r = data?.rate;
   if (!r || r.stale || !Number.isFinite(r.per_min_usd)) return null;
-  return { perMinUsd: r.per_min_usd, text: `$${r.per_min_usd.toFixed(2)} / 分钟` };
+  // 0 = no flat per-minute fee (pure resource billing) — a real answer, shown
+  // as "no flat fee" rather than "$0.00/min".
+  return r.per_min_usd > 0
+    ? { perMinUsd: r.per_min_usd, text: `$${r.per_min_usd.toFixed(2)} / 分钟` }
+    : { perMinUsd: 0, text: null };
 }
 
 /**
@@ -73,6 +77,13 @@ export function tokenCaliber(data) {
   return r.per_token_usd > 0
     ? { included: false, perTokenUsd: r.per_token_usd, text: `$${(r.per_token_usd * 1_000_000).toFixed(2)} / 1M tokens` }
     : { included: true, perTokenUsd: 0, text: "已含在分钟价内" };
+}
+
+/** Compute price (cloud-style), per CPU-hour for readability. */
+export function cpuCaliber(data) {
+  const r = data?.cpu_rate;
+  if (!r || r.stale || !Number.isFinite(r.per_cpu_sec_usd)) return null;
+  return { perCpuSecUsd: r.per_cpu_sec_usd, text: `$${(r.per_cpu_sec_usd * 3600).toFixed(3)} / CPU 小时` };
 }
 
 export function StatusStrip() {

@@ -274,6 +274,7 @@ export function createA2aFace({
   settlementPending = null, // () → { count, usd } | null (wanxing-first-visitor 3.1): usage-ledger pending settlements, for the curated public status aggregate only
   ratePerMin = null, // number | null: the effective API-lane settlement rate (USD/min), surfaced publicly so cost is verifiable (wanxing-vision-program P0)
   tokenRateUsd = null, // number | null: the model pass-through rate (USD/token); 0 = included in the minute price (wanxing resource billing)
+  cpuRateUsd = null, // number | null: compute pass-through rate (USD/CPU-second) (cloud-style billing)
   upstreamFetch = fetch, // injection seam for tests
   // Curation + activity signals for the catalog (add-catalog-facets):
   // packsBrowseFetch returns the facet packs browse rows ({id, category,
@@ -1086,6 +1087,10 @@ export function createA2aFace({
         token_rate: Number.isFinite(tokenRateUsd)
           ? { per_token_usd: tokenRateUsd, currency: "USD", source: "wanxing model pass-through", stale: false }
           : { per_token_usd: null, currency: "USD", source: "wanxing model pass-through", stale: true },
+        // Compute pass-through (cloud-style): the turn's actual CPU seconds.
+        cpu_rate: Number.isFinite(cpuRateUsd)
+          ? { per_cpu_sec_usd: cpuRateUsd, currency: "USD", source: "wanxing compute rate", stale: false }
+          : { per_cpu_sec_usd: null, currency: "USD", source: "wanxing compute rate", stale: true },
       });
     });
 

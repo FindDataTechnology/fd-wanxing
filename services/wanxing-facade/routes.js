@@ -362,6 +362,7 @@ export function registerWanxingRoutes(app, {
     // can state what serving costs (wanxing-vision-program P0).
     ratePerMin: core.config.ratePerMin,
     tokenRateUsd: core.config.tokenRateUsd,
+    cpuRateUsd: core.config.cpuRateUsd,
     // Caller preferences (add-caller-preferences): the derived external
     // context carries the caller's reap window; a finished turn fires the
     // caller's completion callback (fire-and-forget, beside settlement).

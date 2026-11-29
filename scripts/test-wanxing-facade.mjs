@@ -467,7 +467,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   // faceHarness builds the face without settlementPending; rebuild with it.
   const sub = stubSub2api();
   const store = freshStore();
-  const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100, tokenRateUsd: 0.0001 } });
+  const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100, tokenRateUsd: 0.0001, cpuRateUsd: 0.0000083 } });
   const defaultEntry = {
     name: "SpiderHeal", description: "repairs spiders", version: "3", visibility: "public",
     capabilities: { streaming: true }, skills: [], tags: ["ops"], metadata: {},
@@ -482,6 +482,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
     settlementPending: () => ({ count: 2, usd: 0.4 }),
     ratePerMin: core.config.ratePerMin,
     tokenRateUsd: core.config.tokenRateUsd,
+    cpuRateUsd: core.config.cpuRateUsd,
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
   });
   const app = express();
@@ -497,6 +498,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   // state what serving costs instead of "unpublished".
   assert.deepEqual(r.body.rate, { per_min_usd: 0.1, currency: "USD", source: "wanxing settlement rate", stale: false });
   assert.deepEqual(r.body.token_rate, { per_token_usd: 0.0001, currency: "USD", source: "wanxing model pass-through", stale: false });
+  assert.deepEqual(r.body.cpu_rate, { per_cpu_sec_usd: 0.0000083, currency: "USD", source: "wanxing compute rate", stale: false });
   assert.match(r.headers.get("cache-control") ?? "", /max-age=60/);
   assert.equal(JSON.stringify(r.body).includes("100.64"), false, "no internal addresses leak");
   // A failing source degrades that aggregate to stale, never 500s the payload.
@@ -520,6 +522,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   // No rate supplied → stale, never a fabricated number.
   assert.deepEqual(r2.body.rate, { per_min_usd: null, currency: "USD", source: "wanxing settlement rate", stale: true });
   assert.deepEqual(r2.body.token_rate, { per_token_usd: null, currency: "USD", source: "wanxing model pass-through", stale: true });
+  assert.deepEqual(r2.body.cpu_rate, { per_cpu_sec_usd: null, currency: "USD", source: "wanxing compute rate", stale: true });
   await new Promise((res) => { server.close(res); server2.close(res); });
 });
 
@@ -1424,6 +1427,19 @@ test("resource billing: a 0 token rate keeps the legacy minute-only amount", asy
   assert.equal(await h.core.trySettle(row), true);
   assert.equal(h.sub.adjustCalls[0].amountUsd, 0.1, "no token rate → unchanged");
   assert.equal(h.store.earningsGet(row.id).amountUsd, 0.07);
+});
+
+test("cloud billing: compute is charged by actual CPU seconds, not wall minutes", async () => {
+  // The fairness point: a turn that waits on the model burns almost no CPU.
+  // 30 wall-seconds at 2 CPU-seconds costs 2 × $0.0000083, not a minute fee.
+  const h = shareHarness({ config: { ratePerMin: 0, cpuRateUsd: 0.0000083 } });
+  const row = h.core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 30_000, outcome: "ok",
+    usage: { cpu_ms: 2000 },
+  });
+  assert.equal(row.minutesBilled, 1, "minutes are still recorded for the audit trail");
+  assert.equal(await h.core.trySettle(row), true);
+  assert.equal(h.sub.adjustCalls[0].amountUsd, 0.0000166, "2 CPU-seconds × $0.0000083, minute rate 0");
 });
 
 test("share 2.3 plan, mission, chat, self-call, waived, and unresolved rows never share", async () => {

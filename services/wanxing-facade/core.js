@@ -19,6 +19,7 @@ const numOrNull = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Numb
 // Billed tokens = input + output (the same 合计口径 the runner's own meter
 // uses; cache counters are informational and never double-counted here).
 const tokenCountOf = (row) => (numOrNull(row.tokensIn ?? row.tokens_in) ?? 0) + (numOrNull(row.tokensOut ?? row.tokens_out) ?? 0);
+const cpuSecondsOf = (row) => (numOrNull(row.cpuMs ?? row.cpu_ms) ?? 0) / 1000;
 
 export function maskKey(key) {
   const s = String(key || "");
@@ -76,6 +77,10 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     // the caller and credited straight back to the deployer (whose key already
     // paid the provider). 0 = off, the pre-resource-billing behavior.
     tokenRateUsd: Math.max(0, Number(config.tokenRateUsd ?? process.env.WANXING_RATE_PER_TOKEN_USD ?? 0) || 0),
+    // Compute pass-through (cloud-style): USD per CPU-second the turn actually
+    // ran. Fair to short/cheap turns — a turn waiting on the model burns almost
+    // no CPU and is charged almost nothing. $0.0000083/s ≈ $0.03/core-hour.
+    cpuRateUsd: Math.max(0, Number(config.cpuRateUsd ?? process.env.WANXING_RATE_PER_CPU_SEC ?? 0) || 0),
     rpmMax: config.rpmMax ?? Number(process.env.WANXING_RPM_MAX ?? 30),
     keyCacheTtlMs: config.keyCacheTtlMs ?? 60_000,
     negCacheTtlMs: config.negCacheTtlMs ?? 15_000,
@@ -324,6 +329,8 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
             tokensOut: numOrNull(usage.output_tokens),
             cacheReadTokens: numOrNull(usage.cache_read_tokens),
             cacheWriteTokens: numOrNull(usage.cache_write_tokens),
+            cpuMs: numOrNull(usage.cpu_ms),
+            memMbMs: numOrNull(usage.mem_mb_ms),
           }
         : {}),
       ...(missionId ? { missionId } : {}),
@@ -386,9 +393,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       const serviceRevenue = Number((row.minutesBilled * row.rateUsd).toFixed(4));
       // Model pass-through goes back to the deployer in full (their key paid
       // the provider); the commission applies only to the service fee.
-      const tokenCost = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(6));
-      const revenue = Number((serviceRevenue + tokenCost).toFixed(4));
-      const amount = Number((tokenCost + serviceRevenue * (1 - cfg.shareCommission)).toFixed(4));
+      const tokenCost = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(10));
+      const cpuCost = Number((cpuSecondsOf(row) * cfg.cpuRateUsd).toFixed(10));
+      const revenue = Number((serviceRevenue + tokenCost + cpuCost).toFixed(4));
+      // Deployer gets the model pass-through back; compute (cpu) is platform
+      // cost and stays with the platform. Commission applies to service only.
+      const amount = Number((tokenCost + serviceRevenue * (1 - cfg.shareCommission)).toFixed(8));
       if (!(amount > 0)) return false;
       store.earningsInsertOrIgnore({
         usageId: row.id, deployerUserId: deployer.userId, deployerEmail: deployer.email,
@@ -520,8 +530,11 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     // deployer's key already paid the provider, so creditShare hands this
     // component straight back — the platform earns on minutes, not tokens.
     // 0 rate = the pre-resource-billing amount, unchanged.
-    const tokenUsd = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(6));
-    const amount = Number((serviceUsd + tokenUsd).toFixed(4));
+    const tokenUsd = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(10));
+    // Actual compute (cloud-style): CPU-seconds the turn ran, at the core-second
+    // rate. Waiting on the model is not charged — this is the fairness fix.
+    const cpuUsd = Number((cpuSecondsOf(row) * cfg.cpuRateUsd).toFixed(10));
+    const amount = Number((serviceUsd + tokenUsd + cpuUsd).toFixed(8));
     try {
       await sub2api.adjustBalance({
         userId: row.callerId,

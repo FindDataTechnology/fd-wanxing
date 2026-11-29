@@ -13,7 +13,7 @@
 // sentence, never to a skeleton, an error banner, or a blank page.
 import { useEffect, useState } from "react";
 import { A2aSample } from "../components/A2aSample.jsx";
-import { usePublicStatus, statusReadouts, rateCaliber, tokenCaliber } from "../components/StatusStrip.jsx";
+import { usePublicStatus, statusReadouts, rateCaliber, tokenCaliber, cpuCaliber } from "../components/StatusStrip.jsx";
 import { AgentCard } from "./CatalogView.jsx";
 
 const LANDING_CARDS = 6;
@@ -67,6 +67,7 @@ export function IntroView() {
   const status = usePublicStatus();
   const rate = rateCaliber(status);
   const token = tokenCaliber(status);
+  const cpu = cpuCaliber(status);
   return (
     <div className="space-y-10 text-sm leading-relaxed">
       <section className="space-y-6 py-6">
@@ -128,7 +129,7 @@ export function IntroView() {
             <tbody className="text-slate-600 dark:text-slate-400">
               <tr className="border-b border-slate-100 dark:border-slate-900">
                 <td className="py-2 px-4">API 调用（A2A 车道）</td>
-                <td className="py-2 px-4">按回合时长计费，分钟向上取整 × 档位单价；回合结束即时结算到你的调用键。</td>
+                <td className="py-2 px-4">按该回合的实际资源结算：模型 token 用量 + 实际 CPU 秒；没有平摊的分钟费，回合结束即时结算到你的调用键。</td>
               </tr>
               <tr className="border-b border-slate-100 dark:border-slate-900">
                 <td className="py-2 px-4">网页对话（对话/嵌入车道）</td>
@@ -142,10 +143,14 @@ export function IntroView() {
                 <td className="py-2 px-4">具体费率</td>
                 <td className="py-2 px-4" data-testid="billing-rate">
                   {rate ? (
-                    <>
-                      <span className="font-mono font-semibold">{rate.text}</span>
-                      （按分钟向上取整，回合结束即时结算到调用键）
-                    </>
+                    rate.text ? (
+                      <>
+                        <span className="font-mono font-semibold">{rate.text}</span>
+                        （按分钟向上取整，回合结束即时结算到调用键）
+                      </>
+                    ) : (
+                      "无平摊分钟费——按该回合实际消耗的 token 与 CPU 结算"
+                    )
                   ) : (
                     "费率读数暂不可用"
                   )}
@@ -162,6 +167,12 @@ export function IntroView() {
                       ? "已含在分钟价内，不另计"
                       : `${token.text}（按实际用量穿透，部署者全额回收该部分）`
                     : "读数暂不可用"}
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 px-4">计算资源</td>
+                <td className="py-2 px-4" data-testid="billing-cpu-rate">
+                  {cpu ? `${cpu.text}，按回合实际 CPU 秒计费；等待模型的时间几乎不耗 CPU，也几乎不计费。` : "读数暂不可用"}
                 </td>
               </tr>
             </tbody>

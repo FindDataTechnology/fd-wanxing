@@ -728,6 +728,8 @@ test("rateCaliber: 公布费率，缺读数时诚实为空而不是编数字", a
   assert.equal(rateCaliber({ rate: { per_min_usd: 0.1, stale: true } }), null);
   assert.equal(rateCaliber({}), null);
   assert.equal(rateCaliber(null), null);
+  // 0 = no flat minute fee (pure resource billing): a real answer, text null.
+  assert.deepEqual(rateCaliber({ rate: { per_min_usd: 0, stale: false } }), { perMinUsd: 0, text: null });
 });
 
 test("tokenCaliber: 0 费率=已含在分钟价内，正费率按 1k tokens 展示，缺读数=null", async () => {
@@ -745,4 +747,14 @@ test("tokenCaliber: 0 费率=已含在分钟价内，正费率按 1k tokens 展�
   assert.equal(tokenCaliber({ token_rate: { per_token_usd: 0.00000027, stale: false } }).text, "$0.27 / 1M tokens");
   assert.equal(tokenCaliber({ token_rate: { per_token_usd: 0.0001, stale: true } }), null);
   assert.equal(tokenCaliber({}), null);
+});
+
+test("cpuCaliber: 计算按 CPU 小时展示，缺读数=null", async () => {
+  const { cpuCaliber } = await import("../src/components/StatusStrip.jsx");
+  assert.deepEqual(cpuCaliber({ cpu_rate: { per_cpu_sec_usd: 0.0000083, stale: false } }), {
+    perCpuSecUsd: 0.0000083,
+    text: "$0.030 / CPU 小时",
+  });
+  assert.equal(cpuCaliber({ cpu_rate: { per_cpu_sec_usd: null, stale: true } }), null);
+  assert.equal(cpuCaliber({}), null);
 });

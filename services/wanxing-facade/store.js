@@ -162,6 +162,10 @@ export function createWanxingStore({ file }) {
   if (!usageCols.has("tokens_out")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN tokens_out INTEGER`);
   if (!usageCols.has("cache_read_tokens")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cache_read_tokens INTEGER`);
   if (!usageCols.has("cache_write_tokens")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cache_write_tokens INTEGER`);
+  // Compute facts (cloud-style billing): the turn's CPU ms and working-set
+  // MB-ms, measured by the runner. NULL = unmeasured, never zero.
+  if (!usageCols.has("cpu_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cpu_ms INTEGER`);
+  if (!usageCols.has("mem_mb_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN mem_mb_ms REAL`);
 
   // Host allowance (D6): one one-time minute cap per agent, set and adjusted
   // by that deployment's deployer (or ops). Used minutes derive from the
@@ -513,9 +517,9 @@ export function createWanxingStore({ file }) {
     },
     // ── Usage ledger ────────────────────────────────────────────────────────
     usageInsert(row) {
-      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null);
+      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null);
     },
     // Cluster linkage read (add-cluster-service-unit): the member rows of one
     // composite call, in start order. Read-only today — the grouping view
@@ -705,7 +709,9 @@ export function createWanxingStore({ file }) {
         COALESCE(SUM(CASE WHEN tokens_in IS NOT NULL AND tokens_out IS NOT NULL THEN 1 ELSE 0 END), 0) AS measuredTurns,
         COALESCE(SUM(CASE WHEN channel = 'api' THEN tokens_in ELSE 0 END), 0) AS apiTokensIn,
         COALESCE(SUM(CASE WHEN channel = 'api' THEN tokens_out ELSE 0 END), 0) AS apiTokensOut,
-        COALESCE(SUM(CASE WHEN channel = 'api' AND tokens_in IS NOT NULL AND tokens_out IS NOT NULL THEN 1 ELSE 0 END), 0) AS apiMeasuredTurns
+        COALESCE(SUM(CASE WHEN channel = 'api' AND tokens_in IS NOT NULL AND tokens_out IS NOT NULL THEN 1 ELSE 0 END), 0) AS apiMeasuredTurns,
+        COALESCE(SUM(cpu_ms), 0) AS cpuMs,
+        COALESCE(SUM(CASE WHEN cpu_ms IS NOT NULL THEN 1 ELSE 0 END), 0) AS cpuMeasuredTurns
         FROM wanxing_usage WHERE caller_id = ?`).get(Number(userId));
       return r;
     },
