@@ -1,6 +1,7 @@
 // The integration one-pager, in-site (docs/wanxing-serving-api.md is the
 // source of truth; this page carries the caller essentials).
 import { A2aSample, ClusterA2aSample, WANXING_BASE } from "../components/A2aSample.jsx";
+import { usePublicStatus, rateCaliber } from "../components/StatusStrip.jsx";
 
 const ERRORS = [
   ["401", "INVALID_KEY / UNRESOLVED_KEY", "键形状错 / 键无法解析到账号"],
@@ -17,6 +18,7 @@ const ERRORS = [
 ];
 
 export function DocsView() {
+  const rate = rateCaliber(usePublicStatus());
   return (
     <div className="space-y-8 text-sm leading-relaxed">
       <section>
@@ -25,7 +27,8 @@ export function DocsView() {
           以外部账号调用萬星 Agent 服务：A2A 原生（JSON-RPC 2.0 over HTTP），
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/send</code>同步 /
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/stream</code>SSE。
-          鉴权用你在计费面板自铸的调用键（Bearer），按时长计费、分钟向上取整。
+          鉴权用你在计费面板自铸的调用键（Bearer），按分钟计费、分钟向上取整
+          {rate ? <>（当前生效费率 <span className="font-mono font-semibold" data-testid="billing-rate">{rate.text}</span>）</> : "（费率读数暂不可用，见计费面板）"}。
         </p>
         <div className="mt-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs">
           <span className="font-semibold">服务地址</span>：<code className="font-mono">{WANXING_BASE}</code>
@@ -106,11 +109,11 @@ export function DocsView() {
       <section>
         <h2 className="font-semibold mb-2">计费口径</h2>
         <ul className="list-disc pl-5 space-y-1 text-slate-600 dark:text-slate-400">
-          <li><b>API 车道（A2A）</b>：按回合时长计费，分钟向上取整 × 档位单价，回合结束即时结算到你的调用键。</li>
+          <li><b>API 车道（A2A）</b>：按回合时长计费，分钟向上取整 × 档位单价{rate ? <>（当前 <span className="font-mono">{rate.text}</span>）</> : ""}，回合结束即时结算到你的调用键。</li>
           <li><b>对话 / 嵌入车道</b>：访客免费——平台补贴基线内不计费，超出后用主人池或自带调用键。</li>
-          <li><b>失败回合</b>：不计费（仍记账，对账可查）。费率不在本页发明——以
+          <li><b>失败回合</b>：不计费（仍记账，对账可查）。费率取自结算面自身的生效单价（当前{rate ? ` ${rate.text}` : "读数暂不可用"}），以
             <a className="underline" href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer">计费面板</a>
-            的实际结算为准，或联系运营询价。</li>
+            的实际结算为准。</li>
         </ul>
       </section>
 

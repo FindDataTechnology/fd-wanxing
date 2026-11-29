@@ -717,3 +717,15 @@ test("StatsView 的每一路统计请求都检查 r.ok", async () => {
   const bare = src.match(/authFetch\([^)]*\)\.then\(\(r\) =>\s*r\.json\(\)\)/g) || [];
   assert.equal(bare.length, 0, `发现 ${bare.length} 处裸 fetch→json（错误体会被当数据）`);
 });
+
+test("rateCaliber: 公布费率，缺读数时诚实为空而不是编数字", async () => {
+  const { rateCaliber } = await import("../src/components/StatusStrip.jsx");
+  assert.deepEqual(rateCaliber({ rate: { per_min_usd: 0.1, stale: false } }), {
+    perMinUsd: 0.1,
+    text: "$0.10 / 分钟",
+  });
+  assert.equal(rateCaliber({ rate: { per_min_usd: null, stale: true } }), null);
+  assert.equal(rateCaliber({ rate: { per_min_usd: 0.1, stale: true } }), null);
+  assert.equal(rateCaliber({}), null);
+  assert.equal(rateCaliber(null), null);
+});

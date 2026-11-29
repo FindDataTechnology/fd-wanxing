@@ -49,6 +49,19 @@ export function statusLine(data) {
   return rows.map((r) => (r.label === "近 7 天回合" ? `近 7 天 ${r.value} 回合` : `${r.value} ${r.label}`)).join(" · ");
 }
 
+/**
+ * The published API-lane settlement rate, already formatted. Returns null when
+ * the payload has no finite rate (not loaded / failed / stale) — callers show an
+ * honest "unreadable" line rather than a fabricated number or "unpublished"
+ * (wanxing-vision-program P0). The backend sources it from the same rate the
+ * settlement path bills with, so the page cannot drift from the ledger.
+ */
+export function rateCaliber(data) {
+  const r = data?.rate;
+  if (!r || r.stale || !Number.isFinite(r.per_min_usd)) return null;
+  return { perMinUsd: r.per_min_usd, text: `$${r.per_min_usd.toFixed(2)} / 分钟` };
+}
+
 export function StatusStrip() {
   const data = usePublicStatus();
   const live = statusReadouts(data).length > 0;

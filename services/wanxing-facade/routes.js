@@ -357,6 +357,10 @@ export function registerWanxingRoutes(app, {
         usd: Number(rows.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0).toFixed(4)),
       };
     },
+    // The effective API-lane rate the settlement path actually uses (same
+    // cfg the core bills with) — published on the status endpoint so the web
+    // can state what serving costs (wanxing-vision-program P0).
+    ratePerMin: core.config.ratePerMin,
     // Caller preferences (add-caller-preferences): the derived external
     // context carries the caller's reap window; a finished turn fires the
     // caller's completion callback (fire-and-forget, beside settlement).

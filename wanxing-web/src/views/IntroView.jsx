@@ -13,7 +13,7 @@
 // sentence, never to a skeleton, an error banner, or a blank page.
 import { useEffect, useState } from "react";
 import { A2aSample } from "../components/A2aSample.jsx";
-import { usePublicStatus, statusReadouts } from "../components/StatusStrip.jsx";
+import { usePublicStatus, statusReadouts, rateCaliber } from "../components/StatusStrip.jsx";
 import { AgentCard } from "./CatalogView.jsx";
 
 const LANDING_CARDS = 6;
@@ -64,6 +64,7 @@ function LandingAgents() {
 }
 
 export function IntroView() {
+  const rate = rateCaliber(usePublicStatus());
   return (
     <div className="space-y-10 text-sm leading-relaxed">
       <section className="space-y-6 py-6">
@@ -137,13 +138,25 @@ export function IntroView() {
               </tr>
               <tr>
                 <td className="py-2 px-4">具体费率</td>
-                <td className="py-2 px-4">费率暂未公开刊列——以计费面板（token.finddatatech.cloud）实际结算为准，或联系运营询价。</td>
+                <td className="py-2 px-4" data-testid="billing-rate">
+                  {rate ? (
+                    <>
+                      <span className="font-mono font-semibold">{rate.text}</span>
+                      （按分钟向上取整，回合结束即时结算到调用键）
+                    </>
+                  ) : (
+                    "费率读数暂不可用"
+                  )}
+                  ；以
+                  <a className="underline" href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer">计费面板</a>
+                  实际结算为准。
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
         <p className="mt-2 text-slate-500">
-          費率表的数字随结算面走，不在此页发明；面板里的余额与消费窗是你的财务硬顶。
+          费率取自结算面本身的生效单价，随结算面变动，不在此页另行编造；面板里的余额与消费窗是你的财务硬顶。
         </p>
       </section>
 

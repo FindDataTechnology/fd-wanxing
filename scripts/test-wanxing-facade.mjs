@@ -444,6 +444,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
     registryFetch: async () => new Response(JSON.stringify(defaultEntry), { headers: { "Content-Type": "application/json" } }),
     usageTurnsByAgent: () => new Map([["packs-p1-heal", 12]]),
     settlementPending: () => ({ count: 2, usd: 0.4 }),
+    ratePerMin: core.config.ratePerMin,
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
   });
   const app = express();
@@ -455,6 +456,9 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   assert.deepEqual(r.body.agents, { value: 1, stale: false });
   assert.deepEqual(r.body.turns7d, { value: 12, stale: false });
   assert.deepEqual(r.body.settlement_pending, { value: { count: 2, usd: 0.4 }, stale: false });
+  // The settlement rate is published (wanxing-vision-program P0): the page can
+  // state what serving costs instead of "unpublished".
+  assert.deepEqual(r.body.rate, { per_min_usd: 0.1, currency: "USD", source: "wanxing settlement rate", stale: false });
   assert.match(r.headers.get("cache-control") ?? "", /max-age=60/);
   assert.equal(JSON.stringify(r.body).includes("100.64"), false, "no internal addresses leak");
   // A failing source degrades that aggregate to stale, never 500s the payload.
@@ -475,6 +479,8 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   assert.equal(r2.body.agents.stale, true);
   assert.equal(r2.body.agents.value, null);
   assert.equal(r2.body.settlement_pending.stale, true);
+  // No rate supplied → stale, never a fabricated number.
+  assert.deepEqual(r2.body.rate, { per_min_usd: null, currency: "USD", source: "wanxing settlement rate", stale: true });
   await new Promise((res) => { server.close(res); server2.close(res); });
 });
 

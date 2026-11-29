@@ -272,6 +272,7 @@ export function createA2aFace({
   onTurnComplete = null, // ({caller, slug, idemKey, outcome, startedAt, endedAt, minutesBilled, traceId}) → void
   chatability = null, // (state) → boolean (add-agent-chat-lane 3.4): catalog and card summaries carry the marker when true; null = never
   settlementPending = null, // () → { count, usd } | null (wanxing-first-visitor 3.1): usage-ledger pending settlements, for the curated public status aggregate only
+  ratePerMin = null, // number | null: the effective API-lane settlement rate (USD/min), surfaced publicly so cost is verifiable (wanxing-vision-program P0)
   upstreamFetch = fetch, // injection seam for tests
   // Curation + activity signals for the catalog (add-catalog-facets):
   // packsBrowseFetch returns the facet packs browse rows ({id, category,
@@ -1071,6 +1072,12 @@ export function createA2aFace({
         agents: agg(catalog),
         turns7d: agg(turns7d),
         settlement_pending: agg(pending ? { count: pending.count, usd: pending.usd } : null),
+        // The actual settlement rate is a public, checkable fact (wanxing-vision-program P0):
+        // a visitor must be able to see what serving costs without asking operations.
+        // Absent rate degrades to stale rather than inventing a number.
+        rate: Number.isFinite(ratePerMin)
+          ? { per_min_usd: ratePerMin, currency: "USD", source: "wanxing settlement rate", stale: false }
+          : { per_min_usd: null, currency: "USD", source: "wanxing settlement rate", stale: true },
       });
     });
 
