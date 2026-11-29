@@ -39,6 +39,8 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
   const [picked, setPicked] = useState(new Set());
   const [cfg, setCfg] = useState({}); // agentId → { model, budget, rhythmKey, rhythmJson }
   const [billingKey, setBillingKey] = useState("");
+  // auto = the platform mints one key per agent via 词元; manual = BYOK paste.
+  const [billingMode, setBillingMode] = useState("auto");
   const [notifyChannel, setNotifyChannel] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -142,7 +144,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
       const body = {
         ...(version ? { version: Number(version) } : {}),
         ...(target ? { runnerId: target } : {}),
-        billingKey,
+        ...(billingMode === "manual" && billingKey ? { billingKey } : {}),
         ...(notifyChannel ? { notifyChannel } : {}),
         agents: [...picked],
         ...(Object.keys(models).length ? { models } : {}),
@@ -512,17 +514,39 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           </div>
           <div className="grid gap-2 sm:grid-cols-2 text-xs">
             <label className="space-y-1">
-              <span className="text-slate-500">计费键（你的 sub2api sk-…）</span>
-              <input
-                type="password"
-                value={billingKey}
-                onChange={(e) => setBillingKey(e.target.value)}
-                placeholder="sk-…"
-                className={`${inputCls} w-full`}
-                data-testid="wizard-billing-key"
-              />
+              <span className="text-slate-500">计费键</span>
+              <div className="flex gap-1" data-testid="wizard-billing-mode">
+                <button
+                  type="button"
+                  onClick={() => setBillingMode("auto")}
+                  className={`px-2 py-1 rounded-md border text-xs ${billingMode === "auto" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
+                  data-testid="wizard-billing-auto"
+                >
+                  自动配置（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingMode("manual")}
+                  className={`px-2 py-1 rounded-md border text-xs ${billingMode === "manual" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
+                  data-testid="wizard-billing-manual"
+                >
+                  使用自有键
+                </button>
+              </div>
+              {billingMode === "manual" ? (
+                <input
+                  type="password"
+                  value={billingKey}
+                  onChange={(e) => setBillingKey(e.target.value)}
+                  placeholder="sk-…"
+                  className={`${inputCls} w-full`}
+                  data-testid="wizard-billing-key"
+                />
+              ) : null}
               <span className="block text-[11px] text-slate-400">
-                在 <a href={BILLING_PANEL_URL} target="_blank" rel="noreferrer" className="underline">计费面板</a> 用寻数账号登录后创建；部署的回合按分钟实扣此键。
+                {billingMode === "auto"
+                  ? "部署时经词元自动为每个 agent 铸一把调用键（一 agent 一键，成本可归因），无需粘贴。"
+                  : <>在 <a href={BILLING_PANEL_URL} target="_blank" rel="noreferrer" className="underline">计费面板</a> 自铸 sk-…；该键的模型消耗由你承担（BYOK）。</>}
               </span>
             </label>
             <label className="space-y-1">
@@ -537,7 +561,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
               <span className="block text-[11px] text-slate-400">agent 的报告经此通道送达（运维配置的通道名）</span>
             </label>
           </div>
-          {picked.size > 1 && (
+          {picked.size > 1 && billingMode === "manual" && (
             <div className="text-xs text-amber-600 dark:text-amber-400">{ONE_KEY_ONE_AGENT_NOTE}</div>
           )}
           {err && <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="wizard-error">{err}</div>}
@@ -564,7 +588,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
         </div>
         <div className="flex gap-2 items-center">
             <button
-              disabled={busy || !billingKey}
+              disabled={busy || (billingMode === "manual" && !billingKey)}
               onClick={submit}
               className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
               data-testid="wizard-submit"

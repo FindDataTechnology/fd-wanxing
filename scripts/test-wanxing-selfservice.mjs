@@ -170,9 +170,11 @@ test("2.1 deploy: billing key required, foreign pack 404, facet refusals pass th
   const facet = await stubFacet({ packs: [pack(), pack({ id: "p8", authorEmail: "other@x.y", visibility: "private" }), pack({ id: "p9", authorEmail: "other@x.y" })] });
   const h = await harness({ facet });
   try {
+    // No pasted key = auto-mint upstream; the facade forwards no billingKeys.
     const noKey = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
-    assert.equal(noKey.status, 400);
-    assert.match(noKey.body.error, /billingKey/);
+    assert.equal(noKey.status, 200, JSON.stringify(noKey.body));
+    const noKeyFwd = facet.seen.find((s) => s.path === "/deploy").body;
+    assert.equal(noKeyFwd.billingKeys, undefined, "absent key lets the packs surface mint one");
 
     // Foreign PRIVATE keeps the not-found answer (probing teaches nothing).
     const foreignPrivate = await h.asDeployer("/api/wanxing/v1/console/my/packs/p8/deploy", { method: "POST", body: JSON.stringify({ billingKey: "sk-x" }) });
@@ -183,13 +185,13 @@ test("2.1 deploy: billing key required, foreign pack 404, facet refusals pass th
     assert.equal(foreignLive.status, 400);
     assert.match(foreignLive.body.error, /在役/);
     await h2.close();
-    assert.equal(facet.seen.filter((s) => s.path === "/deploy").length, 0); // neither forwarded
+    assert.equal(facet.seen.filter((s) => s.path === "/deploy").length, 1); // only the auto-mint deploy forwarded
 
     const r = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({ billingKey: "sk-good" }) });
     assert.equal(r.status, 200);
     assert.equal(r.body.deployed[0].slug, "packs-p1-chat-agent");
     assert.equal(r.body.version, 3); // latest as default
-    const fwdBody = facet.seen.find((s) => s.path === "/deploy").body;
+    const fwdBody = facet.seen.filter((s) => s.path === "/deploy").at(-1).body;
     assert.equal(fwdBody.billingKeys["chat-agent"], "sk-good");
   } finally {
     await h.close();

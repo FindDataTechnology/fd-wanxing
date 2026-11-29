@@ -132,9 +132,12 @@ export function createSelfServiceFace({
   // payload assembly, forward, slug mapping. Returns {status, body}; the
   // single-pack route and the bundle deploy both ride it.
   const deployPackCore = async (who, packId, body, opts = {}) => {
+    // Billing key is OPTIONAL (auto-billing-key): absent means the packs
+    // surface mints one under the deployer's own 词元 account. A provided key
+    // must still look like sk- (BYOK override).
     const billingKey = String(body?.billingKey || "").trim();
-    if (!billingKey || !/^sk-/.test(billingKey)) {
-      return { status: 400, body: { error: "billingKey is required (your sub2api key, sk-…) — the deployment's turns bill against it" } };
+    if (billingKey && !/^sk-/.test(billingKey)) {
+      return { status: 400, body: { error: "billingKey must be a sub2api key (sk-…) when provided — leave it empty to auto-mint" } };
     }
     const notifyChannel = typeof body?.notifyChannel === "string" && body.notifyChannel.trim() ? body.notifyChannel.trim() : null;
 
@@ -239,7 +242,7 @@ export function createSelfServiceFace({
       ...(runnerIdBody ? { runnerId: runnerIdBody } : {}),
       ...(seatGrant ? { seatGrant } : {}),
       ...(agentsBody !== undefined ? { agents: selected } : {}),
-      billingKeys: Object.fromEntries(selected.map((id) => [id, billingKey])),
+      ...(billingKey ? { billingKeys: Object.fromEntries(selected.map((id) => [id, billingKey])) } : {}),
       ...(notifyChannel ? { notifyChannel: Object.fromEntries(selected.map((id) => [id, notifyChannel])) } : {}),
       ...(body?.models !== undefined ? { models: body.models } : {}),
       ...(body?.budgets !== undefined ? { budgets: body.budgets } : {}),
@@ -615,8 +618,8 @@ export function createSelfServiceFace({
       }
       if (c.entries.length === 0) return res.status(400).json({ error: "the collection is empty — add entries first" });
       const billingKey = String(req.body?.billingKey || "").trim();
-      if (!billingKey || !/^sk-/.test(billingKey)) {
-        return res.status(400).json({ error: "billingKey is required (your sub2api key, sk-…) — every entry's turns bill against it" });
+      if (billingKey && !/^sk-/.test(billingKey)) {
+        return res.status(400).json({ error: "billingKey must be a sub2api key (sk-…) when provided — leave it empty to auto-mint" });
       }
       const notifyChannel = typeof req.body?.notifyChannel === "string" && req.body.notifyChannel.trim() ? req.body.notifyChannel.trim() : null;
 

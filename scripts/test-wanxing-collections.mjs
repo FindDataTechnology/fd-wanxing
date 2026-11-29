@@ -189,8 +189,10 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     });
     assert.equal(put.status, 200);
 
-    const noKey = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: {} });
-    assert.equal(noKey.status, 400);
+    // A provided key must still be an sk- shape; absent means auto-mint.
+    const badKey = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "nope" } });
+    assert.equal(badKey.status, 400);
+    assert.match(String(badKey.body?.error || ""), /sk-/);
 
     const out = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-good", notifyChannel: "fd-ops" } });
     assert.equal(out.status, 200);
