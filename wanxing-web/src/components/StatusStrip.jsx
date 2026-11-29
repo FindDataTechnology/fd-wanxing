@@ -62,6 +62,19 @@ export function rateCaliber(data) {
   return { perMinUsd: r.per_min_usd, text: `$${r.per_min_usd.toFixed(2)} / 分钟` };
 }
 
+/**
+ * The model pass-through component (wanxing resource billing). A 0 rate means
+ * model cost is already inside the minute price — that is a real answer, not
+ * missing data, so it returns `{ included: true }` rather than null.
+ */
+export function tokenCaliber(data) {
+  const r = data?.token_rate;
+  if (!r || r.stale || !Number.isFinite(r.per_token_usd)) return null;
+  return r.per_token_usd > 0
+    ? { included: false, perTokenUsd: r.per_token_usd, text: `$${(r.per_token_usd * 1000).toFixed(3)} / 1k tokens` }
+    : { included: true, perTokenUsd: 0, text: "已含在分钟价内" };
+}
+
 export function StatusStrip() {
   const data = usePublicStatus();
   const live = statusReadouts(data).length > 0;

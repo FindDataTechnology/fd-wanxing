@@ -273,6 +273,7 @@ export function createA2aFace({
   chatability = null, // (state) → boolean (add-agent-chat-lane 3.4): catalog and card summaries carry the marker when true; null = never
   settlementPending = null, // () → { count, usd } | null (wanxing-first-visitor 3.1): usage-ledger pending settlements, for the curated public status aggregate only
   ratePerMin = null, // number | null: the effective API-lane settlement rate (USD/min), surfaced publicly so cost is verifiable (wanxing-vision-program P0)
+  tokenRateUsd = null, // number | null: the model pass-through rate (USD/token); 0 = included in the minute price (wanxing resource billing)
   upstreamFetch = fetch, // injection seam for tests
   // Curation + activity signals for the catalog (add-catalog-facets):
   // packsBrowseFetch returns the facet packs browse rows ({id, category,
@@ -863,11 +864,12 @@ export function createA2aFace({
   // parameters so a cluster member turn (cluster.js) books through the exact
   // same path: slot release, usage row (with the optional composite linkage),
   // the caller's completion callback, settlement and the fleet event.
-  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null }) => {
+  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null, usage = null }) => {
     core.releaseSlot(caller.userId, slug);
     const row = core.recordUsage({
       caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome,
       ...(clusterTurnId ? { clusterTurnId } : {}),
+      ...(usage ? { usage } : {}),
     });
     // The caller's turn-completion callback (add-caller-preferences):
     // fire-and-forget BESIDE settlement — notification only, settlement
@@ -966,7 +968,8 @@ export function createA2aFace({
       // waives everything but "ok").
       const answer = out.response?.result;
       const outcome = out.response?.error ? "error" : answer?.state === "cancelled" ? "cancelled" : "ok";
-      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId });
+      const usage = answer?.metadata?.usage ?? null;
+      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
       const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId }) : null;
@@ -1078,6 +1081,11 @@ export function createA2aFace({
         rate: Number.isFinite(ratePerMin)
           ? { per_min_usd: ratePerMin, currency: "USD", source: "wanxing settlement rate", stale: false }
           : { per_min_usd: null, currency: "USD", source: "wanxing settlement rate", stale: true },
+        // The model pass-through component of the same bill (wanxing resource
+        // billing). 0 means model cost is included in the minute price.
+        token_rate: Number.isFinite(tokenRateUsd)
+          ? { per_token_usd: tokenRateUsd, currency: "USD", source: "wanxing model pass-through", stale: false }
+          : { per_token_usd: null, currency: "USD", source: "wanxing model pass-through", stale: true },
       });
     });
 
@@ -1463,7 +1471,7 @@ export function createA2aFace({
       // finish = THIS request's turn ended (slot-holder only): ledger row +
       // fire-and-forget settlement (the pending sweep retries, idempotently).
       // exitReadonly = a replay/join leaves without recording anything.
-      const finish = (outcome) => finishTurn({ caller, slug, idemKey, startedAt, outcome });
+      const finish = (outcome, usage = null) => finishTurn({ caller, slug, idemKey, startedAt, outcome, ...(usage ? { usage } : {}) });
       const exitReadonly = () => {
         if (holdsSlot) core.releaseSlot(caller.userId, slug);
       };
@@ -1512,6 +1520,7 @@ export function createA2aFace({
           }
           res.status(200).set("Content-Type", "text/event-stream").set("Cache-Control", "no-cache");
           let outcome = "ok";
+          let streamUsage = null;
           try {
             const reader = upstream.body.getReader();
             const decoder = new TextDecoder();
@@ -1523,12 +1532,18 @@ export function createA2aFace({
               const frame = decoder.decode(value, { stream: true });
               res.write(frame);
               if (/event:\s*error/.test(frame)) outcome = "error";
+              // The final `message` frame carries the runner's usage echo
+              // (wanxing resource billing) — same shape the send path reads.
+              const m = frame.match(/event:\s*message\s*\ndata:\s*(\{.*\})/s);
+              if (m) {
+                try { streamUsage = JSON.parse(m[1])?.metadata?.usage ?? streamUsage; } catch { /* keep last good */ }
+              }
             }
           } catch {
             outcome = "error";
           } finally {
             res.end();
-            finish(outcome);
+            finish(outcome, streamUsage);
           }
           return;
         }

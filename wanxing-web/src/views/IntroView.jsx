@@ -13,7 +13,7 @@
 // sentence, never to a skeleton, an error banner, or a blank page.
 import { useEffect, useState } from "react";
 import { A2aSample } from "../components/A2aSample.jsx";
-import { usePublicStatus, statusReadouts, rateCaliber } from "../components/StatusStrip.jsx";
+import { usePublicStatus, statusReadouts, rateCaliber, tokenCaliber } from "../components/StatusStrip.jsx";
 import { AgentCard } from "./CatalogView.jsx";
 
 const LANDING_CARDS = 6;
@@ -64,7 +64,9 @@ function LandingAgents() {
 }
 
 export function IntroView() {
-  const rate = rateCaliber(usePublicStatus());
+  const status = usePublicStatus();
+  const rate = rateCaliber(status);
+  const token = tokenCaliber(status);
   return (
     <div className="space-y-10 text-sm leading-relaxed">
       <section className="space-y-6 py-6">
@@ -150,6 +152,16 @@ export function IntroView() {
                   ；以
                   <a className="underline" href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer">计费面板</a>
                   实际结算为准。
+                </td>
+              </tr>
+              <tr>
+                <td className="py-2 px-4">模型 token</td>
+                <td className="py-2 px-4" data-testid="billing-token-rate">
+                  {token
+                    ? token.included
+                      ? "已含在分钟价内，不另计"
+                      : `${token.text}（按实际用量穿透，部署者全额回收该部分）`
+                    : "读数暂不可用"}
                 </td>
               </tr>
             </tbody>

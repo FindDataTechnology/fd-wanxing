@@ -91,7 +91,8 @@ JSON-RPC 层错误（请求已是合法 JSON 时）走 `-32600`（非法请求�
 
 ## 计费说明（重要）
 
-- agent 回合实际消耗由部署者承担，平台按「时长×单价」向**你的键**结算——与 token 用量无关，单价见套餐（v1 为平台默认价）。
+- 账单两层：**分钟服务费**（回合时长 × 每分钟单价，分钟向上取整，当前生效值见 `/api/wanxing/v1/status` 的 `rate`）+ **模型 token 穿透**（该回合实际 token × `token_rate`，全额回收给部署者，平台不在 token 上加价）。`token_rate` 为 0 时表示模型成本已含在分钟价内、不另计。
+- 每回合实际 token 用量随应答 `result.metadata.usage` 回传（`input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`/`total_tokens`）；缺该字段表示上游未上报，**不等于零**。
 - 失败回合（平台侧/上游错误）**不计费**，但会记账（ledger 可查）。
 - 每（调用者,agent）并发=1 + RPM 之外，财务硬顶=你的 key 自身的 sub2api 消费窗与余额。
 

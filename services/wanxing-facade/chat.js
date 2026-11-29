@@ -686,9 +686,9 @@ export function createChatFace({
       const startedAt = Date.now();
       if (prior !== "done") note("admitted", slug, { caller: visitor.email || visitor.sub, idem_key: idemKey || "", transport: method, channel: "chat", settler, ...(visitor.tier === "anon" ? { tier: "anon" } : {}) });
 
-      const finish = (outcome) => {
+      const finish = (outcome, usage = null) => {
         core.releaseSlot(caller.userId, slug);
-        const row = core.recordUsage({ caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome, channel: "chat", settler, visitorSub: visitor.sub, visitorTier: visitor.tier });
+        const row = core.recordUsage({ caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome, channel: "chat", settler, visitorSub: visitor.sub, visitorTier: visitor.tier, ...(usage ? { usage } : {}) });
         if (row.settlementStatus === "waived") {
           note("settled", slug, { minutes_billed: 0, usd: 0, settlement_status: "waived", outcome, channel: "chat", settler }, `facade-${row.id}`);
           return;
@@ -774,6 +774,7 @@ export function createChatFace({
           }
           res.status(200).set("Content-Type", "text/event-stream").set("Cache-Control", "no-cache");
           let outcome = "ok";
+          let msgUsage = null;
           try {
             const reader = upstream.body.getReader();
             const decoder = new TextDecoder();
@@ -784,6 +785,7 @@ export function createChatFace({
             // frames pass through untouched and land nowhere.
             let sseBuf = "";
             let inAskEvent = false;
+            let inMsgEvent = false;
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
@@ -798,15 +800,23 @@ export function createChatFace({
                   outcome = "error";
                 } else if (/^event:\s*ask\s*$/.test(line)) {
                   inAskEvent = true;
-                } else if (inAskEvent && line.startsWith("data:")) {
+                } else if (/^event:\s*message\s*$/.test(line)) {
+                  inMsgEvent = true;
+                } else if ((inAskEvent || inMsgEvent) && line.startsWith("data:")) {
+                  const wasAsk = inAskEvent;
                   inAskEvent = false;
+                  inMsgEvent = false;
                   try {
                     const doc = JSON.parse(line.slice(5).trim());
-                    const deadlineAt = Number(doc?.deadlineAt);
-                    if (typeof doc?.askId === "string" && doc.askId && Number.isFinite(deadlineAt) && deadlineAt > Date.now()) {
-                      relayedAsks.set(doc.askId, { visitorSub: visitor.sub, slug, agentPath: state.agentPath, deadlineAt });
+                    if (wasAsk) {
+                      const deadlineAt = Number(doc?.deadlineAt);
+                      if (typeof doc?.askId === "string" && doc.askId && Number.isFinite(deadlineAt) && deadlineAt > Date.now()) {
+                        relayedAsks.set(doc.askId, { visitorSub: visitor.sub, slug, agentPath: state.agentPath, deadlineAt });
+                      }
+                    } else if (doc?.metadata?.usage) {
+                      msgUsage = doc.metadata.usage;
                     }
-                  } catch { /* a torn ask frame binds nothing */ }
+                  } catch { /* a torn ask/message frame binds nothing */ }
                 }
               }
             }
@@ -814,7 +824,7 @@ export function createChatFace({
             outcome = "error";
           } finally {
             res.end();
-            finish(outcome);
+            finish(outcome, msgUsage);
           }
           return;
         }
@@ -846,7 +856,7 @@ export function createChatFace({
         // the A2A transport carries model-failed turns as HTTP 200 + a
         // JSON-RPC error object — error turns are recorded but waived, and
         // the channel settler is never invoked for them.
-        if (!out.replayed) finish(out.response?.error ? "error" : "ok");
+        if (!out.replayed) finish(out.response?.error ? "error" : "ok", out.response?.result?.metadata?.usage ?? null);
         else exitReadonly();
         res.status(200).json(out.response);
       } catch (e) {

@@ -840,6 +840,22 @@
             "message": {
               "type": "object",
               "description": "The A2A alternative where the Message is wrapped: {result:{message:{parts,…}}}. Consumers must read parts from result OR result.message."
+            },
+            "metadata": {
+              "type": "object",
+              "description": "Per-turn resource echo (wanxing resource billing). Present only when the harness reported usage; absent means unknown, never zero. Consumed by wanxing-facade to record the turn's tokens beside its billed minutes.",
+              "properties": {
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "input_tokens": { "type": ["number", "null"], "description": "Prompt/input tokens." },
+                    "output_tokens": { "type": ["number", "null"], "description": "Completion/output tokens." },
+                    "cache_read_tokens": { "type": ["number", "null"], "description": "Cache-hit input tokens, when the harness reports them." },
+                    "cache_write_tokens": { "type": ["number", "null"], "description": "Cache-write input tokens, when the harness reports them." },
+                    "total_tokens": { "type": "number", "description": "Total tokens; the only field guaranteed when the harness reports a total without a split." }
+                  }
+                }
+              }
             }
           }
         },

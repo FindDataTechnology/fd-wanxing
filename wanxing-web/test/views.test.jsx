@@ -729,3 +729,19 @@ test("rateCaliber: 公布费率，缺读数时诚实为空而不是编数字", a
   assert.equal(rateCaliber({}), null);
   assert.equal(rateCaliber(null), null);
 });
+
+test("tokenCaliber: 0 费率=已含在分钟价内，正费率按 1k tokens 展示，缺读数=null", async () => {
+  const { tokenCaliber } = await import("../src/components/StatusStrip.jsx");
+  assert.deepEqual(tokenCaliber({ token_rate: { per_token_usd: 0, stale: false } }), {
+    included: true,
+    perTokenUsd: 0,
+    text: "已含在分钟价内",
+  });
+  assert.deepEqual(tokenCaliber({ token_rate: { per_token_usd: 0.0001, stale: false } }), {
+    included: false,
+    perTokenUsd: 0.0001,
+    text: "$0.100 / 1k tokens",
+  });
+  assert.equal(tokenCaliber({ token_rate: { per_token_usd: 0.0001, stale: true } }), null);
+  assert.equal(tokenCaliber({}), null);
+});

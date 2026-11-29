@@ -154,6 +154,14 @@ export function createWanxingStore({ file }) {
   // composite itself records no row, and nothing derives from it yet; it is
   // the future grouping key for owner-facing usage views.
   if (!usageCols.has("cluster_turn_id")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cluster_turn_id TEXT`);
+  // Per-turn resource facts (wanxing resource billing): the runner echoes the
+  // harness usage in the A2A result; the facade records it beside the billed
+  // minutes so a turn's real cost is auditable. NULL = the harness reported no
+  // usage — never coerced to 0 (absent is unknown).
+  if (!usageCols.has("tokens_in")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN tokens_in INTEGER`);
+  if (!usageCols.has("tokens_out")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN tokens_out INTEGER`);
+  if (!usageCols.has("cache_read_tokens")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cache_read_tokens INTEGER`);
+  if (!usageCols.has("cache_write_tokens")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cache_write_tokens INTEGER`);
 
   // Host allowance (D6): one one-time minute cap per agent, set and adjusted
   // by that deployment's deployer (or ops). Used minutes derive from the
@@ -505,9 +513,9 @@ export function createWanxingStore({ file }) {
     },
     // ── Usage ledger ────────────────────────────────────────────────────────
     usageInsert(row) {
-      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null);
+      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null);
     },
     // Cluster linkage read (add-cluster-service-unit): the member rows of one
     // composite call, in start order. Read-only today — the grouping view
@@ -688,7 +696,16 @@ export function createWanxingStore({ file }) {
         COALESCE(SUM(CASE WHEN settler = 'plan' THEN minutes_billed ELSE 0 END), 0) AS planMinutes,
         COALESCE(SUM(CASE WHEN settler = 'plan' THEN 1 ELSE 0 END), 0) AS planTurns,
         COALESCE(SUM(CASE WHEN channel = 'api' AND settler IS NULL THEN minutes_billed ELSE 0 END), 0) AS legacyMinutes,
-        COALESCE(SUM(CASE WHEN channel = 'api' AND settler IS NULL THEN 1 ELSE 0 END), 0) AS legacyTurns
+        COALESCE(SUM(CASE WHEN channel = 'api' AND settler IS NULL THEN 1 ELSE 0 END), 0) AS legacyTurns,
+        COUNT(*) AS turns,
+        COALESCE(SUM(tokens_in), 0) AS tokensIn,
+        COALESCE(SUM(tokens_out), 0) AS tokensOut,
+        COALESCE(SUM(cache_read_tokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(cache_write_tokens), 0) AS cacheWriteTokens,
+        COALESCE(SUM(CASE WHEN tokens_in IS NOT NULL AND tokens_out IS NOT NULL THEN 1 ELSE 0 END), 0) AS measuredTurns,
+        COALESCE(SUM(CASE WHEN channel = 'api' THEN tokens_in ELSE 0 END), 0) AS apiTokensIn,
+        COALESCE(SUM(CASE WHEN channel = 'api' THEN tokens_out ELSE 0 END), 0) AS apiTokensOut,
+        COALESCE(SUM(CASE WHEN channel = 'api' AND tokens_in IS NOT NULL AND tokens_out IS NOT NULL THEN 1 ELSE 0 END), 0) AS apiMeasuredTurns
         FROM wanxing_usage WHERE caller_id = ?`).get(Number(userId));
       return r;
     },

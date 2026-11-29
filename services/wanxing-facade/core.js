@@ -14,6 +14,11 @@
 import { createHash, randomBytes } from "node:crypto";
 
 const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
+// null/undefined and non-numeric stay null — "absent" must never become 0.
+const numOrNull = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+// Billed tokens = input + output (the same 合计口径 the runner's own meter
+// uses; cache counters are informational and never double-counted here).
+const tokenCountOf = (row) => (numOrNull(row.tokensIn ?? row.tokens_in) ?? 0) + (numOrNull(row.tokensOut ?? row.tokens_out) ?? 0);
 
 export function maskKey(key) {
   const s = String(key || "");
@@ -67,6 +72,10 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
   };
   const cfg = {
     ratePerMin: config.ratePerMin ?? Number(process.env.WANXING_RATE_PER_MIN ?? 0.1),
+    // Model pass-through (wanxing resource billing): USD per token, settled to
+    // the caller and credited straight back to the deployer (whose key already
+    // paid the provider). 0 = off, the pre-resource-billing behavior.
+    tokenRateUsd: Math.max(0, Number(config.tokenRateUsd ?? process.env.WANXING_RATE_PER_TOKEN_USD ?? 0) || 0),
     rpmMax: config.rpmMax ?? Number(process.env.WANXING_RPM_MAX ?? 30),
     keyCacheTtlMs: config.keyCacheTtlMs ?? 60_000,
     negCacheTtlMs: config.negCacheTtlMs ?? 15_000,
@@ -266,7 +275,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
   // Minutes round UP — a 5-second turn bills one minute unit (the rate table
   // is per started minute). outcome=error rows are recorded but waived: the
   // caller is never charged for a turn that produced nothing.
-  function recordUsage({ caller, slug, idemKey, startedAt, endedAt, outcome, channel = null, settler = null, visitorSub = null, visitorTier = null, missionId = null, clusterTurnId = null }) {
+  function recordUsage({ caller, slug, idemKey, startedAt, endedAt, outcome, channel = null, settler = null, visitorSub = null, visitorTier = null, missionId = null, clusterTurnId = null, usage = null }) {
     const durationMs = Math.max(0, endedAt - startedAt);
     const billable = outcome === "ok";
     const minutesBilled = billable ? Math.max(1, Math.ceil(durationMs / 60_000)) : 0;
@@ -306,6 +315,17 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       ...(visitorSub ? { visitorSub } : {}),
       ...(visitorSub && visitorTier ? { visitorTier } : {}),
       planRef,
+      // Per-turn resource facts (wanxing resource billing): recorded beside the
+      // billed minutes so the turn's real cost is auditable. Only present when
+      // the runner echoed a measurable usage — absent stays NULL, not 0.
+      ...(usage && typeof usage === "object"
+        ? {
+            tokensIn: numOrNull(usage.input_tokens),
+            tokensOut: numOrNull(usage.output_tokens),
+            cacheReadTokens: numOrNull(usage.cache_read_tokens),
+            cacheWriteTokens: numOrNull(usage.cache_write_tokens),
+          }
+        : {}),
       ...(missionId ? { missionId } : {}),
       // Cluster-turn linkage (add-cluster-service-unit D4): members of one
       // composite call share the id; the composite itself records no row.
@@ -363,8 +383,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       const deployer = await resolveDeployerUser(row.agentSlug);
       if (!deployer) return false;
       if (deployer.userId === Number(row.callerId)) return false; // self-call: no share
-      const revenue = Number((row.minutesBilled * row.rateUsd).toFixed(4));
-      const amount = Number((revenue * (1 - cfg.shareCommission)).toFixed(4));
+      const serviceRevenue = Number((row.minutesBilled * row.rateUsd).toFixed(4));
+      // Model pass-through goes back to the deployer in full (their key paid
+      // the provider); the commission applies only to the service fee.
+      const tokenCost = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(6));
+      const revenue = Number((serviceRevenue + tokenCost).toFixed(4));
+      const amount = Number((tokenCost + serviceRevenue * (1 - cfg.shareCommission)).toFixed(4));
       if (!(amount > 0)) return false;
       store.earningsInsertOrIgnore({
         usageId: row.id, deployerUserId: deployer.userId, deployerEmail: deployer.email,
@@ -490,7 +514,14 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       store.usageMarkSettled(row.id);
       return true;
     }
-    const amount = Number((row.minutesBilled * row.rateUsd).toFixed(4));
+    const serviceUsd = Number((row.minutesBilled * row.rateUsd).toFixed(4));
+    // Resource pass-through (wanxing resource billing): the caller pays for the
+    // model tokens the turn consumed at the configured per-token rate. The
+    // deployer's key already paid the provider, so creditShare hands this
+    // component straight back — the platform earns on minutes, not tokens.
+    // 0 rate = the pre-resource-billing amount, unchanged.
+    const tokenUsd = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(6));
+    const amount = Number((serviceUsd + tokenUsd).toFixed(4));
     try {
       await sub2api.adjustBalance({
         userId: row.callerId,

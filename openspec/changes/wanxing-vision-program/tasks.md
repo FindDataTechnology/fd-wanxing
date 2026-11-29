@@ -25,6 +25,14 @@
 - [ ] 4.3 harness 标识进部署描述符并在舰队卡与机群板可见，不混入健康主徽标。验证：卡片显示 harness；板可按 harness 切分，缺字段的存量显示「未知」。
 - [ ] 4.4 探针报告：第二 harness 的真实成本、断点清单（端口/内存/usage 形状/工具权限）与 go/no-go 建议。验证：一份可复核的报告，含实测数字。
 
+## 5. 资源计费（token 穿透，费率默认 0）
+
+- [x] 5.1 runner 在 A2A 结果回传每回合 `metadata.usage`（input/output/cache/total），缺用量则缺席。验证：`usage.js` 四态单测；send/stream 结果带 usage。
+- [x] 5.2 门面账本新增 `tokens_in/tokens_out/cache_read_tokens/cache_write_tokens` 列并记录；缺失保持 NULL 不为 0。验证：账本两态单测（有读数 / 无读数）。
+- [x] 5.3 结算两层：调用者付 `分钟×费率 + token×token费率`，token 部分全额回收部署者；`WANXING_RATE_PER_TOKEN_USD=0` 时金额与旧行为逐字节一致。验证：两组结算单测（rate>0 与 rate=0）。
+- [x] 5.4 公开面对账：status 增 `token_rate`；介绍/文档页说明 token 是否另计；调用者对账单显示 token 读数与每计费分钟 token。验证：`tokenCaliber` 单测 + 现网读。
+- [ ] 5.5 上线后核对：找一笔真实回合，确认账本 tokens 与 observer 统计一致；按实测 token 成本确定是否启用 `WANXING_RATE_PER_TOKEN_USD`。验证：一条真实回合的 tokens 两侧对账。
+
 ## Workflow follow-up
 
 - `openspec validate wanxing-vision-program` 通过后归档；P1 业务项未完成不阻塞 P0/P3 的归档，但须在归档记录里标明未兑现项。

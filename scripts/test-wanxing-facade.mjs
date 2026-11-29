@@ -268,6 +268,42 @@ test("2.4 minutes round up, ok turns settle once via subtract, and the row id is
   );
 });
 
+test("resource facts: runner usage lands beside minutes; absent stays NULL not 0", () => {
+  // wanxing resource billing: a turn's real cost is auditable only if the
+  // tokens it used are recorded. Absent usage must stay unknown (NULL), so
+  // "no data" never reads as "cost nothing".
+  const store = freshStore();
+  const core = createWanxingCore({ store, sub2api: stubSub2api(), config: { ratePerMin: 0.1 } });
+  const withUsage = core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k1", startedAt: 0, endedAt: 60_000, outcome: "ok",
+    usage: { input_tokens: 1200, output_tokens: 300, cache_read_tokens: 640, cache_write_tokens: null },
+  });
+  const stored = store.usageGet(withUsage.id);
+  assert.deepEqual(
+    { tokens_in: stored.tokens_in, tokens_out: stored.tokens_out, cache_read_tokens: stored.cache_read_tokens, cache_write_tokens: stored.cache_write_tokens },
+    { tokens_in: 1200, tokens_out: 300, cache_read_tokens: 640, cache_write_tokens: null },
+  );
+  const noUsage = core.recordUsage({ caller: CALLER, slug: "a", idemKey: "k2", startedAt: 0, endedAt: 60_000, outcome: "ok" });
+  const bare = store.usageGet(noUsage.id);
+  assert.deepEqual(
+    { tokens_in: bare.tokens_in, tokens_out: bare.tokens_out },
+    { tokens_in: null, tokens_out: null },
+    "no usage echo → NULL (unknown), never 0",
+  );
+});
+
+test("resource summary: caller statement carries API token totals; unread turns stay outside the measured count", () => {
+  const store = freshStore();
+  const core = createWanxingCore({ store, sub2api: stubSub2api(), config: { ratePerMin: 0.1 } });
+  core.recordUsage({ caller: CALLER, slug: "a", idemKey: "r1", startedAt: 0, endedAt: 60_000, outcome: "ok", usage: { input_tokens: 1200, output_tokens: 300 } });
+  core.recordUsage({ caller: CALLER, slug: "a", idemKey: "r2", startedAt: 0, endedAt: 60_000, outcome: "ok" });
+  const s = store.callerUsageSummary(CALLER.userId);
+  assert.equal(s.apiMeasuredTurns, 1, "only the turn with a usage echo counts as measured");
+  assert.equal(s.apiTokensIn, 1200);
+  assert.equal(s.apiTokensOut, 300);
+  assert.equal(s.legacyTurns, 2, "both turns still bill by minute");
+});
+
 test("2.4 errored turns are recorded but waived", () => {
   const core = createWanxingCore({ store: freshStore(), sub2api: stubSub2api() });
   const row = core.recordUsage({ caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 60_000, outcome: "error" });
@@ -431,7 +467,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   // faceHarness builds the face without settlementPending; rebuild with it.
   const sub = stubSub2api();
   const store = freshStore();
-  const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100 } });
+  const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100, tokenRateUsd: 0.0001 } });
   const defaultEntry = {
     name: "SpiderHeal", description: "repairs spiders", version: "3", visibility: "public",
     capabilities: { streaming: true }, skills: [], tags: ["ops"], metadata: {},
@@ -445,6 +481,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
     usageTurnsByAgent: () => new Map([["packs-p1-heal", 12]]),
     settlementPending: () => ({ count: 2, usd: 0.4 }),
     ratePerMin: core.config.ratePerMin,
+    tokenRateUsd: core.config.tokenRateUsd,
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
   });
   const app = express();
@@ -459,6 +496,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   // The settlement rate is published (wanxing-vision-program P0): the page can
   // state what serving costs instead of "unpublished".
   assert.deepEqual(r.body.rate, { per_min_usd: 0.1, currency: "USD", source: "wanxing settlement rate", stale: false });
+  assert.deepEqual(r.body.token_rate, { per_token_usd: 0.0001, currency: "USD", source: "wanxing model pass-through", stale: false });
   assert.match(r.headers.get("cache-control") ?? "", /max-age=60/);
   assert.equal(JSON.stringify(r.body).includes("100.64"), false, "no internal addresses leak");
   // A failing source degrades that aggregate to stale, never 500s the payload.
@@ -481,6 +519,7 @@ test("3.2c curated public status serves three aggregates with staleness bits (wa
   assert.equal(r2.body.settlement_pending.stale, true);
   // No rate supplied → stale, never a fabricated number.
   assert.deepEqual(r2.body.rate, { per_min_usd: null, currency: "USD", source: "wanxing settlement rate", stale: true });
+  assert.deepEqual(r2.body.token_rate, { per_token_usd: null, currency: "USD", source: "wanxing model pass-through", stale: true });
   await new Promise((res) => { server.close(res); server2.close(res); });
 });
 
@@ -1304,7 +1343,7 @@ const DEPLOYER_ID = 42;
 
 // A deployments stub shaped like the bookkeeping resolve() rows, plus a
 // sub2api whose findUserByEmail knows the deployer.
-function shareHarness({ deployment = { packId: "p1", agentId: "a", agentPath: "/packs/p1/a", deployedBy: DEPLOYER_EMAIL }, subOpts = {} } = {}) {
+function shareHarness({ deployment = { packId: "p1", agentId: "a", agentPath: "/packs/p1/a", deployedBy: DEPLOYER_EMAIL }, subOpts = {}, config = {} } = {}) {
   const sub = stubSub2api(subOpts);
   sub.findUserByEmail = async (mail) =>
     mail === DEPLOYER_EMAIL ? { userId: DEPLOYER_ID, email: DEPLOYER_EMAIL } : null;
@@ -1313,7 +1352,7 @@ function shareHarness({ deployment = { packId: "p1", agentId: "a", agentPath: "/
     store,
     sub2api: sub,
     resolveDeployment: async (slug) => (slug === "a" ? deployment : null),
-    config: { ratePerMin: 0.1 },
+    config: { ratePerMin: 0.1, ...config },
   });
   return { sub, store, core };
 }
@@ -1356,6 +1395,35 @@ test("share 2.3 an external paid turn credits the deployer in the same settle pa
   assert.equal(earn.amountUsd, 0.14);
   assert.equal(earn.agentSlug, "a");
   assert.deepEqual(h.store.earningsTotals(DEPLOYER_ID), { settledUsd: 0.14, pendingUsd: 0, turns: 1 });
+});
+
+test("resource billing: the token pass-through charges the caller and credits the deployer in full", async () => {
+  // A caller-paid turn consumes model tokens that the DEPLOYER's key already
+  // paid for. The caller pays them at the configured per-token rate, and the
+  // deployer gets that component back (commission applies to minutes only) —
+  // so resource billing never double-charges.
+  const h = shareHarness({ config: { tokenRateUsd: 0.0001 } });
+  const row = h.core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 60_000, outcome: "ok",
+    usage: { input_tokens: 1200, output_tokens: 300 },
+  });
+  assert.equal(await h.core.trySettle(row), true);
+  assert.equal(h.sub.adjustCalls[0].operation, "subtract");
+  assert.equal(h.sub.adjustCalls[0].amountUsd, 0.25, "1 min × 0.10 + 1500 tokens × 0.0001");
+  const earn = h.store.earningsGet(row.id);
+  assert.equal(earn.revenueUsd, 0.25);
+  assert.equal(earn.amountUsd, 0.22, "tokens 0.15 back + service 0.10 × 0.70");
+});
+
+test("resource billing: a 0 token rate keeps the legacy minute-only amount", async () => {
+  const h = shareHarness();
+  const row = h.core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 60_000, outcome: "ok",
+    usage: { input_tokens: 1200, output_tokens: 300 },
+  });
+  assert.equal(await h.core.trySettle(row), true);
+  assert.equal(h.sub.adjustCalls[0].amountUsd, 0.1, "no token rate → unchanged");
+  assert.equal(h.store.earningsGet(row.id).amountUsd, 0.07);
 });
 
 test("share 2.3 plan, mission, chat, self-call, waived, and unresolved rows never share", async () => {
