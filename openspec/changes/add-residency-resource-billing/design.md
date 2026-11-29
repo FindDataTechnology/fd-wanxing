@@ -51,8 +51,8 @@ cpu.stat）按宿主聚合后归因，仍写同一张 `residency_hourly`。spec 
 ### D5 扣款默认关，账先对
 
 `WANXING_BILL_COLLECT=0`（默认）：只计算并展示。开启后按小时（内存）/按日（存储）
-从部署者 sub2api 余额扣，幂等键 `res:<deployer>:<period>:<sku>`，失败留 pending 走重试，
-不触发调用者那套失败阶梯。先看一个月的账，再开扣。
+从部署者 sub2api 余额扣，幂等键 `res:<deployerId>:<day>`，失败留 pending 走重试，
+不触发调用者那套失败阶梯。先看一个月的账，再开扣。实现落点：facade 每小时跑一次采集器（启用时），先写 `wanxing_resource_charges` 的 pending 行再调 sub2api 扣减（幂等键 `res:<deployerId>:<day>`），pending 行下轮重试；任何扣款失败都不暂停/降级服务。
 
 ## Risks / Trade-offs
 
