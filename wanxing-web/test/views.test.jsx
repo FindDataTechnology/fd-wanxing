@@ -740,8 +740,9 @@ test("tokenCaliber: 0 费率=已含在分钟价内，正费率按 1k tokens 展�
   assert.deepEqual(tokenCaliber({ token_rate: { per_token_usd: 0.0001, stale: false } }), {
     included: false,
     perTokenUsd: 0.0001,
-    text: "$0.100 / 1k tokens",
+    text: "$100.00 / 1M tokens",
   });
+  assert.equal(tokenCaliber({ token_rate: { per_token_usd: 0.00000027, stale: false } }).text, "$0.27 / 1M tokens");
   assert.equal(tokenCaliber({ token_rate: { per_token_usd: 0.0001, stale: true } }), null);
   assert.equal(tokenCaliber({}), null);
 });

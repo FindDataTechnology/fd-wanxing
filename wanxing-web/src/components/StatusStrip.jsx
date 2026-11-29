@@ -71,7 +71,7 @@ export function tokenCaliber(data) {
   const r = data?.token_rate;
   if (!r || r.stale || !Number.isFinite(r.per_token_usd)) return null;
   return r.per_token_usd > 0
-    ? { included: false, perTokenUsd: r.per_token_usd, text: `$${(r.per_token_usd * 1000).toFixed(3)} / 1k tokens` }
+    ? { included: false, perTokenUsd: r.per_token_usd, text: `$${(r.per_token_usd * 1_000_000).toFixed(2)} / 1M tokens` }
     : { included: true, perTokenUsd: 0, text: "已含在分钟价内" };
 }
 
