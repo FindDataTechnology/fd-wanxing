@@ -21,8 +21,8 @@
 
 ## 4. 上线与真实探针
 
-- [ ] 4.1 发布 facet（paas）与 wanxing 三镜像；rollout green。
-- [ ] 4.2 ops 用 1-2 个真实 pack 在 ACP 上部署 + 发一笔真实回合，记录可移植性与失败点。验证：一条带结果的事实记录。
+- [x] 4.1 发布 facet 与 wanxing 三镜像。验证：facet 部署 sha-0199cbe 内含 HARNESS_NOT_DECLARED/maxHarnesses；wanxing facade/web/observer sha-0b17230；console chunk 含「运行底座/跟随包声明/尚未验证」；均 rollout green。
+- [ ] 4.2 ops 用 1-2 个真实 pack 在 ACP 上部署 + 发一笔真实回合。**阻塞**：需要一个声明了 acp-claude-code 的 pack 与一个真实 sk- 计费键；当前无可用调用键，且无 pack 声明 ACP。
 - [ ] 4.3 若探针失败，把它写成已知限制（哪些 pack 能力在 ACP 上不可用），不假装支持。
 
 ## Workflow follow-up
