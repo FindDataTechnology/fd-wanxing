@@ -167,8 +167,22 @@ export function createWanxingStore({ file }) {
   if (!usageCols.has("cpu_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cpu_ms INTEGER`);
   if (!usageCols.has("mem_mb_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN mem_mb_ms REAL`);
 
-  // Host allowance (D6): one one-time minute cap per agent, set and adjusted
-  // by that deployment's deployer (or ops). Used minutes derive from the
+  // Deployer resource charges (add-residency-resource-billing): one row per
+  // deployer per day, idempotent by (deployer_id, day). The row is written
+  // BEFORE the balance call so a crash leaves it pending for the retry sweep —
+  // the same crash-safe order the deployer-earnings table uses.
+  db.exec(`CREATE TABLE IF NOT EXISTS wanxing_resource_charges (
+    deployer_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    usage_json TEXT NOT NULL,
+    amount_usd REAL NOT NULL,
+    status TEXT NOT NULL,
+    settled_at INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (deployer_id, day)
+  )`);
+
+  // Host allowance (D6): one one-time minute cap per agent, set and adjusted  // by that deployment's deployer (or ops). Used minutes derive from the
   // ledger (settler='host' rows for the agent) — this table is the cap only.
   db.exec(`CREATE TABLE IF NOT EXISTS wanxing_host_allowance (
     agent_slug TEXT PRIMARY KEY,
@@ -898,6 +912,26 @@ export function createWanxingStore({ file }) {
       const requests = db.prepare(`DELETE FROM wanxing_requests WHERE created_at < ?`).run(nowMs - requestsTtlMs).changes;
       const writebacks = db.prepare(`DELETE FROM wanxing_mission_writebacks WHERE created_at < ?`).run(nowMs - writebacksTtlMs).changes;
       return { requests, writebacks };
+    },
+
+    // ── Deployer resource charges (add-residency-resource-billing) ───────────
+    resourceChargeGet(deployerId, day) {
+      const r = db.prepare(`SELECT * FROM wanxing_resource_charges WHERE deployer_id = ? AND day = ?`).get(Number(deployerId), String(day));
+      if (!r) return null;
+      return { deployerId: r.deployer_id, day: r.day, usage: JSON.parse(r.usage_json || "{}"), amountUsd: r.amount_usd, status: r.status, createdAt: r.created_at, settledAt: r.settled_at };
+    },
+    resourceChargeInsertOrIgnore({ deployerId, day, usage, amountUsd, createdAt }) {
+      const res = db.prepare(`INSERT INTO wanxing_resource_charges (deployer_id, day, usage_json, amount_usd, status, created_at)
+        VALUES (?, ?, ?, ?, 'pending', ?) ON CONFLICT(deployer_id, day) DO NOTHING`)
+        .run(Number(deployerId), String(day), JSON.stringify(usage ?? {}), Number(amountUsd), Number(createdAt ?? now()));
+      return res.changes === 1;
+    },
+    resourceChargeMarkSettled(deployerId, day) {
+      db.prepare(`UPDATE wanxing_resource_charges SET status = 'settled', settled_at = ? WHERE deployer_id = ? AND day = ? AND status = 'pending'`).run(now(), Number(deployerId), String(day));
+    },
+    resourceChargePending(limit = 200) {
+      return db.prepare(`SELECT deployer_id, day FROM wanxing_resource_charges WHERE status = 'pending' ORDER BY created_at LIMIT ?`).all(Math.max(1, Number(limit) || 200))
+        .map((r) => this.resourceChargeGet(r.deployer_id, r.day));
     },
 
     // ── Deployer earnings (add-deployer-revenue-share D2) ────────────────────

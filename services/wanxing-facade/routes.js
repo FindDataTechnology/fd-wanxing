@@ -652,6 +652,69 @@ export function registerWanxingRoutes(app, {
   sweep.unref?.();
   void core.settlePending((row) => chatFace.settleChatRow(row)).catch(() => {});
 
+  // Deployer resource collection (add-residency-resource-billing 3.3): OFF by
+  // default. When WANXING_BILL_COLLECT=1, each run settles yesterday's
+  // memory/storage bill per deployer from the observer's aggregates. The row is
+  // written before the balance call (crash-safe), retried while pending, and a
+  // failure NEVER pauses or degrades any agent — this is a bill, not a gate.
+  const observerGet = async (p) => {
+    const base = resolveBase("facade", "observer", env).value ?? "";
+    if (!base) return null;
+    const token = resolve("facade", "observer", env).token ?? "";
+    const r = await fetch(`${base.replace(/\/+$/, "")}${p}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!r.ok) return null;
+    return r.json().catch(() => null);
+  };
+  const resourceChargeUsd = (usage) => {
+    const memRate = Number(env.WANXING_PRICE_MEM_GB_HOUR ?? 0.003);
+    const storageRate = Number(env.WANXING_PRICE_STORAGE_GB_MONTH ?? 0.05);
+    // A day's storage sample is one day's worth → monthly rate / 30.
+    return Number(((Number(usage.memGbHours) || 0) * memRate + (Number(usage.storageGbDays) || 0) * (storageRate / 30)).toFixed(8));
+  };
+  const collectResourceOnce = async () => {
+    if (String(env.WANXING_BILL_COLLECT || "0") !== "1") return;
+    // Retry pending rows first (any day), then compute yesterday if absent.
+    for (const row of store.resourceChargePending()) {
+      try {
+        await sub2api.adjustBalance({ userId: row.deployerId, amountUsd: row.amountUsd, operation: "subtract", idempotencyKey: `res:${row.deployerId}:${row.day}` });
+        store.resourceChargeMarkSettled(row.deployerId, row.day);
+      } catch { /* stay pending; next sweep retries */ }
+    }
+    const dayStart = Math.floor((Date.now() - 86_400_000) / 86_400_000) * 86_400_000;
+    const day = new Date(dayStart).toISOString().slice(0, 10);
+    const data = await observerGet(`/api/fleet/v1/resources?from=${dayStart}&to=${dayStart + 86_400_000}`);
+    if (!data) return;
+    let deps;
+    try { deps = await bookkeeping.rows(); } catch { return; }
+    const ownerOf = new Map(deps.map((d) => [d.agentPath, String(d.deployedBy || "").toLowerCase()]));
+    const byDeployer = new Map();
+    for (const a of data.agents || []) {
+      const email = ownerOf.get(a.agent);
+      if (!email) continue;
+      const e = byDeployer.get(email) ?? { memGbHours: 0, storageGbDays: 0, agents: 0 };
+      e.memGbHours += Number(a.mem_gb_hours) || 0;
+      e.storageGbDays += Number(a.storage_gb_days) || 0;
+      e.agents += 1;
+      byDeployer.set(email, e);
+    }
+    for (const [email, usage] of byDeployer) {
+      const amountUsd = resourceChargeUsd(usage);
+      if (!(amountUsd > 0)) continue;
+      let acct;
+      try { acct = await sub2api.findUserByEmail(email); } catch { continue; }
+      if (!acct?.userId) continue;
+      const existing = store.resourceChargeGet(acct.userId, day);
+      if (existing?.status === "settled") continue;
+      if (!existing) store.resourceChargeInsertOrIgnore({ deployerId: acct.userId, day, usage, amountUsd });
+      try {
+        await sub2api.adjustBalance({ userId: acct.userId, amountUsd, operation: "subtract", idempotencyKey: `res:${acct.userId}:${day}` });
+        store.resourceChargeMarkSettled(acct.userId, day);
+      } catch { /* leave pending */ }
+    }
+  };
+  const collectTimer = setInterval(() => void collectResourceOnce().catch(() => {}), 3_600_000);
+  collectTimer.unref?.();
+
   // Retention tick (wanxing-storage-longevity 2.1/2.2): a low-frequency
   // maintenance pass beside the settlement sweep — idempotency rows past
   // their TTL, writebacks past theirs (usage is never touched), and

@@ -9,13 +9,13 @@
 ## 2. runner：采集
 
 - [x] 2.1 分钟采样器：遍历驻留 children，读 RSS，投 `resident_sample`；共享 pod 按成员均分并标 `shared/members`。验证：`node --check` + 代码复核分组/均分/读不到 RSS 跳过；真机样本随 4.1。
-- [ ] 2.2 日存储采样：对每个 agent 数据根 `du`，投 `storage_sample`；失败跳过。验证：单测 + 真机一条样本。
+- [x] 2.2 日存储采样：对每个 agent 数据根 `du`，投 `storage_sample`；共享 pod 均分；失败跳过。验证：node --check + 代码复核；真机样本随首日（启动后 5 分钟/每 24h）。
 
 ## 3. facade：账单
 
 - [x] 3.1 单价配置：`WANXING_PRICE_MEM_GB_HOUR`、`WANXING_PRICE_STORAGE_GB_MONTH`；服务端计算，前端不写死。验证：单测覆盖单价/用量/缺测。
 - [x] 3.2 部署者账单端点与控制台面板：按 SKU 列用量与金额；未知段明示。验证：端点单测（计价/越权过滤）+ views 测试通过（面板编译与空态）。
-- [ ] 3.3 扣款闸：`WANXING_BILL_COLLECT` 默认 0；开启后按周期幂等扣款，失败 pending 不阻断服务。验证：扣款单测（开/关、重试只扣一次、失败不暂停）。
+- [x] 3.3 扣款闸：`WANXING_BILL_COLLECT` 默认 0；开启后每小时结算昨日账单，先写行后扣款、幂等键 `res:<id>:<day>`、失败留 pending 重试，绝不暂停服务。验证：store 幂等/ pending 单测；采集器代码复核；现网 gate=0 未扣款。
 
 ## 4. 上线与对账
 

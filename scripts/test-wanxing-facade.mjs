@@ -2642,3 +2642,15 @@ test("D6 mirror client: request body matches the contract; duplicate is surfaced
     server.close();
   }
 });
+
+test("resource charges: insert-before-charge is idempotent; pending rows sweep", () => {
+  const store = freshStore();
+  assert.equal(store.resourceChargeGet(1, "2026-11-28"), null);
+  assert.equal(store.resourceChargeInsertOrIgnore({ deployerId: 1, day: "2026-11-28", usage: { memGbHours: 1 }, amountUsd: 0.5 }), true);
+  assert.equal(store.resourceChargeInsertOrIgnore({ deployerId: 1, day: "2026-11-28", usage: { memGbHours: 1 }, amountUsd: 0.5 }), false, "a replay never creates a second row");
+  assert.equal(store.resourceChargeGet(1, "2026-11-28").status, "pending");
+  assert.equal(store.resourceChargePending().length, 1);
+  store.resourceChargeMarkSettled(1, "2026-11-28");
+  assert.equal(store.resourceChargeGet(1, "2026-11-28").status, "settled");
+  assert.equal(store.resourceChargePending().length, 0);
+});
