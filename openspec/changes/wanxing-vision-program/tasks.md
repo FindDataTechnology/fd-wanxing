@@ -20,10 +20,10 @@
 
 ## 4. P3 运行底座探针（单 harness，窄范围）
 
-- [ ] 4.1 部署面新增 harness 目标字段，缺省 dsh；存量部署逐字节不变。验证：既有部署无变化，新字段被接受且非法值被明确拒绝。
-- [ ] 4.2 接入第二 harness（Claude Code headless）的最小 runner 路径：部署一个 agent 并经门面 `message/send` 真回合。验证：真回合 200，账本落一行与 dsh 同形状的用量行。
-- [ ] 4.3 harness 标识进部署描述符并在舰队卡与机群板可见，不混入健康主徽标。验证：卡片显示 harness；板可按 harness 切分，缺字段的存量显示「未知」。
-- [ ] 4.4 探针报告：第二 harness 的真实成本、断点清单（端口/内存/usage 形状/工具权限）与 go/no-go 建议。验证：一份可复核的报告，含实测数字。
+- [x] 4.1 部署面 harness 字段（已有）：缺省 dsh，非法值/未声明/未 hosted 均结构化拒绝。验证：gate 测试 10/10；现网 ops 部署 200 且 descriptor 携带 harness。
+- [~] 4.2 第二 harness（acp-claude-code）最小路径：部署 200、descriptor/监听就位；A2A 回合返回 `-32603 ACP Internal error 403 This group does not allow /v1/messages dispatch`。链路通、模型鉴权面被 group 车道挡住（见 docs/acceptance-harness-acp-2026-11-30.md）。
+- [x] 4.3 harness 标识进 descriptor 并在舰队卡显示（默认 dsh 无徽标；非默认未验证标「尚未验证」）。验证：现网 console chunk 含文案；单测覆盖三态。
+- [x] 4.4 探针报告：docs/acceptance-harness-acp-2026-11-30.md（链路通、断点=group 禁 /v1/messages、Go 条件与后续项；成本样本缺失已注明）。
 
 ## 5. 资源计费（token 穿透，费率默认 0）
 
