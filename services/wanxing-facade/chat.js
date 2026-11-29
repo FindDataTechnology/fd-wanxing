@@ -242,6 +242,16 @@ export function createChatFace({
       store.usageMarkSettled(row.id);
       return true;
     }
+    // Zero-amount guard (fix-zero-amount-settlement): a free/zero-priced turn has
+    // nothing to move. Asking the billing plane to subtract 0 is refused and
+    // leaves the row pending forever (the sweep retries every 60s). Same rule
+    // the API lane adopted; computed from the AMOUNT so a discounted or
+    // rounded-to-zero rate is covered too. Host and subsidy share this guard.
+    const amount = Number((row.minutes_billed * row.rate_usd).toFixed(4));
+    if (!(amount > 0)) {
+      store.usageMarkSettled(row.id);
+      return true;
+    }
     if (row.settler === "host") {
       if (!hostSettle) return false;
       const dep = await resolveDeployment(row.agent_slug);
@@ -267,7 +277,6 @@ export function createChatFace({
         }
         userId = subsidyHolderCache.userId;
       }
-      const amount = Number((row.minutes_billed * row.rate_usd).toFixed(4));
       try {
         await sub2api.adjustBalance({
           userId,

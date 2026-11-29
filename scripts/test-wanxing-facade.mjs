@@ -1101,6 +1101,31 @@ const chatSend = (text, { token = "tok-alice", idem, contextId } = {}) => ({
 const CHAT_URL = "/api/wanxing/v1/chat/packs-p1-chat";
 const chatRows = (store) => store.usageByCaller("packs-p1-chat", 0);
 
+test("chat settlement: zero-amount rows settle locally on subsidy and host, no billing call", async () => {
+  // fix-zero-amount-settlement: rate 0 after the pricing change made every free
+  // chat turn ask the billing plane to subtract 0 — refused, pending forever.
+  const h = chatHarness({ chat: { subsidyEnabled: false, rpmMax: 50 } });
+  try {
+    const mk = (id, settler, visitorSub) => ({
+      id, callerId: 0, callerEmail: "visitor@x", agentSlug: "packs-p1-chat", idemKey: "",
+      startedAt: 1, endedAt: 2, durationMs: 1, outcome: "ok", minutesBilled: 2, rateUsd: 0,
+      settlementStatus: "pending", channel: "chat", settler, visitorSub, visitorTier: "tenant",
+    });
+    const subRow = mk("wu_zero_sub", "subsidy", "v1");
+    const hostRow = mk("wu_zero_host", "host", "v2");
+    h.store.usageInsert(subRow);
+    h.store.usageInsert(hostRow);
+    assert.equal(await h.chatFace.settleChatRow(subRow), true);
+    assert.equal(await h.chatFace.settleChatRow(hostRow), true);
+    assert.equal(h.store.usageGet("wu_zero_sub").settlement_status, "settled");
+    assert.equal(h.store.usageGet("wu_zero_host").settlement_status, "settled");
+    assert.equal(h.sub.adjustCalls.length, 0, "a zero-amount turn never reaches the billing plane");
+    assert.equal(h.hostSettleCalls.length, 0, "host settlement is skipped at zero too");
+  } finally {
+    await h.close();
+  }
+});
+
 test("3.1 chat five states: subsidy → exhausted → host → settle both paths", async () => {
   const h = chatHarness({
     chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 1, rpmMax: 50 },
