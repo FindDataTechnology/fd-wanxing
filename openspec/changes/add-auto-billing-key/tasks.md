@@ -22,5 +22,6 @@
 
 ## 5. 后续（本 change 不做）
 
-- [ ] 5.1 铸键的回收与轮换 UI（避免重试留下孤儿键）。清理：探针实测铸出的 key id 391（user 1，名 probe）需删除。
+- [x] 5.1a 回收面（后端）：sub2api `DELETE /api/v1/admin/api-keys/:id`（admin，跳过 owner）；packs 部署失败/无法全量绑键时补偿删除已铸键。验证：现网删除探针 key 391 成功；facet pod 内含 deleteUserApiKey（2+1）。
+- [ ] 5.1b 轮换/清理 UI：列出某部署者的 auto 键并按前缀清理孤儿（`wanxing:<pack>:<agent>`）。验证：一个可执行入口 + 干跑清单。
 - [ ] 5.2 铸键端点专用 scope（当前依赖 admin 凭据的整体权限）。
