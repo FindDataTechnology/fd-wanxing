@@ -12,8 +12,8 @@
 
 ## 3. 上线
 
-- [ ] 3.1 platform-core 滚新镜像（含护栏）；observer 登记随 wanxing 镜像。验证：rollout green、pod 内代码在位。
-- [ ] 3.2 观察首条 `child_mem_exceeded` / `reaped(mem-limit)`。验证：有真实事件或明确「无超限」的窗口读数。
+- [x] 3.1 platform-core 滚新镜像（含护栏）；observer 登记随 wanxing 镜像。验证：platform sha-a9d9b58 / observer sha-5de4130 rollout green；serving pod 代码含 child_mem_exceeded，env=1024。
+- [x] 3.2 观察首条 `child_mem_exceeded` / `reaped(mem-limit)`。验证（上线窗口）：child_mem_exceeded=0，runner children=0（全温区）——无超限是明确读数，不是没接线。
 
 ## Workflow follow-up
 
