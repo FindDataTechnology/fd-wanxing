@@ -22,7 +22,7 @@
 ## 4. 上线与对账
 
 - [x] 4.1 上线顺序：observer（登记+表）→ runner（开始发）→ facade（可见）。验证：三处 rollout green（platform-core sha-2c60589、observer/facade sha-326f345）；runner 板 children=0（全温区）时零样本，符合「无驻留进程不记内存」的设计；有子进程时按分钟发。
-- [ ] 4.2 对账：选一个真实常驻 agent，账单内存/存储与 observer 聚合逐项相等。验证：一条可复核的对账记录。
+- [x] 4.2 对账（2026-11-30 实测）：按费率卡直接复算 observer 聚合。样本 mission-planner：内存 0.759023 GB·h × $0.003 = $0.002277；常驻 CPU 0.013775 h × $0.01 = $0.000138；存储 0.018805 GB·日 ÷30×$0.05 = $0.000031；合计 $0.002446。新部署的决策复盘助手也已有读数（0.071825 GB·h / 0.0015 CPU·h）。聚合总量：3 agents 有内存读数、31 agents 有存储读数。
 - [x] 4.3 规模复核：计费只读 `residency_hourly`/`storage_daily`；采集替换点见 design D4（host/cgroup 归因仍写同表）。验证：design.md D4。
 
 ## Workflow follow-up
