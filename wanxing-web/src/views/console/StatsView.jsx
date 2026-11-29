@@ -186,7 +186,7 @@ function StatementCard() {
                 </>
               );
             })()}
-            <div className="text-[11px] text-slate-400 mt-0.5">Token 是该回合的真实资源消耗，用于校准单价；当前账单仍按计费分钟结算。</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Token 是该回合的真实资源消耗；当前账单按 token 与 CPU 秒结算，不再按分钟。</div>
           </div>
         </div>
       )}
@@ -258,6 +258,63 @@ function StatementCard() {
   );
 }
 
+// 常驻资源账单（add-residency-resource-billing）：内存 GB·小时 + 存储 GB·月，
+// 读的是 observer 的小时/日聚合，不是逐事件。默认只展示、不扣款。
+function ResourceBillCard() {
+  const [bill, setBill] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let alive = true;
+    authFetch("/api/wanxing/v1/console/resource-bill")
+      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+      .then((d) => { if (alive) setBill(d); })
+      .catch((e) => { if (alive) setErr(String(e?.message || e)); });
+    return () => { alive = false; };
+  }, []);
+  if (err) return <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="resource-bill-error">资源账单读取失败：{err}</div>;
+  if (!bill) return <div className="text-xs text-slate-400" data-testid="resource-bill-loading">资源账单读取中…</div>;
+  const rows = bill.agents ?? [];
+  return (
+    <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2" data-testid="resource-bill">
+      <div className="flex items-baseline justify-between">
+        <h3 className="font-semibold">常驻资源账单（近 30 天）</h3>
+        <span className="font-mono text-sm font-semibold tabular-nums">${Number(bill.totalUsd ?? 0).toFixed(4)}</span>
+      </div>
+      <div className="text-[11px] text-slate-400">
+        内存 ${bill.memRate}/GB·小时 · 存储 ${bill.storageRate}/GB·月 · {bill.collectEnabled ? "已开扣款" : "仅展示，未扣款"}
+      </div>
+      {rows.length === 0 ? (
+        <div className="text-xs text-slate-400">尚无资源读数。</div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs" data-testid="resource-bill-table">
+            <thead>
+              <tr className="text-left text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <th className="py-1 pr-3">agent</th>
+                <th className="py-1 pr-3 text-right">内存 GB·h</th>
+                <th className="py-1 pr-3 text-right">内存 $</th>
+                <th className="py-1 pr-3 text-right">存储 GB·月</th>
+                <th className="py-1 text-right">存储 $</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, PAGE_SIZE).map((a) => (
+                <tr key={a.agent} className="border-b border-slate-100 dark:border-slate-900">
+                  <td className="py-1 pr-3 font-mono">{agentLabel(a.agent)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{(a.memGbHours ?? 0).toFixed(2)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">${(a.memUsd ?? 0).toFixed(4)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{(a.storageGbMonth ?? 0).toFixed(2)}</td>
+                  <td className="py-1 text-right font-mono tabular-nums">${(a.storageUsd ?? 0).toFixed(4)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function StatsView() {
   const [days, setDays] = useState(7);
   const [overview, setOverview] = useState(null);
@@ -311,6 +368,7 @@ export function StatsView() {
 
   return (
     <section className="space-y-4" data-testid="stats-view">
+      <ResourceBillCard />
       <div className="flex items-center gap-2 flex-wrap">
         <h2 className="text-base font-semibold">消耗</h2>
         <div className="flex gap-1">

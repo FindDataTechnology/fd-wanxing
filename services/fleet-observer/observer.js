@@ -579,6 +579,24 @@ export function createObserver({
   let booted = false;
 
   // ── Observation API ───────────────────────────────────────────────────────
+  // Residency billing aggregate (add-residency-resource-billing): the deployer
+  // bill reads HERE, never the raw 14-day stream. Missing hours/days surface as
+  // counts the caller can compare against the window — never as zero usage.
+  app.get("/api/fleet/v1/resources", (req, res) => {
+    if (!requireToken(req, res)) return;
+    const t = now();
+    const to = Number(req.query.to) || t;
+    const from = Number(req.query.from) || t - 30 * 86_400_000;
+    const rows = store.resourcesBetween(from, to).map((r) => ({
+      agent: r.agent,
+      mem_gb_hours: Number((r.memMbMs / 1024 / 3_600_000).toFixed(6)),
+      hours_with_data: r.hoursWithData,
+      shared_samples: r.sharedSamples,
+      storage_gb_days: Number((r.storageBytes / 1e9).toFixed(6)),
+      days_with_data: r.daysWithData,
+    }));
+    res.json({ from, to, agents: rows });
+  });
   app.get("/api/fleet/v1/board", (_req, res) => {
     if (!requireToken(_req, res)) return;
     const t = now();

@@ -213,6 +213,58 @@ export function registerConsoleRoutes(app, {
         return `/api/fleet/v1/stats/${p}${q}`;
       }));
     }
+    // Deployer resource bill (add-residency-resource-billing): reads the
+    // observer's hourly/daily AGGREGATES (not raw events) and prices them at the
+    // configured SKU rates. Visible by default; collection is a separate gate.
+    app.get("/api/wanxing/v1/console/resource-bill", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      const to = Number(req.query.to) || Date.now();
+      const from = Number(req.query.from) || to - 30 * 86_400_000;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/resources?from=${from}&to=${to}`);
+      } catch (e) {
+        return res.status(502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      if (!r.ok) return res.status(502).json({ error: `observer refused the resource read (${r.status})` });
+      const body = await r.json().catch(() => ({}));
+      const memRate = Number(process.env.WANXING_PRICE_MEM_GB_HOUR ?? 0.003);
+      const storageRate = Number(process.env.WANXING_PRICE_STORAGE_GB_MONTH ?? 0.05);
+      const round = (n) => Number(n.toFixed(6));
+      // Tenant scoping: a verified identity sees only its own deployments'
+      // resources; the ops credential (no actor) keeps the fleet view. Same
+      // rule as /console/deployments — without it this endpoint would leak
+      // other deployers' usage.
+      let allowed = null;
+      if (req.consoleIdentity) {
+        let deps;
+        try { deps = await bookkeeping.rows(); } catch (e) {
+          return res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: String(e?.message || e) } });
+        }
+        const email = String(req.consoleIdentity.email || "").toLowerCase();
+        allowed = new Set(deps.filter((d) => String(d.deployedBy || "").toLowerCase() === email).map((d) => d.agentPath));
+      }
+      const agents = (body.agents || [])
+        .filter((a) => !allowed || allowed.has(a.agent))
+        .map((a) => {
+        const memGbHours = Number(a.mem_gb_hours) || 0;
+        const storageGbMonth = (Number(a.storage_gb_days) || 0) / 30;
+        return {
+          agent: a.agent,
+          memGbHours,
+          memUsd: round(memGbHours * memRate),
+          storageGbMonth: round(storageGbMonth),
+          storageUsd: round(storageGbMonth * storageRate),
+          hoursWithData: a.hours_with_data ?? 0,
+          daysWithData: a.days_with_data ?? 0,
+        };
+      });
+      const totalUsd = round(agents.reduce((s, a) => s + a.memUsd + a.storageUsd, 0));
+      return res.json({
+        from, to, memRate, storageRate, agents, totalUsd,
+        collectEnabled: String(process.env.WANXING_BILL_COLLECT || "0") === "1",
+      });
+    });
     // Cockpit projection (add-fleet-cockpit-projection): the ops mirror of
     // paas agent fleets — query string (`hours`) forwards verbatim.
     app.get("/api/fleet/v1/cell-fleets", fleetForward((req) => {

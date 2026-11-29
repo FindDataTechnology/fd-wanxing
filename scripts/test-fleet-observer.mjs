@@ -801,3 +801,25 @@ test("contract: every event the facade produces passes the ingest shape gate", a
   assert.equal(isValidEventShape(noSource), false,
     "an event without `source` must be refused (source is NOT NULL in the store)");
 });
+
+test("residency aggregates: GB-hours and GB-days, duplicate ids never double-count", async () => {
+  // add-residency-resource-billing: the bill reads aggregates, and at-least-once
+  // ingest must not inflate them. A duplicate raw id contributes nothing.
+  const { createEventStore } = await import("../services/fleet-observer/store.js");
+  const dir = mkdtempSync(path.join(tmpdir(), "res-"));
+  const store = createEventStore({ file: path.join(dir, "e.db") });
+  const t = Date.parse("2026-11-29T10:05:00Z");
+  const ev = (id, kind, payload) => ({ id, source: "runner", agent: "a", kind, ts: t, payload });
+  store.insertMany([
+    ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000 }),
+    ev("r2", "resident_sample", { mem_mb_ms: 200 * 60_000 }),
+    ev("s1", "storage_sample", { bytes: 2e9 }),
+  ], t);
+  store.insertMany([ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000 })], t); // replay
+  const [r] = store.resourcesBetween(t - 3_600_000, t + 3_600_000);
+  assert.equal(r.hoursWithData, 1);
+  assert.equal(r.memMbMs, 2 * 200 * 60_000, "only the two first-seen ids contribute");
+  assert.equal(r.storageBytes, 2e9);
+  assert.equal(r.daysWithData, 1);
+  rmSync(dir, { recursive: true, force: true });
+});

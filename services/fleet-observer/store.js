@@ -89,6 +89,11 @@ export const EVENT_KINDS = [
   // test at the bottom of scripts/test-fleet-observer.mjs now scans the sibling
   // paas checkout when present.
   "workspace_quota_exceeded", "billing_parked", "billing_unparked",
+  // Residency billing (add-residency-resource-billing): the runner reports
+  // per-agent resident memory and storage. Registered BEFORE the sender ships —
+  // an emitted-but-unaccepted kind rejects the WHOLE ingest batch (the `minted`
+  // incident). These feed residency_hourly/storage_daily, the billing source.
+  "resident_sample", "storage_sample",
   // Work-lease lifecycle (add-agent-led-multi-host-lease Phase 4) — declared here
   // BEFORE any sender emits them, which is the release order this file documents
   // at the top: the observer must know a kind before a producer can send it, or
@@ -171,9 +176,40 @@ export function createEventStore({ file }) {
     value TEXT NOT NULL
   )`);
 
+  // Residency billing aggregates (add-residency-resource-billing). The BILLING
+  // source is these two tables, not the raw events: raw is 14-day retention,
+  // aggregates are long-lived, and their size grows with agent×hour/day — not
+  // with turns. A collection implementation can change (runner process sampling
+  // → host/cgroup attribution) without changing this shape.
+  db.exec(`CREATE TABLE IF NOT EXISTS residency_hourly (
+    hour INTEGER NOT NULL,
+    agent TEXT NOT NULL,
+    mem_mb_ms REAL NOT NULL DEFAULT 0,
+    samples INTEGER NOT NULL DEFAULT 0,
+    shared_samples INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, agent)
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS storage_daily (
+    day TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    PRIMARY KEY (day, agent)
+  )`);
+
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
     (id, source, agent, runner, kind, ts, ingested_at, trace_id, payload)
     VALUES (@id, @source, @agent, @runner, @kind, @ts, @ingested_at, @trace_id, @payload)`);
+  // Aggregation rides the same transaction as the raw row: a raw event that
+  // landed must have contributed to the bill (and a duplicate id does neither).
+  const upResident = db.prepare(`INSERT INTO residency_hourly (hour, agent, mem_mb_ms, samples, shared_samples)
+    VALUES (@hour, @agent, @mem_mb_ms, 1, @shared)
+    ON CONFLICT(hour, agent) DO UPDATE SET
+      mem_mb_ms = mem_mb_ms + excluded.mem_mb_ms,
+      samples = samples + 1,
+      shared_samples = shared_samples + excluded.shared_samples`);
+  const upStorage = db.prepare(`INSERT INTO storage_daily (day, agent, bytes)
+    VALUES (@day, @agent, @bytes)
+    ON CONFLICT(day, agent) DO UPDATE SET bytes = excluded.bytes`);
 
   const rowToEvent = (r) => ({
     id: r.id, source: r.source, agent: r.agent, runner: r.runner, kind: r.kind,
@@ -282,10 +318,50 @@ export function createEventStore({ file }) {
             payload: JSON.stringify(e.payload ?? {}),
           });
           n += res.changes;
+          if (res.changes && e.kind === "resident_sample") {
+            const mem = Number(e.payload?.mem_mb_ms);
+            if (Number.isFinite(mem) && mem > 0) {
+              upResident.run({
+                hour: Math.floor(Number(e.ts) / 3_600_000) * 3_600_000,
+                agent: String(e.agent),
+                mem_mb_ms: mem,
+                shared: e.payload?.shared ? 1 : 0,
+              });
+            }
+          } else if (res.changes && e.kind === "storage_sample") {
+            const bytes = Number(e.payload?.bytes);
+            if (Number.isFinite(bytes) && bytes >= 0) {
+              upStorage.run({
+                day: new Date(Number(e.ts)).toISOString().slice(0, 10),
+                agent: String(e.agent),
+                bytes: Math.round(bytes),
+              });
+            }
+          }
         }
         return n;
       });
       return tx(events);
+    },
+
+    // Residency billing read (add-residency-resource-billing): per agent over a
+    // window. GB-hours = mem_mb_ms / 1024 / 3.6e6; GB-days = bytes / 1e9 per
+    // daily sample. Missing hours/days are simply absent counts — the caller
+    // must present them as unknown, never as zero usage.
+    resourcesBetween(fromMs, toMs) {
+      const fromHour = Math.floor(Number(fromMs) / 3_600_000) * 3_600_000;
+      const toHour = Math.ceil(Number(toMs) / 3_600_000) * 3_600_000;
+      const fromDay = new Date(Number(fromMs)).toISOString().slice(0, 10);
+      const toDay = new Date(Number(toMs) + 86_400_000).toISOString().slice(0, 10);
+      const mem = db.prepare(`SELECT agent, SUM(mem_mb_ms) AS memMbMs, COUNT(*) AS hours, SUM(shared_samples) AS sharedSamples
+        FROM residency_hourly WHERE hour >= ? AND hour < ? GROUP BY agent`).all(fromHour, toHour);
+      const sto = db.prepare(`SELECT agent, SUM(bytes) AS bytes, COUNT(*) AS days
+        FROM storage_daily WHERE day >= ? AND day < ? GROUP BY agent`).all(fromDay, toDay);
+      const out = new Map();
+      const row = (a) => out.get(a) ?? out.set(a, { agent: a, memMbMs: 0, hoursWithData: 0, sharedSamples: 0, storageBytes: 0, daysWithData: 0 }).get(a);
+      for (const r of mem) Object.assign(row(r.agent), { memMbMs: Number(r.memMbMs) || 0, hoursWithData: Number(r.hours) || 0, sharedSamples: Number(r.sharedSamples) || 0 });
+      for (const r of sto) Object.assign(row(r.agent), { storageBytes: Number(r.bytes) || 0, daysWithData: Number(r.days) || 0 });
+      return [...out.values()];
     },
 
     // Raw rows in [since, now] — board synthesis and rollup input.

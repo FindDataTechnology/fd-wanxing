@@ -1,0 +1,28 @@
+# Tasks
+
+## 1. observer：先登记、先能收
+
+- [x] 1.1 在 `EVENT_KINDS` 登记 `resident_sample`、`storage_sample`（发送方上线前先登记）。验证：`scripts/test-fleet-observer.mjs` 的发送方扫描通过；未知 kind 仍整批拒绝。
+- [x] 1.2 新增 raw 存储与聚合：`residency_hourly(agent, hour, mem_mb_ms)` 长存、`storage_daily(agent, day, bytes)` 长存；raw 走 14 天保留。验证：迁移单测 + 聚合幂等重算。
+- [x] 1.3 读取 API：按 agent 与时间窗返回内存 GB·小时与存储 GB·日；缺测段返回未知。验证：单测覆盖有数据/缺测两态。
+
+## 2. runner：采集
+
+- [x] 2.1 分钟采样器：遍历驻留 children，读 RSS，投 `resident_sample`；共享 pod 按成员均分并标 `shared/members`。验证：`node --check` + 代码复核分组/均分/读不到 RSS 跳过；真机样本随 4.1。
+- [ ] 2.2 日存储采样：对每个 agent 数据根 `du`，投 `storage_sample`；失败跳过。验证：单测 + 真机一条样本。
+
+## 3. facade：账单
+
+- [x] 3.1 单价配置：`WANXING_PRICE_MEM_GB_HOUR`、`WANXING_PRICE_STORAGE_GB_MONTH`；服务端计算，前端不写死。验证：单测覆盖单价/用量/缺测。
+- [x] 3.2 部署者账单端点与控制台面板：按 SKU 列用量与金额；未知段明示。验证：端点单测（计价/越权过滤）+ views 测试通过（面板编译与空态）。
+- [ ] 3.3 扣款闸：`WANXING_BILL_COLLECT` 默认 0；开启后按周期幂等扣款，失败 pending 不阻断服务。验证：扣款单测（开/关、重试只扣一次、失败不暂停）。
+
+## 4. 上线与对账
+
+- [ ] 4.1 上线顺序：observer（登记+表）→ runner（开始发）→ facade（可见）。验证：各步 rollout green，事件在板。
+- [ ] 4.2 对账：选一个真实常驻 agent，账单内存/存储与 observer 聚合逐项相等。验证：一条可复核的对账记录。
+- [ ] 4.3 规模复核：确认计费只读聚合面；给出 cgroup/host 级采集的替换点（不改 schema）。验证：设计复核记录。
+
+## Workflow follow-up
+
+- 先默认只可见跑满一个月，再决定是否开 `WANXING_BILL_COLLECT=1`。

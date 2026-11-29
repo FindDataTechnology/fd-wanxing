@@ -39,6 +39,7 @@ function harness() {
       AGENT_SERVING_REGISTRY_URL: "https://reg.internal",
       AGENT_SERVING_REGISTRY_TOKEN: "svc",
       FLEET_OBSERVER_TOKEN: TOKEN,
+      FLEET_OBSERVER_URL: "https://obs.internal",
     };
     const entry = { name: "S", visibility: "public", metadata: {} };
     const fetchImpl = async (url, init = {}) => {
@@ -48,6 +49,11 @@ function harness() {
         return new Response(JSON.stringify(entry), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://reg.internal/agent/")) return new Response("{}", { status: 404 });
+      if (url.startsWith("https://obs.internal/api/fleet/v1/resources")) {
+        return new Response(JSON.stringify({ agents: [
+          { agent: "/packs/Pk1/agent", mem_gb_hours: 10, storage_gb_days: 60, hours_with_data: 24, days_with_data: 30 },
+        ] }), { headers: { "Content-Type": "application/json" } });
+      }
       return new Response("{}", { status: 404 });
     };
     const app = express();
@@ -567,5 +573,29 @@ test("3.4 two doors observe one fact: whatever the registry says, the console re
     srv.close();
     packsSrv.close();
     wired.close?.();
+  }
+});
+
+test("resource bill: SKU pricing from observer aggregates; collection off by default", async () => {
+  delete process.env.WANXING_PRICE_MEM_GB_HOUR;
+  delete process.env.WANXING_PRICE_STORAGE_GB_MONTH;
+  delete process.env.WANXING_BILL_COLLECT;
+  const { srv, base, packsSrv } = await harness();
+  try {
+    const r = await fetch(`${base}/api/wanxing/v1/console/resource-bill`, { headers: H });
+    assert.equal(r.status, 200);
+    const b = await r.json();
+    assert.equal(b.memRate, 0.003);
+    assert.equal(b.storageRate, 0.05);
+    assert.equal(b.collectEnabled, false, "visibility only until explicitly enabled");
+    const a = b.agents[0];
+    assert.equal(a.memGbHours, 10);
+    assert.equal(a.memUsd, 0.03, "10 GB·h × $0.003");
+    assert.equal(a.storageGbMonth, 2, "60 GB·days ÷ 30");
+    assert.equal(a.storageUsd, 0.1, "2 GB·month × $0.05");
+    assert.equal(b.totalUsd, 0.13);
+  } finally {
+    await new Promise((res) => srv.close(res));
+    await new Promise((res) => packsSrv.close(res));
   }
 });
