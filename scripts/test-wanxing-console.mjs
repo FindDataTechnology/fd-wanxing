@@ -63,9 +63,19 @@ function harness() {
       fetchImpl,
       sub2api: {
         degraded: () => false,
+        deleted: [],
         async findUserByEmail(email) {
           return email === "known@x.test" ? { userId: 7, email } : null;
         },
+        async listUserApiKeys(userId) {
+          return userId === 7
+            ? [
+                { id: 11, name: "wanxing:p1:a", status: "active", created_at: 1 },
+                { id: 12, name: "wx-wizard-verify", status: "active", created_at: 2 },
+              ]
+            : [];
+        },
+        async deleteUserApiKey(id) { this.deleted.push(Number(id)); return true; },
       },
     });
     const srv = http.createServer(app).listen(0);
@@ -573,6 +583,26 @@ test("3.4 two doors observe one fact: whatever the registry says, the console re
     srv.close();
     packsSrv.close();
     wired.close?.();
+  }
+});
+
+test("ops key lifecycle: list a deployer's keys, mark auto-minted, delete; identity refused", async () => {
+  const { srv, base, packsSrv } = await harness();
+  try {
+    const listed = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: H }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    assert.equal(listed.status, 200, JSON.stringify(listed.body));
+    assert.equal(listed.body.keys.length, 2);
+    assert.equal(listed.body.keys.find((k) => k.id === 11).autoMinted, true);
+    assert.equal(listed.body.keys.find((k) => k.id === 12).autoMinted, false);
+
+    const del = await fetch(`${base}/api/wanxing/v1/console/ops/keys/11`, { method: "DELETE", headers: H }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+
+    const asIdentity = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: { Authorization: "Bearer some-id-token" } }).then(async (r) => ({ status: r.status }));
+    assert.ok(asIdentity.status === 401 || asIdentity.status === 403, `identity must be refused, got ${asIdentity.status}`);
+  } finally {
+    await new Promise((res) => srv.close(res));
+    await new Promise((res) => packsSrv.close(res));
   }
 });
 

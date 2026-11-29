@@ -282,6 +282,37 @@ export function registerConsoleRoutes(app, {
     }));
   }
 
+  // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────
+  // Ops-only: list a deployer's keys and delete one and one. Names minted by the
+  // deploy flow carry the `wanxing:` prefix, so orphans are identifiable.
+  app.get("/api/wanxing/v1/console/ops/keys", async (req, res) => {
+    if (!(await gate(req, res))) return;
+    if (!requireToken(req)) return res.status(403).json({ error: "ops credential required" });
+    const email = String(req.query.email || "").trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: "email is required" });
+    if (!sub2api || sub2api.degraded()) return res.status(503).json({ error: "billing plane not configured" });
+    let acct;
+    try { acct = await sub2api.findUserByEmail(email); } catch (e) { return res.status(502).json({ error: e.message }); }
+    if (!acct) return res.status(404).json({ error: "no sub2api account for this email" });
+    let keys;
+    try { keys = await sub2api.listUserApiKeys(acct.userId); } catch (e) { return res.status(502).json({ error: e.message }); }
+    return ok(res, {
+      email, userId: acct.userId,
+      keys: keys.map((k) => ({
+        id: k.id, name: k.name, status: k.status, createdAt: k.created_at,
+        autoMinted: /^wanxing:/.test(String(k.name || "")),
+      })),
+    });
+  });
+
+  app.delete("/api/wanxing/v1/console/ops/keys/:id", async (req, res) => {
+    if (!(await gate(req, res))) return;
+    if (!requireToken(req)) return res.status(403).json({ error: "ops credential required" });
+    if (!sub2api || sub2api.degraded()) return res.status(503).json({ error: "billing plane not configured" });
+    try { await sub2api.deleteUserApiKey(req.params.id); } catch (e) { return res.status(502).json({ error: e.message }); }
+    return ok(res, { deleted: true, id: Number(req.params.id) });
+  });
+
   app.get("/api/wanxing/v1/console/deployments", async (req, res) => {
     if (!(await gate(req, res))) return;
     let rows;

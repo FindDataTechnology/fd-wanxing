@@ -27,7 +27,7 @@ import { resolve, resolveBase } from "../env.js";
 // env fix "doesn't take" (the value was copied before the fix landed).
 const LOOPBACK_BASE = "http://127.0.0.1:32080";
 
-export function createSub2apiClient({ baseUrl = null, adminKey = null, fetchImpl = null, timeoutMs = null } = {}) {
+export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey = null, fetchImpl = null, timeoutMs = null } = {}) {
   const resolved = resolve("facade", "sub2api", process.env);
   const base = String(baseUrl ?? resolved.value ?? LOOPBACK_BASE).replace(/\/+$/, "");
   // Admin calls are admission-path synchronous (findUserByKey) — a hung
@@ -36,6 +36,8 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, fetchImpl
   // timeout only bounds the wait.
   const effectiveTimeout = timeoutMs ?? timeoutFromEnv(process.env, "WANXING_SUB2API_TIMEOUT_MS", OUTBOUND_TIMEOUT_DEFAULTS.sub2api);
   const key = adminKey ?? resolved.token ?? "";
+  // Scoped mint credential (users.api_keys). Falls back to the full admin key.
+  const mintKeyValue = String(mintKey ?? process.env.SUB2API_MINT_KEY ?? "");
   const doFetch = fetchImpl ?? ((path, init = {}) => fetchWithTimeout(base + path, { ...init, timeoutMs: effectiveTimeout }));
   const degraded = () => !key;
 
@@ -148,6 +150,23 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, fetchImpl
     // the endpoint answers {ok, usage_id, duplicate} at the top level (see
     // fd-wanxing/docs/sub2api-usage-mirror.md). call() returns doc.data ?? doc,
     // so both shapes land here as the same object.
+    // Key lifecycle (auto-billing-key 5.1b): list a user's keys and delete one.
+    // Uses the scoped mint credential when the deployment provides one
+    // (SUB2API_MINT_KEY); the admin key otherwise.
+    async listUserApiKeys(userId, { pageSize = 100 } = {}) {
+      const out = await call(`/api/v1/admin/users/${Number(userId)}/api-keys?page=1&page_size=${Math.max(1, Math.min(Number(pageSize) || 100, 100))}`, {
+        headers: mintKeyValue ? { "x-api-key": mintKeyValue } : {},
+      });
+      return Array.isArray(out?.items) ? out.items : [];
+    },
+
+    async deleteUserApiKey(id) {
+      return call(`/api/v1/admin/api-keys/${Number(id)}`, {
+        method: "DELETE",
+        headers: mintKeyValue ? { "x-api-key": mintKeyValue } : {},
+      });
+    },
+
     async mirrorUsage({ externalId, userId, minutes, note, recordedAt }) {
       return call("/api/v1/admin/usage", {
         method: "POST",

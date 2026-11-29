@@ -78,6 +78,12 @@ export function OpsView() {
   // identity would get its OWN rows back from the same GET, and a queue
   // whose buttons can only 403 is worse than none.
   const [queue, setQueue] = useState(null); // { requests, pending }
+  // Auto-minted key lifecycle (auto-billing-key 5.1b): ops lists a deployer's
+  // keys and can delete orphans (names minted by the deploy flow are wanxing:*).
+  const [keyEmail, setKeyEmail] = useState("");
+  const [keys, setKeys] = useState(null);
+  const [keyErr, setKeyErr] = useState("");
+  const [keyBusy, setKeyBusy] = useState(false);
   const [queueErr, setQueueErr] = useState("");
   const [qNotes, setQNotes] = useState({}); // ref → decision note draft
   const [qBusy, setQBusy] = useState(""); // ref in flight
@@ -251,6 +257,38 @@ export function OpsView() {
       setQueueErr(String(err?.message || err));
     } finally {
       setQBusy("");
+    }
+  };
+
+  const loadKeys = async () => {
+    setKeyErr("");
+    setKeyBusy(true);
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/ops/keys?email=${encodeURIComponent(keyEmail.trim())}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      setKeys(Array.isArray(d.keys) ? d.keys : []);
+    } catch (err) {
+      setKeys(null);
+      setKeyErr(String(err?.message || err));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const deleteKey = async (k) => {
+    if (!window.confirm(`删除 ${k.name || k.id}？此操作不可撤销。`)) return;
+    setKeyBusy(true);
+    setKeyErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/ops/keys/${Number(k.id)}`, { method: "DELETE" });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      await loadKeys();
+    } catch (err) {
+      setKeyErr(String(err?.message || err));
+    } finally {
+      setKeyBusy(false);
     }
   };
 
@@ -619,6 +657,70 @@ export function OpsView() {
             </details>
           )}
           <div className="text-[11px] text-slate-400">批准=经套餐发放路径落上限（与下方手动发放是同一条路，列表随即出现/更新）；驳回只记录备注、不发放。</div>
+        </div>
+        )}
+
+        {opsOk !== false && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3" data-testid="ops-keys-panel">
+          <h3 className="font-semibold">自动铸键 · 生命周期</h3>
+          <div className="text-[11px] text-slate-400">按部署者邮箱列出其词元 key；部署流程铸出的键名为 <code className="font-mono">wanxing:&lt;pack&gt;:&lt;agent&gt;</code>。删除不可撤销。</div>
+          <div className="flex gap-2 items-center flex-wrap text-xs">
+            <input aria-label="部署者邮箱"
+              value={keyEmail}
+              onChange={(e) => setKeyEmail(e.target.value)}
+              placeholder="deployer@example.com"
+              className={`w-64 ${qInputCls}`}
+              data-testid="ops-keys-email"
+            />
+            <button
+              disabled={keyBusy || !keyEmail.trim()}
+              onClick={() => void loadKeys()}
+              className="px-2.5 py-1 rounded-lg bg-accent text-white disabled:opacity-40"
+              data-testid="ops-keys-load"
+            >
+              {keyBusy ? "读取中…" : "列出"}
+            </button>
+            {keyErr && <span className="text-amber-600 dark:text-amber-400" data-testid="ops-keys-error">{keyErr}</span>}
+          </div>
+          {keys && keys.length === 0 && <div className="text-xs text-slate-400">该账号没有 key。</div>}
+          {keys && keys.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs" data-testid="ops-keys-table">
+                <thead>
+                  <tr className="text-left text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-1 pr-3">id</th>
+                    <th className="py-1 pr-3">名称</th>
+                    <th className="py-1 pr-3">状态</th>
+                    <th className="py-1 pr-3">创建</th>
+                    <th className="py-1 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {keys.map((k) => (
+                    <tr key={k.id} className="border-b border-slate-100 dark:border-slate-900">
+                      <td className="py-1 pr-3 font-mono">{k.id}</td>
+                      <td className="py-1 pr-3 font-mono truncate max-w-[22rem]" title={k.name}>{k.name}</td>
+                      <td className="py-1 pr-3">
+                        {k.autoMinted ? <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">自动</span> : "—"}
+                        {" "}{k.status || ""}
+                      </td>
+                      <td className="py-1 pr-3 text-slate-400">{fmtWhen(k.createdAt)}</td>
+                      <td className="py-1 text-right">
+                        <button
+                          disabled={keyBusy}
+                          onClick={() => void deleteKey(k)}
+                          className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-40"
+                          data-testid={`ops-key-delete-${k.id}`}
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
         )}
 
