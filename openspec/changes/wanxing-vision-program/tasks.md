@@ -31,7 +31,8 @@
 - [x] 5.2 门面账本新增 `tokens_in/tokens_out/cache_read_tokens/cache_write_tokens` 列并记录；缺失保持 NULL 不为 0。验证：账本两态单测（有读数 / 无读数）。
 - [x] 5.3 结算两层：调用者付 `分钟×费率 + token×token费率`，token 部分全额回收部署者；`WANXING_RATE_PER_TOKEN_USD=0` 时金额与旧行为逐字节一致。验证：两组结算单测（rate>0 与 rate=0）。
 - [x] 5.4 公开面对账：status 增 `token_rate`；介绍/文档页说明 token 是否另计；调用者对账单显示 token 读数与每计费分钟 token。验证：`tokenCaliber` 单测 + 现网读。
-- [x] 5.6 合理定价：按 sub2api 实测成本校准——服务费 $0.02/分钟 + token $0.00000027/token 穿透；典型回合 $0.116→$0.026（降 77%）。验证：现网 `/status` 回 `per_min_usd:0.02`、`per_token_usd:2.7e-07`。
+- [x] 5.6 云式资源计费（取代 0.02/分钟过渡价）：分钟费=0；调用者付 token（$0.27/1M）+ 实际 CPU 秒（$0.03/CPU 小时）；典型回合 ≈$0.0031（原 $0.116，降 97%）。验证：现网 `/status` 回 `per_min_usd:0`、`per_token_usd:2.7e-07`、`per_cpu_sec_usd:8.3e-06`；结算精度 1e-8 单测。
+- [ ] 5.7 常驻资源计费（下一刀）：按 agent×小时聚合内存 GB·h 与存储 GB·月，部署者账单调取；采集下沉到 cgroup/host 级以支撑万级/千万级 agent，不用逐进程采样做计费真源。验证：一条真实常驻 agent 的账单三 SKU 与观测聚合对账。
 - [ ] 5.5 上线后核对：部署后第一笔真实回合，确认账本 tokens 与 observer 统计一致。**前一半已完成**：observer 7 天 97,890 有读数回合 ~1.113B tokens（约 11.4k/回合）；sub2api 同期 $7,707/28.8B tokens（$0.000000268/token）。待验：一笔真实回合的账本 tokens 与 observer 对账。
 
 ## Workflow follow-up
