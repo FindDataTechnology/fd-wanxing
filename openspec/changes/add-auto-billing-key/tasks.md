@@ -17,7 +17,7 @@
 
 ## 4. 上线
 
-- [x] 4.1 sub2api 滚 sha-71cfd8e（namespace sub2api）rollout green；platform/facet 含 createUserApiKey；wanxing 三镜像 sha-f895320。验证：pod 内代码在位、现网 chunk 文案在位。
+- [x] 4.1 sub2api 滚 sha-91bd9c2（含 delete）；facet dbce227 含 create/deleteUserApiKey；wanxing 三镜像 sha-f895320。验证：pod 内代码在位、现网 chunk 文案在位。
 - [ ] 4.2 真实部署一笔（无粘贴）走通并核对键绑定与首回合。**阻塞**：需要一个可部署的 pack 与真实部署者。
 
 ## 5. 后续（本 change 不做）
