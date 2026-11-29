@@ -287,7 +287,8 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
   return (
     <div className="space-y-3" data-testid={`wizard-step-${step}`}>
       <div className="text-[11px] text-slate-500" data-testid="wizard-prep-note">
-        准备：先在 <a href={BILLING_PANEL_URL} target="_blank" rel="noreferrer" className="underline">计费面板</a> 用寻数账号创建至少一个 sk- 计费键——部署的回合按分钟实扣此键（一个键只绑一个 agent）。
+        准备：无需手动创建计费键——部署时经词元自动为每个 agent 铸一把（第 4 步可切「使用自有键」）。
+        首次使用需在 <a href={BILLING_PANEL_URL} target="_blank" rel="noreferrer" className="underline">计费面板</a> 用寻数账号登录一次以自动开户，之后无需再操作。
       </div>
       <div className="flex items-center gap-1 text-xs">
         {STEP_LABELS.map((label, i) => (
