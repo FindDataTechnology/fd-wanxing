@@ -18,14 +18,16 @@
 ## 4. 上线
 
 - [x] 4.1 sub2api 滚 sha-91bd9c2（含 delete）；facet dbce227 含 create/deleteUserApiKey；wanxing 三镜像 sha-f895320。验证：pod 内代码在位、现网 chunk 文案在位。
-- [ ] 4.2 真实部署一笔（无粘贴）走通并核对键绑定与首回合。**真机验收已开跑（platform-test 身份，决策复盘套件）**：
-  - 首撞 **facet 内部凭据漂移**（facade 取 wanxing-fleet/facet_internal_token，facet 用 facet-secrets/FACET_INTERNAL_TOKEN）→ 所有经萬星的部署 401。已修（改同源 secret）并复验两侧 hash 一致。
-  - 二次撞 **runner 'runner-serving' port span exhausted (32 slots)**：容量硬限，部署被 400 拒。这是独立阻塞，不是本 change 的缺陷。
-  - 待办：先解端口容量（见 5.3），再完成这笔真机部署与首回合。
+- [x] 4.2 真实部署一笔（无粘贴）走通并核对键绑定与首回合。**2026-11-30 真机验收完成（platform-test 身份，柏讯决策复盘套件）**：
+  - 部署 200；词元铸出 `wanxing:wqpd5rPCFl3qIHg6oLDamg:pack-wire-decision-review-analyst`（key id=392），descriptor 的 billing_key_ref 指向它。
+  - 部署者隔离：platform-test 的新键与 aloadtree 的既有键是两行（PK 含 deployer），互不继承。
+  - 首回合经对话车道真实返回（额度 10→8 分钟），证明自动键可跑模型。
+  - 沿途实修四个问题：①facet 内部凭据漂移（改同源 secret）；②runner 32 端口槽耗尽（span→64 + 台账行）；③fleet base_url 指向旧主机（cheap-4→cheap-5）；④计费键继承未按部署者隔离（按 deployer 过滤）。
 
 ## 5. 后续（本 change 不做）
 
 - [x] 5.1a 回收面（后端）：sub2api `DELETE /api/v1/admin/api-keys/:id`（admin，跳过 owner）；packs 部署失败/无法全量绑键时补偿删除已铸键。验证：现网删除探针 key 391 成功；facet pod 内含 deleteUserApiKey（2+1）。
 - [ ] 5.1b 轮换/清理 UI：列出某部署者的 auto 键并按前缀清理孤儿（`wanxing:<pack>:<agent>`）。验证：一个可执行入口 + 干跑清单。
 - [ ] 5.2 铸键端点专用 scope（当前依赖 admin 凭据的整体权限）。
-- [ ] 5.3 端口容量：serving runner 32 槽用尽。按 2026-10-31 注释，直接抬 span 会让「无 override 的老条目」规划空间不可信（registry 504）；需先给全部条目回填 port_override（以实际在绑端口为准），再抬 span，或新增第二台 serving runner（不同 fleet id + 不同节点）。验证：可再放下一笔新部署。
+- [ ] 5.4 fleet 台账漂移护栏：runner 钉节点后 mesh IP 变化 / base_url 手写会再次打错主机（本次 405 的根因）。需要一条「台账 base_url 与实际 hostIP 对账」的巡检。
+- [x] 5.3 端口容量：serving runner 32 槽用尽，已 span→64（runner env + facet 台账行同步）。按 2026-10-31 注释，直接抬 span 会让「无 override 的老条目」规划空间不可信（registry 504）；需先给全部条目回填 port_override（以实际在绑端口为准），再抬 span，或新增第二台 serving runner（不同 fleet id + 不同节点）。验证：一笔新部署成功落位（见 4.2）。
