@@ -301,10 +301,10 @@ function ResourceBillCard() {
               {rows.slice(0, PAGE_SIZE).map((a) => (
                 <tr key={a.agent} className="border-b border-slate-100 dark:border-slate-900">
                   <td className="py-1 pr-3 font-mono">{agentLabel(a.agent)}</td>
-                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{(a.memGbHours ?? 0).toFixed(2)}</td>
-                  <td className="py-1 pr-3 text-right font-mono tabular-nums">${(a.memUsd ?? 0).toFixed(4)}</td>
-                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{(a.storageGbMonth ?? 0).toFixed(2)}</td>
-                  <td className="py-1 text-right font-mono tabular-nums">${(a.storageUsd ?? 0).toFixed(4)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.memGbHours == null ? "未测" : a.memGbHours.toFixed(2)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.memUsd == null ? "—" : `$${a.memUsd.toFixed(4)}`}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.storageGbMonth == null ? "未测" : a.storageGbMonth.toFixed(2)}</td>
+                  <td className="py-1 text-right font-mono tabular-nums">{a.storageUsd == null ? "—" : `$${a.storageUsd.toFixed(4)}`}</td>
                 </tr>
               ))}
             </tbody>

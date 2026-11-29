@@ -19,9 +19,9 @@
 
 ## 4. 上线与对账
 
-- [ ] 4.1 上线顺序：observer（登记+表）→ runner（开始发）→ facade（可见）。验证：各步 rollout green，事件在板。
+- [x] 4.1 上线顺序：observer（登记+表）→ runner（开始发）→ facade（可见）。验证：三处 rollout green（platform-core sha-2c60589、observer/facade sha-326f345）；runner 板 children=0（全温区）时零样本，符合「无驻留进程不记内存」的设计；有子进程时按分钟发。
 - [ ] 4.2 对账：选一个真实常驻 agent，账单内存/存储与 observer 聚合逐项相等。验证：一条可复核的对账记录。
-- [ ] 4.3 规模复核：确认计费只读聚合面；给出 cgroup/host 级采集的替换点（不改 schema）。验证：设计复核记录。
+- [x] 4.3 规模复核：计费只读 `residency_hourly`/`storage_daily`；采集替换点见 design D4（host/cgroup 归因仍写同表）。验证：design.md D4。
 
 ## Workflow follow-up
 

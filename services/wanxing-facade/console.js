@@ -247,16 +247,20 @@ export function registerConsoleRoutes(app, {
       const agents = (body.agents || [])
         .filter((a) => !allowed || allowed.has(a.agent))
         .map((a) => {
-        const memGbHours = Number(a.mem_gb_hours) || 0;
-        const storageGbMonth = (Number(a.storage_gb_days) || 0) / 30;
+        const hours = a.hours_with_data ?? 0;
+        const days = a.days_with_data ?? 0;
+        // Unknown is not zero: a SKU with no samples in the window reports null,
+        // so the bill never pretends "no data" means "no usage".
+        const memGbHours = hours > 0 ? Number(a.mem_gb_hours) || 0 : null;
+        const storageGbMonth = days > 0 ? (Number(a.storage_gb_days) || 0) / 30 : null;
         return {
           agent: a.agent,
           memGbHours,
-          memUsd: round(memGbHours * memRate),
-          storageGbMonth: round(storageGbMonth),
-          storageUsd: round(storageGbMonth * storageRate),
-          hoursWithData: a.hours_with_data ?? 0,
-          daysWithData: a.days_with_data ?? 0,
+          memUsd: memGbHours == null ? null : round(memGbHours * memRate),
+          storageGbMonth: storageGbMonth == null ? null : round(storageGbMonth),
+          storageUsd: storageGbMonth == null ? null : round(storageGbMonth * storageRate),
+          hoursWithData: hours,
+          daysWithData: days,
         };
       });
       const totalUsd = round(agents.reduce((s, a) => s + a.memUsd + a.storageUsd, 0));
