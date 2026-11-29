@@ -89,6 +89,10 @@ export const EVENT_KINDS = [
   // test at the bottom of scripts/test-fleet-observer.mjs now scans the sibling
   // paas checkout when present.
   "workspace_quota_exceeded", "billing_parked", "billing_unparked",
+  // Child memory guard (add-child-memory-guard): a child crossed the per-child
+  // RSS hard limit. Registered before the runner emits it — the whole-batch
+  // rejection rule this file documents.
+  "child_mem_exceeded",
   // Residency billing (add-residency-resource-billing): the runner reports
   // per-agent resident memory and storage. Registered BEFORE the sender ships —
   // an emitted-but-unaccepted kind rejects the WHOLE ingest batch (the `minted`
