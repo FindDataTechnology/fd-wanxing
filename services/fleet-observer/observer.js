@@ -590,6 +590,7 @@ export function createObserver({
     const rows = store.resourcesBetween(from, to).map((r) => ({
       agent: r.agent,
       mem_gb_hours: Number((r.memMbMs / 1024 / 3_600_000).toFixed(6)),
+      cpu_hours: Number((r.cpuMs / 3_600_000).toFixed(6)),
       hours_with_data: r.hoursWithData,
       shared_samples: r.sharedSamples,
       storage_gb_days: Number((r.storageBytes / 1e9).toFixed(6)),

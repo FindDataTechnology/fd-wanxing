@@ -51,7 +51,7 @@ function harness() {
       if (url.startsWith("https://reg.internal/agent/")) return new Response("{}", { status: 404 });
       if (url.startsWith("https://obs.internal/api/fleet/v1/resources")) {
         return new Response(JSON.stringify({ agents: [
-          { agent: "/packs/Pk1/agent", mem_gb_hours: 10, storage_gb_days: 60, hours_with_data: 24, days_with_data: 30 },
+          { agent: "/packs/Pk1/agent", mem_gb_hours: 10, cpu_hours: 5, storage_gb_days: 60, hours_with_data: 24, days_with_data: 30 },
         ] }), { headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
@@ -579,6 +579,7 @@ test("3.4 two doors observe one fact: whatever the registry says, the console re
 test("resource bill: SKU pricing from observer aggregates; collection off by default", async () => {
   delete process.env.WANXING_PRICE_MEM_GB_HOUR;
   delete process.env.WANXING_PRICE_STORAGE_GB_MONTH;
+  delete process.env.WANXING_PRICE_RESIDENT_CPU_HOUR;
   delete process.env.WANXING_BILL_COLLECT;
   const { srv, base, packsSrv } = await harness();
   try {
@@ -587,13 +588,16 @@ test("resource bill: SKU pricing from observer aggregates; collection off by def
     const b = await r.json();
     assert.equal(b.memRate, 0.003);
     assert.equal(b.storageRate, 0.05);
+    assert.equal(b.cpuRate, 0.01);
     assert.equal(b.collectEnabled, false, "visibility only until explicitly enabled");
     const a = b.agents[0];
     assert.equal(a.memGbHours, 10);
     assert.equal(a.memUsd, 0.03, "10 GB·h × $0.003");
+    assert.equal(a.cpuHours, 5);
+    assert.equal(a.cpuUsd, 0.05, "5 CPU·h × $0.01");
     assert.equal(a.storageGbMonth, 2, "60 GB·days ÷ 30");
     assert.equal(a.storageUsd, 0.1, "2 GB·month × $0.05");
-    assert.equal(b.totalUsd, 0.13);
+    assert.equal(b.totalUsd, 0.18);
   } finally {
     await new Promise((res) => srv.close(res));
     await new Promise((res) => packsSrv.close(res));

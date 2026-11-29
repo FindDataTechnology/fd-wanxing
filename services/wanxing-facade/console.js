@@ -230,6 +230,8 @@ export function registerConsoleRoutes(app, {
       const body = await r.json().catch(() => ({}));
       const memRate = Number(process.env.WANXING_PRICE_MEM_GB_HOUR ?? 0.003);
       const storageRate = Number(process.env.WANXING_PRICE_STORAGE_GB_MONTH ?? 0.05);
+      // Idle compute (not part of any billed turn) is the deployer's cost.
+      const cpuRate = Number(process.env.WANXING_PRICE_RESIDENT_CPU_HOUR ?? 0.01);
       const round = (n) => Number(n.toFixed(6));
       // Tenant scoping: a verified identity sees only its own deployments'
       // resources; the ops credential (no actor) keeps the fleet view. Same
@@ -253,19 +255,22 @@ export function registerConsoleRoutes(app, {
         // so the bill never pretends "no data" means "no usage".
         const memGbHours = hours > 0 ? Number(a.mem_gb_hours) || 0 : null;
         const storageGbMonth = days > 0 ? (Number(a.storage_gb_days) || 0) / 30 : null;
+        const cpuHours = hours > 0 ? Number(a.cpu_hours) || 0 : null;
         return {
           agent: a.agent,
           memGbHours,
           memUsd: memGbHours == null ? null : round(memGbHours * memRate),
+          cpuHours,
+          cpuUsd: cpuHours == null ? null : round(cpuHours * cpuRate),
           storageGbMonth: storageGbMonth == null ? null : round(storageGbMonth),
           storageUsd: storageGbMonth == null ? null : round(storageGbMonth * storageRate),
           hoursWithData: hours,
           daysWithData: days,
         };
       });
-      const totalUsd = round(agents.reduce((s, a) => s + a.memUsd + a.storageUsd, 0));
+      const totalUsd = round(agents.reduce((s, a) => s + (a.memUsd || 0) + (a.cpuUsd || 0) + (a.storageUsd || 0), 0));
       return res.json({
-        from, to, memRate, storageRate, agents, totalUsd,
+        from, to, memRate, cpuRate, storageRate, agents, totalUsd,
         collectEnabled: String(process.env.WANXING_BILL_COLLECT || "0") === "1",
       });
     });

@@ -281,7 +281,7 @@ function ResourceBillCard() {
         <span className="font-mono text-sm font-semibold tabular-nums">${Number(bill.totalUsd ?? 0).toFixed(4)}</span>
       </div>
       <div className="text-[11px] text-slate-400">
-        内存 ${bill.memRate}/GB·小时 · 存储 ${bill.storageRate}/GB·月 · {bill.collectEnabled ? "已开扣款" : "仅展示，未扣款"}
+        内存 ${bill.memRate}/GB·小时 · 常驻 CPU ${bill.cpuRate}/CPU·小时 · 存储 ${bill.storageRate}/GB·月 · {bill.collectEnabled ? "已开扣款" : "仅展示，未扣款"}
       </div>
       {rows.length === 0 ? (
         <div className="text-xs text-slate-400">尚无资源读数。</div>
@@ -293,6 +293,8 @@ function ResourceBillCard() {
                 <th className="py-1 pr-3">agent</th>
                 <th className="py-1 pr-3 text-right">内存 GB·h</th>
                 <th className="py-1 pr-3 text-right">内存 $</th>
+                <th className="py-1 pr-3 text-right">CPU 小时</th>
+                <th className="py-1 pr-3 text-right">CPU $</th>
                 <th className="py-1 pr-3 text-right">存储 GB·月</th>
                 <th className="py-1 text-right">存储 $</th>
               </tr>
@@ -303,6 +305,8 @@ function ResourceBillCard() {
                   <td className="py-1 pr-3 font-mono">{agentLabel(a.agent)}</td>
                   <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.memGbHours == null ? "未测" : a.memGbHours.toFixed(2)}</td>
                   <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.memUsd == null ? "—" : `$${a.memUsd.toFixed(4)}`}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.cpuHours == null ? "未测" : a.cpuHours.toFixed(4)}</td>
+                  <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.cpuUsd == null ? "—" : `$${a.cpuUsd.toFixed(4)}`}</td>
                   <td className="py-1 pr-3 text-right font-mono tabular-nums">{a.storageGbMonth == null ? "未测" : a.storageGbMonth.toFixed(2)}</td>
                   <td className="py-1 text-right font-mono tabular-nums">{a.storageUsd == null ? "—" : `$${a.storageUsd.toFixed(4)}`}</td>
                 </tr>

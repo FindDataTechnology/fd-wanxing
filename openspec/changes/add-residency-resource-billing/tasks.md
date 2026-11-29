@@ -13,6 +13,8 @@
 
 ## 3. facade：账单
 
+- [x] 3.4 常驻 CPU SKU：`WANXING_PRICE_RESIDENT_CPU_HOUR`（默认 0.01）计入部署者账单；缺测返回 null。验证：账单单测（5 CPU·h × $0.01）。
+
 - [x] 3.1 单价配置：`WANXING_PRICE_MEM_GB_HOUR`、`WANXING_PRICE_STORAGE_GB_MONTH`；服务端计算，前端不写死。验证：单测覆盖单价/用量/缺测。
 - [x] 3.2 部署者账单端点与控制台面板：按 SKU 列用量与金额；未知段明示。验证：端点单测（计价/越权过滤）+ views 测试通过（面板编译与空态）。
 - [x] 3.3 扣款闸：`WANXING_BILL_COLLECT` 默认 0；开启后每小时结算昨日账单，先写行后扣款、幂等键 `res:<id>:<day>`、失败留 pending 重试，绝不暂停服务。验证：store 幂等/ pending 单测；采集器代码复核；现网 gate=0 未扣款。

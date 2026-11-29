@@ -185,10 +185,16 @@ export function createEventStore({ file }) {
     hour INTEGER NOT NULL,
     agent TEXT NOT NULL,
     mem_mb_ms REAL NOT NULL DEFAULT 0,
+    cpu_ms REAL NOT NULL DEFAULT 0,
     samples INTEGER NOT NULL DEFAULT 0,
     shared_samples INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, agent)
   )`);
+  // Idle-CPU column (add-residency-resource-billing, second pass): added to an
+  // existing table without a rebuild.
+  if (!db.prepare(`PRAGMA table_info(residency_hourly)`).all().some((c) => c.name === "cpu_ms")) {
+    db.exec(`ALTER TABLE residency_hourly ADD COLUMN cpu_ms REAL NOT NULL DEFAULT 0`);
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS storage_daily (
     day TEXT NOT NULL,
     agent TEXT NOT NULL,
@@ -201,10 +207,11 @@ export function createEventStore({ file }) {
     VALUES (@id, @source, @agent, @runner, @kind, @ts, @ingested_at, @trace_id, @payload)`);
   // Aggregation rides the same transaction as the raw row: a raw event that
   // landed must have contributed to the bill (and a duplicate id does neither).
-  const upResident = db.prepare(`INSERT INTO residency_hourly (hour, agent, mem_mb_ms, samples, shared_samples)
-    VALUES (@hour, @agent, @mem_mb_ms, 1, @shared)
+  const upResident = db.prepare(`INSERT INTO residency_hourly (hour, agent, mem_mb_ms, cpu_ms, samples, shared_samples)
+    VALUES (@hour, @agent, @mem_mb_ms, @cpu_ms, 1, @shared)
     ON CONFLICT(hour, agent) DO UPDATE SET
       mem_mb_ms = mem_mb_ms + excluded.mem_mb_ms,
+      cpu_ms = cpu_ms + excluded.cpu_ms,
       samples = samples + 1,
       shared_samples = shared_samples + excluded.shared_samples`);
   const upStorage = db.prepare(`INSERT INTO storage_daily (day, agent, bytes)
@@ -320,11 +327,13 @@ export function createEventStore({ file }) {
           n += res.changes;
           if (res.changes && e.kind === "resident_sample") {
             const mem = Number(e.payload?.mem_mb_ms);
-            if (Number.isFinite(mem) && mem > 0) {
+            const cpu = Number(e.payload?.cpu_ms);
+            if ((Number.isFinite(mem) && mem > 0) || (Number.isFinite(cpu) && cpu > 0)) {
               upResident.run({
                 hour: Math.floor(Number(e.ts) / 3_600_000) * 3_600_000,
                 agent: String(e.agent),
-                mem_mb_ms: mem,
+                mem_mb_ms: Number.isFinite(mem) && mem > 0 ? mem : 0,
+                cpu_ms: Number.isFinite(cpu) && cpu > 0 ? cpu : 0,
                 shared: e.payload?.shared ? 1 : 0,
               });
             }
@@ -353,13 +362,13 @@ export function createEventStore({ file }) {
       const toHour = Math.ceil(Number(toMs) / 3_600_000) * 3_600_000;
       const fromDay = new Date(Number(fromMs)).toISOString().slice(0, 10);
       const toDay = new Date(Number(toMs) + 86_400_000).toISOString().slice(0, 10);
-      const mem = db.prepare(`SELECT agent, SUM(mem_mb_ms) AS memMbMs, COUNT(*) AS hours, SUM(shared_samples) AS sharedSamples
+      const mem = db.prepare(`SELECT agent, SUM(mem_mb_ms) AS memMbMs, SUM(cpu_ms) AS cpuMs, COUNT(*) AS hours, SUM(shared_samples) AS sharedSamples
         FROM residency_hourly WHERE hour >= ? AND hour < ? GROUP BY agent`).all(fromHour, toHour);
       const sto = db.prepare(`SELECT agent, SUM(bytes) AS bytes, COUNT(*) AS days
         FROM storage_daily WHERE day >= ? AND day < ? GROUP BY agent`).all(fromDay, toDay);
       const out = new Map();
-      const row = (a) => out.get(a) ?? out.set(a, { agent: a, memMbMs: 0, hoursWithData: 0, sharedSamples: 0, storageBytes: 0, daysWithData: 0 }).get(a);
-      for (const r of mem) Object.assign(row(r.agent), { memMbMs: Number(r.memMbMs) || 0, hoursWithData: Number(r.hours) || 0, sharedSamples: Number(r.sharedSamples) || 0 });
+      const row = (a) => out.get(a) ?? out.set(a, { agent: a, memMbMs: 0, cpuMs: 0, hoursWithData: 0, sharedSamples: 0, storageBytes: 0, daysWithData: 0 }).get(a);
+      for (const r of mem) Object.assign(row(r.agent), { memMbMs: Number(r.memMbMs) || 0, cpuMs: Number(r.cpuMs) || 0, hoursWithData: Number(r.hours) || 0, sharedSamples: Number(r.sharedSamples) || 0 });
       for (const r of sto) Object.assign(row(r.agent), { storageBytes: Number(r.bytes) || 0, daysWithData: Number(r.days) || 0 });
       return [...out.values()];
     },

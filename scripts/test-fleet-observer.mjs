@@ -811,14 +811,15 @@ test("residency aggregates: GB-hours and GB-days, duplicate ids never double-cou
   const t = Date.parse("2026-11-29T10:05:00Z");
   const ev = (id, kind, payload) => ({ id, source: "runner", agent: "a", kind, ts: t, payload });
   store.insertMany([
-    ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000 }),
-    ev("r2", "resident_sample", { mem_mb_ms: 200 * 60_000 }),
+    ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000, cpu_ms: 1000 }),
+    ev("r2", "resident_sample", { mem_mb_ms: 200 * 60_000, cpu_ms: 1000 }),
     ev("s1", "storage_sample", { bytes: 2e9 }),
   ], t);
-  store.insertMany([ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000 })], t); // replay
+  store.insertMany([ev("r1", "resident_sample", { mem_mb_ms: 200 * 60_000, cpu_ms: 1000 })], t); // replay
   const [r] = store.resourcesBetween(t - 3_600_000, t + 3_600_000);
   assert.equal(r.hoursWithData, 1);
   assert.equal(r.memMbMs, 2 * 200 * 60_000, "only the two first-seen ids contribute");
+  assert.equal(r.cpuMs, 2000, "idle CPU aggregates too; the replay adds nothing");
   assert.equal(r.storageBytes, 2e9);
   assert.equal(r.daysWithData, 1);
   rmSync(dir, { recursive: true, force: true });
