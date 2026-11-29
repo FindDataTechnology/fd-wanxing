@@ -303,13 +303,14 @@ export function registerConsoleRoutes(app, {
     let byPath = null;
     try { byPath = snapshotEntries ? await snapshotEntries() : null; } catch { byPath = null; }
     for (const d of scoped.slice(0, 200)) {
-      let name = null, visibility = null, paused = false;
+      let name = null, visibility = null, paused = false, harness = null;
       const row = byPath?.get(d.agentPath);
       if (row) {
         const e = enumerationEntry(row);
         name = e?.name ?? null;
         visibility = e?.visibility === "private" ? "private" : "public";
         paused = e?.metadata?.paused === true;
+        harness = typeof e?.metadata?.harness === "string" ? e.metadata.harness : null;
       } else {
         try {
           const r = await registryFetch(`/api/agents${d.agentPath}`);
@@ -318,6 +319,7 @@ export function registerConsoleRoutes(app, {
             name = e?.name ?? null;
             visibility = e?.visibility === "private" ? "private" : "public";
             paused = e?.metadata?.paused === true;
+            harness = typeof e?.metadata?.harness === "string" ? e.metadata.harness : null;
           }
         } catch { /* best-effort enrichment */ }
       }
@@ -328,6 +330,11 @@ export function registerConsoleRoutes(app, {
         agentId: d.agentId,
         version: d.version ?? null,
         name, visibility, paused,
+        // Harness selection (add-harness-selection): actual harness + whether a
+        // successful turn has happened since the deployment. Null harness means
+        // the platform default (no badge); non-default unverified gets the mark.
+        harness,
+        harnessVerified: harness ? store.hasOkTurnSince(slugFor(d.agentPath), Number(d.deployedAt ?? d.createdAt ?? 0) || 0) : true,
         // the web hides the memory affordance when the seam is unconfigured
         memory: Boolean(memoryLane()),
       });

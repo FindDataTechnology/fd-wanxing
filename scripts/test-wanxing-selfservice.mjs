@@ -44,7 +44,7 @@ function stubFacet({ packs = [], deployReply = null } = {}) {
     res.json(p);
   });
   app.post("/api/packs/:id/versions/:v/deploy", (req, res) => {
-    seen.push({ path: "/deploy", body: req.body, user: req.headers["x-facet-user"] });
+    seen.push({ path: "/deploy", body: req.body, user: req.headers["x-facet-user"], ops: req.headers["x-wanxing-ops"] ?? null });
     if (deployReply) return res.status(deployReply.status).json(deployReply.body);
     res.json({ deployed: [{ agentId: "chat-agent", agentPath: `/packs/${req.params.id}/chat-agent` }] });
   });
@@ -117,6 +117,31 @@ test("1.1 the channel degrades visibly when unconfigured; identity forwards when
     assert.equal(fwd.email, DEPLOYER);
     assert.equal(facet.seen[0].token, "present");
     await h2.close();
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("harness selection: deployer payload forwards verbatim; ops probe carries the ops header", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({ facet });
+  try {
+    const body = { billingKey: "sk-testkey", agents: ["chat-agent"], harnesses: { "chat-agent": "acp-claude-code" } };
+    const ok = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify(body) });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    const seen = facet.seen.filter((x) => x.path === "/deploy").at(-1);
+    assert.deepEqual(seen.body.harnesses, { "chat-agent": "acp-claude-code" });
+    assert.equal(seen.ops, null, "a deployer call carries no ops header");
+
+    const ops = await h.call("/api/wanxing/v1/console/ops/packs/p1/deploy", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${OPS_TOKEN}` },
+      body: JSON.stringify({ ...body, email: DEPLOYER }),
+    });
+    assert.equal(ops.status, 200, JSON.stringify(ops.body));
+    const probe = facet.seen.filter((x) => x.path === "/deploy").at(-1);
+    assert.equal(probe.ops, "1", "the ops probe marks itself for the facet's declared-set exception");
   } finally {
     await h.close();
     await facet.close();

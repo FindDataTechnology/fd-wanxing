@@ -490,6 +490,11 @@ export function FleetView({ focusSlug } = {}) {
                     ) : null}
                     <span className="font-semibold text-sm">{d.name ?? d.slug}</span>
                     <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">{d.visibility === "private" ? "私有" : "公开"}</span>
+                    {d.harness ? (
+                      <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono" data-testid={`fleet-harness-${d.slug}`}>
+                        {d.harness}{d.harness !== "dsh" && !d.harnessVerified ? " · 尚未验证" : ""}
+                      </span>
+                    ) : null}
                     <a href={`#/chat/${encodeURIComponent(d.slug)}`} className="ml-auto text-xs text-accent dark:text-accent hover:underline">对话 →</a>
                   </div>
                   {/* The card opens with a readable conclusion (7.1): a deployer

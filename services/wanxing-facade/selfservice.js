@@ -67,7 +67,16 @@ export function createSelfServiceFace({
   const deployableAgentsOf = (detail) =>
     (detail?.manifest?.agents ?? [])
       .filter((a) => a?.serving)
-      .map((a) => ({ id: a.id, name: a.name, ...(a.serving.modelWhitelist ? { modelWhitelist: a.serving.modelWhitelist } : {}) }));
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        ...(a.serving.modelWhitelist ? { modelWhitelist: a.serving.modelWhitelist } : {}),
+        // Harness selection (add-harness-selection): the declared set is the
+        // only thing a deployer may pick from; null means "platform default
+        // only" and the wizard shows no choice.
+        ...(Array.isArray(a.serving.harnesses) && a.serving.harnesses.length ? { harnesses: a.serving.harnesses } : {}),
+        ...(typeof a.serving.harness === "string" && a.serving.harness ? { servingHarness: a.serving.harness } : {}),
+      }));
 
   // The pack's cluster declaration (add-cluster-catalog-grouping), read off
   // the same detail: informational for the wizard (pre-check defaults, label
@@ -122,7 +131,7 @@ export function createSelfServiceFace({
   // the request gate and the response — validation, ownership/greenfield,
   // payload assembly, forward, slug mapping. Returns {status, body}; the
   // single-pack route and the bundle deploy both ride it.
-  const deployPackCore = async (who, packId, body) => {
+  const deployPackCore = async (who, packId, body, opts = {}) => {
     const billingKey = String(body?.billingKey || "").trim();
     if (!billingKey || !/^sk-/.test(billingKey)) {
       return { status: 400, body: { error: "billingKey is required (your sub2api key, sk-…) — the deployment's turns bill against it" } };
@@ -140,6 +149,19 @@ export function createSelfServiceFace({
       const v = body?.[key];
       if (v !== undefined && (v === null || typeof v !== "object" || Array.isArray(v))) {
         return { status: 400, body: { error: `${key} must be an object of { agentId: value }` } };
+      }
+    }
+    // Harness selection (add-harness-selection): { agentId: harnessName } rides
+    // verbatim; facet is the declared-set authority. Cheap shape guard only.
+    const harnesses = body?.harnesses;
+    if (harnesses !== undefined) {
+      if (!harnesses || typeof harnesses !== "object" || Array.isArray(harnesses)) {
+        return { status: 400, body: { error: "harnesses must map agentId to a harness name" } };
+      }
+      for (const [agentId, name] of Object.entries(harnesses)) {
+        if (typeof name !== "string" || !name.trim() || name.length > 64) {
+          return { status: 400, body: { error: `harnesses.${agentId}: harness must be a non-empty name` } };
+        }
       }
     }
     const agentsBody = body?.agents;
@@ -222,6 +244,7 @@ export function createSelfServiceFace({
       ...(body?.models !== undefined ? { models: body.models } : {}),
       ...(body?.budgets !== undefined ? { budgets: body.budgets } : {}),
       ...(body?.rhythms !== undefined ? { rhythms: body.rhythms } : {}),
+      ...(harnesses !== undefined ? { harnesses } : {}),
     };
     try {
       // A greenfield foreign deploy bridges the console's operator-granted
@@ -234,6 +257,9 @@ export function createSelfServiceFace({
       const r = await facetCall(fwdIdentity, `/api/packs/${encodeURIComponent(packId)}/versions/${version}/deploy`, {
         method: "POST",
         body: JSON.stringify(fwdBody),
+        // Ops probe (add-harness-selection): trusted only because this request
+        // already carries the facet-internal credential; a browser cannot set it.
+        ...(opts.opsProbe ? { headers: { "x-wanxing-ops": "1" } } : {}),
       });
       const doc = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -434,6 +460,22 @@ export function createSelfServiceFace({
       if (needChannel(res)) return;
 
       const out = await deployPackCore(who, req.params.id, req.body ?? {});
+      res.status(out.status).json(out.body);
+    });
+
+    // Ops harness probe (add-harness-selection): the ONLY path allowed to pick
+    // a harness outside a pack's declared set, so portability can be tested
+    // before it is offered to deployers. Requires the ops credential and an
+    // acting deployer identity (the deployment must still belong to someone).
+    app.post("/api/wanxing/v1/console/ops/packs/:id/deploy", express.json({ limit: "16kb" }), async (req, res) => {
+      const who = await gate(req, res);
+      if (!who) return;
+      if (!who.ops) return res.status(403).json({ error: "ops credential required for an undeclared-harness probe" });
+      if (needChannel(res)) return;
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+$/.test(email)) return res.status(400).json({ error: "email (acting deployer) is required" });
+      const identity = { email, groups: [] };
+      const out = await deployPackCore({ ops: true, email, identity }, req.params.id, req.body ?? {}, { opsProbe: true });
       res.status(out.status).json(out.body);
     });
 

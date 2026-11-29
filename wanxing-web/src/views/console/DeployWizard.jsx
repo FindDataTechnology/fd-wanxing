@@ -94,7 +94,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
     const deployable = p.deployableAgents ?? [];
     const defaults = p.cluster?.defaultAgents ?? null;
     setPicked(new Set(deployable.filter((a) => !defaults || defaults.includes(a.id)).map((a) => a.id)));
-    setCfg(Object.fromEntries(deployable.map((a) => [a.id, { model: "", budget: "", rhythmKey: "none", rhythmJson: "" }])));
+    setCfg(Object.fromEntries(deployable.map((a) => [a.id, { model: "", budget: "", rhythmKey: "none", rhythmJson: "", harness: "" }])));
     setErr("");
     setStep(2);
   };
@@ -118,10 +118,13 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
       const models = {};
       const budgets = {};
       const rhythms = {};
+      const harnesses = {};
       for (const id of picked) {
         const c = cfg[id] ?? {};
         if (c.model?.trim()) models[id] = c.model.trim();
         if (c.budget?.trim()) budgets[id] = Number(c.budget);
+        // Empty = follow the pack's declaration (same absent-means-default rule).
+        if (c.harness?.trim()) harnesses[id] = c.harness.trim();
         if (c.rhythmKey === "custom") {
           const text = (c.rhythmJson ?? "").trim();
           if (text) {
@@ -145,6 +148,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
         ...(Object.keys(models).length ? { models } : {}),
         ...(Object.keys(budgets).length ? { budgets } : {}),
         ...(Object.keys(rhythms).length ? { rhythms } : {}),
+        ...(Object.keys(harnesses).length ? { harnesses } : {}),
       };
       const r = await authFetch(`/api/wanxing/v1/console/my/packs/${encodeURIComponent(packId)}/deploy`, {
         method: "POST",
@@ -415,7 +419,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
         <div className="space-y-3">
           {[...picked].map((id) => {
             const a = agents.find((x) => x.id === id) ?? { id };
-            const c = cfg[id] ?? { model: "", budget: "", rhythmKey: "none", rhythmJson: "" };
+            const c = cfg[id] ?? { model: "", budget: "", rhythmKey: "none", rhythmJson: "", harness: "" };
             const set = (patch) => setCfg((p) => ({ ...p, [id]: { ...c, ...patch } }));
             return (
               <div key={id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2">
@@ -463,6 +467,23 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                     <span className="block text-[11px] text-slate-400">驻留 agent 的自主唤醒计划</span>
                   </label>
                 </div>
+                {a.harnesses?.length ? (
+                  <label className="block space-y-1 text-xs">
+                    <span className="text-slate-500">运行底座（harness）</span>
+                    <select
+                      value={c.harness ?? ""}
+                      onChange={(e) => set({ harness: e.target.value })}
+                      className={`${inputCls} w-full sm:w-72`}
+                      data-testid={`wizard-harness-${id}`}
+                    >
+                      <option value="">跟随包声明（{a.servingHarness ?? a.harnesses[0]}）</option>
+                      {a.harnesses.map((h) => <option key={h} value={h}>{h}</option>)}
+                    </select>
+                    <span className="block text-[11px] text-slate-400">
+                      可选：{a.harnesses.join(" · ")}；切换需重新部署，非默认底座在首个成功回合前标「尚未验证」
+                    </span>
+                  </label>
+                ) : null}
                 {c.rhythmKey === "custom" && (
                   <textarea
                     value={c.rhythmJson}

@@ -730,6 +730,15 @@ export function createWanxingStore({ file }) {
       return r;
     },
 
+    // Harness verification (add-harness-selection): whether this deployment has
+    // completed a successful turn since `sinceMs` (deploy time when known).
+    // The unverified mark is derived from the usage ledger — never a counter.
+    hasOkTurnSince(agentSlug, sinceMs) {
+      const r = db.prepare(`SELECT 1 AS hit FROM wanxing_usage WHERE agent_slug = ? AND outcome = 'ok' AND started_at >= ? LIMIT 1`)
+        .get(String(agentSlug), Number(sinceMs) || 0);
+      return Boolean(r);
+    },
+
     // ── Plan requests (add-plan-requests-and-move-statement D1–D3) ──────────
     planRequestAdd(userId, email, limitMinutes, note = "") {
       const ref = `wpr_${randomBytes(6).toString("hex")}`;
