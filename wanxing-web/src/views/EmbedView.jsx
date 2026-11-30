@@ -91,8 +91,18 @@ const referrerOrigin = () => {
 export function EmbedView({ focusSlug } = {}) {
   const slug = focusSlug ?? "";
   const params = hashParams();
-  const accent = safeColor(params.get("accent")) ?? "#0f172a";
-  const dark = params.get("mode") === "dark";
+  const accent = safeColor(params.get("accent")) ?? "#a6402f";
+  // Dark follows the OS, never a URL flag: one mechanism for every window.
+  const [dark, setDark] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)").matches : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setDark(mq.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
   const titleOverride = params.get("title");
   const [open, setOpen] = useState(params.get("open") === "1");
 
@@ -679,7 +689,7 @@ export function EmbedView({ focusSlug } = {}) {
         {messages.map((m, i) => (
           <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
             <div
-              className={`max-w-[85%] rounded-lg px-3 py-2 ${m.role === "assistant" ? "wx-md" : "whitespace-pre-wrap"} ${bubbleClass(m.role, dark)}`}
+              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 ${m.role === "assistant" ? "wx-md" : "whitespace-pre-wrap"} ${bubbleClass(m.role, dark)}`}
               style={m.role === "user" ? { background: accent } : undefined}
             >
               {/* Same controlled formatter as #/chat (2.4) — one surface's
@@ -730,7 +740,7 @@ export function EmbedView({ focusSlug } = {}) {
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
               placeholder="sk-…（只保存在本机浏览器）"
-              className={`flex-1 rounded border px-2 py-1 ${dark ? "border-slate-600 bg-slate-800" : "border-slate-300"}`}
+              className={`flex-1 rounded-xl border px-3 py-2 ${dark ? "border-slate-600 bg-slate-800" : "border-slate-300"}`}
             />
             <button type="button" onClick={applyOwnKey} className="rounded px-2 py-1 text-white" style={{ background: accent }}>启用</button>
           </div>
@@ -785,7 +795,7 @@ export function EmbedView({ focusSlug } = {}) {
           onChange={(e) => setInput(e.target.value)}
           placeholder={pendingAsk ? "请先回答上方问询…" : sending ? "回合进行中…" : "输入消息"}
           disabled={sending}
-          className={`flex-1 rounded border px-2 py-1.5 ${dark ? "border-slate-600 bg-slate-800 text-slate-100" : "border-slate-300"}`}
+          className={`flex-1 rounded-xl border px-3 py-2 ${dark ? "border-slate-600 bg-slate-800 text-slate-100" : "border-slate-300"}`}
         />
         <button type="submit" disabled={sending || !input.trim()} className="rounded px-3 py-1.5 text-white disabled:opacity-50" style={{ background: accent }}>
           发送
