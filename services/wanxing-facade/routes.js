@@ -33,6 +33,25 @@ import { createLogtoAuth } from "./logto-auth.js";
 import { createHash } from "node:crypto";
 import { createSub2apiClient } from "./lib/sub2api-admin.js";
 
+// Aggregate the resources read into per-deployer usage (openspec:
+// meter-hosted-workspace-disk / deployer-resource-bill). Pure — unit-tested.
+// A row's own `deployer` (hosted-workspace storage roots, which are not agents)
+// wins; ordinary agent rows fall back to the agent→deployer bookkeeping map.
+// Rows with no attributable deployer are dropped (never billed to "someone").
+export function attributeResourceUsage(rows, ownerOf) {
+  const byDeployer = new Map();
+  for (const a of rows) {
+    const email = String(a.deployer || "").toLowerCase() || ownerOf.get(a.agent);
+    if (!email) continue;
+    const e = byDeployer.get(email) ?? { memGbHours: 0, storageGbDays: 0, agents: 0 };
+    e.memGbHours += Number(a.mem_gb_hours) || 0;
+    e.storageGbDays += Number(a.storage_gb_days) || 0;
+    e.agents += 1;
+    byDeployer.set(email, e);
+  }
+  return byDeployer;
+}
+
 export function registerWanxingRoutes(app, {
   dataRoot,
   env = process.env,
@@ -668,7 +687,6 @@ export function registerWanxingRoutes(app, {
   const resourceChargeUsd = (usage) => {
     const memRate = Number(env.WANXING_PRICE_MEM_GB_HOUR ?? 0.003);
     const storageRate = Number(env.WANXING_PRICE_STORAGE_GB_MONTH ?? 0.05);
-    // A day's storage sample is one day's worth → monthly rate / 30.
     return Number(((Number(usage.memGbHours) || 0) * memRate + (Number(usage.storageGbDays) || 0) * (storageRate / 30)).toFixed(8));
   };
   const collectResourceOnce = async () => {
@@ -687,19 +705,7 @@ export function registerWanxingRoutes(app, {
     let deps;
     try { deps = await bookkeeping.rows(); } catch { return; }
     const ownerOf = new Map(deps.map((d) => [d.agentPath, String(d.deployedBy || "").toLowerCase()]));
-    const byDeployer = new Map();
-    for (const a of data.agents || []) {
-      // A row's own `deployer` (hosted-workspace storage roots, openspec:
-      // meter-hosted-workspace-disk) wins; ordinary agent rows fall back to the
-      // agent→deployer bookkeeping.
-      const email = String(a.deployer || "").toLowerCase() || ownerOf.get(a.agent);
-      if (!email) continue;
-      const e = byDeployer.get(email) ?? { memGbHours: 0, storageGbDays: 0, agents: 0 };
-      e.memGbHours += Number(a.mem_gb_hours) || 0;
-      e.storageGbDays += Number(a.storage_gb_days) || 0;
-      e.agents += 1;
-      byDeployer.set(email, e);
-    }
+    const byDeployer = attributeResourceUsage(data.agents || [], ownerOf);
     for (const [email, usage] of byDeployer) {
       const amountUsd = resourceChargeUsd(usage);
       if (!(amountUsd > 0)) continue;

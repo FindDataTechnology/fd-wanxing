@@ -2679,3 +2679,23 @@ test("resource charges: insert-before-charge is idempotent; pending rows sweep",
   assert.equal(store.resourceChargeGet(1, "2026-11-28").status, "settled");
   assert.equal(store.resourceChargePending().length, 0);
 });
+
+// ── Hosted workspace disk: per-deployer attribution (meter-hosted-workspace-disk)
+test("attributeResourceUsage: workspace rows bill to their own deployer; agent rows fall back to bookkeeping", async () => {
+  const { attributeResourceUsage } = await import("../services/wanxing-facade/routes.js");
+  const ownerOf = new Map([["packs/p/a1", "agent-owner@t"]]);
+  const rows = [
+    // hosted workspace disk: not an agent, carries its own deployer
+    { agent: "workspace:ws-a", storage_gb_days: 5, mem_gb_hours: 0, deployer: "Dep@T.io" },
+    // ordinary agent: falls back to bookkeeping
+    { agent: "packs/p/a1", storage_gb_days: 2, mem_gb_hours: 3, deployer: null },
+    // unattributable row: dropped
+    { agent: "workspace:ws-orphan", storage_gb_days: 9, deployer: null },
+  ];
+  const byDep = attributeResourceUsage(rows, ownerOf);
+  assert.equal(byDep.get("dep@t.io").storageGbDays, 5, "workspace disk 5GB-days to its deployer");
+  const agentOwner = byDep.get("agent-owner@t");
+  assert.equal(agentOwner.storageGbDays, 2);
+  assert.equal(agentOwner.memGbHours, 3);
+  assert.equal(byDep.size, 2, "the orphan workspace row is dropped, not billed to anyone");
+});
