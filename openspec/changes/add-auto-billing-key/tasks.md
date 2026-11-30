@@ -28,6 +28,6 @@
 
 - [x] 5.1a 回收面（后端）：sub2api `DELETE /api/v1/admin/api-keys/:id`（admin，跳过 owner）；packs 部署失败/无法全量绑键时补偿删除已铸键。验证：现网删除探针 key 391 成功；facet pod 内含 deleteUserApiKey（2+1）。
 - [x] 5.1b 轮换/清理 UI：OpsView「自动铸键 · 生命周期」按邮箱列出 key（标「自动」）并可删除；facade `/console/ops/keys` GET/DELETE（ops-only）。验证：单测（列表/标记/删除/身份拒绝）+ 418/418。
-- [~] 5.2 铸键专用 scope：代码已就绪（sub2api 新增 `users.api_keys` 权限；paas 支持 `SUB2API_MINT_KEY`，缺省回退全权 key）。**激活阻塞**：创建受限管理密钥需管理员 JWT，当前无可用的 sub2api 管理员登录（aloadtree 在词元侧角色是 user；ADMIN_EMAIL 账号无口令来源）；不做 DB 硬写。
+- [x] 5.2 铸键专用 scope 已激活：sub2api 新增 `users.api_keys` 权限；已创建仅含该权限的受限管理密钥（adm_sc_…，存 `fd-prod/sub2api-mint`），facet/platform 以 `SUB2API_MINT_KEY` 注入，ACP 用 `SUB2API_MINT_GROUP_ID_ACP=20`。验证：受限 key 铸键 200 / 删键 200 / 动余额 403 / 读用户 403；自动铸键已按 harness 选组落账（group 20）。
 - [x] 5.4 fleet 台账漂移护栏：改为部署仓 `AGENT_RUNNER_ROWS` env 声明、facet/platform 启动 upsert（非法 JSON 只 warn）。验证：facet 现网镜像含该解析（4 处），台账三行 base_url/span 与声明一致（serving=100.64.0.9 span64）。
 - [x] 5.3 端口容量：serving runner 32 槽用尽，已 span→64（runner env + facet 台账行同步）。按 2026-10-31 注释，直接抬 span 会让「无 override 的老条目」规划空间不可信（registry 504）；需先给全部条目回填 port_override（以实际在绑端口为准），再抬 span，或新增第二台 serving runner（不同 fleet id + 不同节点）。验证：一笔新部署成功落位（见 4.2）。

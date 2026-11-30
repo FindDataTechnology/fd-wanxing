@@ -1,42 +1,37 @@
-# ACP 第二 harness 探针报告（2026-11-30）
+# ACP 第二 harness 探针报告（2026-11-30，更新）
 
 ## 结论
 
-**运行时链路已通，回合被计费 group 车道拒绝。** 一句话：ACP 不是「不能部署」，是
-「部署成功后模型调用被 key 所属 group 拒绝」。
+**ACP 端到端已跑通。** 绿地、无技能的 pack 上，部署 → 真回合 → 真实回复全链成功；
+带技能的 pack 仍被 registry 的 SKILL.md 取法挡住（与 ACP 无关）。
 
-## 实测路径
+## 成功样本（2026-11-30）
 
-1. `harness-selection` 实现上线后，用 ops 通道把一个真实 pack
-   （柏讯·决策复盘套件）部署到 `acp-claude-code`：
-   - ops deploy → 200，`agentPath` 正常
-   - registry descriptor `metadata.harness = "acp-claude-code"`
-   - runner `agent-runner-serving` 监听就位（:8794）
-2. 直接向 runner 的 A2A 端点投一回合（带门面同款内部双凭据）：
-   - HTTP 200 + JSON-RPC error `-32603`
-   - 原文：`ACP Internal error: Failed to authenticate. API Error: 403
-     {"message":"This group does not allow /v1/messages dispatch"}`
-3. 已将探针 agent 切回 `dsh`，恢复原状态。
+- pack：研发评审小队（`jwDL7dSYKjp7_NnQpk7DPA`，agent `code-reviewer`），绿地、无技能；
+- ops 通道部署 `acp-claude-code`：200，descriptor `metadata.harness = "acp-claude-code"`；
+- 直投 A2A 回合：**200 / 24.7s**，返回真实助手文本；
+- 回合 `metadata.usage` 带 `cpu_ms=300`、`mem_mb_ms≈2160644`（token 字段缺席＝上游未上报，
+  符合「缺测不是零」的约定）。
 
-## 断点
+**前提**：铸键 group 必须允许 `/v1/messages`。本次用 `SUB2API_MINT_GROUP_ID_ACP=20`
+（harness-rig-test，composite + allow_messages_dispatch）。自动铸键已按实际 harness 选组。
 
-Claude Code 的 ACP 走 Anthropic **`/v1/messages`** 协议调度，而自动铸出的键属于
-`CIYUAN_MINT_GROUP_ID=3`，该 group 未放开 `/v1/messages`。因此失败发生在模型鉴权面，
-不在适配器、部署面或代理面。
+## 仍然存在的两个非 ACP 断点
 
-## Go / No-Go
+1. **技能正文取不到**：pack 带技能时，cold start 由 registry 从
+   `raw.githubusercontent.com/.../finddata-skills/...` 拉正文，国内集群不可达 → 502/504。
+   本次用无技能 pack 绕开。
+2. **SKILL.md URL 校验失败**：部分 pack 的技能 URL 被 registry 判 `400 Invalid SKILL.md URL`。
 
-- **Go（有条件）**：为 ACP 准备可 dispatch `/v1/messages` 的 group（或给 group3
-  加该车道），并在部署时按 harness 选择对应 mint group。
-- **No-Go（当前配置）**：直接对外开放 ACP 选择会让用户「部署成功但回合必失败」。
+两者都属于 registry 技能面（mcp-registry）的取法与校验，不是 harness 适配器问题。
+建议：registry 对 SKILL.md 做本地缓存/镜像源，或在集群侧提供 GitHub raw 的镜像；
+修复后再复测带技能 pack 的 ACP 可移植性。
 
-## 后续项
+## 成本
 
-1. 词元侧为 ACP 规划 group 车道（产品/计费决策）。
-2. 自动铸键按 harness 选 group：`SUB2API_MINT_GROUP_ID_ACP` 或类似映射。
-3. 启用 ACP 前补一条「首个成功回合」冒烟门（未验证标记已在控制台实现）。
+成功回合 24.7s，ACP 冷启动包含在内；后续可按 `residency_hourly` 与回合台账取成本。
 
-## 成本与容量
+## 现场清理
 
-本次未取得成功回合，token/内存成本样本缺失；ACP 子进程的内存与冷启数据需在 group
-放开后补测。
+- 决策复盘 agent 已切回 `dsh`；
+- 探针部署（code-reviewer）已从 registry 删除（204），不留公开验收件。

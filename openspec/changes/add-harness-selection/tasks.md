@@ -23,7 +23,7 @@
 
 - [x] 4.1 发布 facet 与 wanxing 三镜像。验证：facet 部署 sha-0199cbe 内含 HARNESS_NOT_DECLARED/maxHarnesses；wanxing facade/web/observer sha-0b17230；console chunk 含「运行底座/跟随包声明/尚未验证」；均 rollout green。
 - [x] 4.2 ops 用真实 pack 在 ACP 上部署 + 真回合（2026-11-30 实测，决策复盘套件）：ops 通道部署 200，descriptor harness=acp-claude-code，runner 监听就位；直投 A2A 回合返回 **ACP Internal error: Failed to authenticate. API Error: 403 "This group does not allow /v1/messages dispatch"**。结论：ACP 链路（适配器/部署/代理）已通，失败点是**自动键所在 group 3 不允许 /v1/messages 车道**。已切回 dsh。
-- [x] 4.3 已知限制：ACP（claude-code）经 Anthropic messages 协议调度，需要 key 所属 group 放开 `/v1/messages`；`CIYUAN_MINT_GROUP_ID=3` 的自动键默认不允许。启用 ACP 前需为该 harness 配置可 dispatch messages 的 group，或给 group3 加该车道。
+- [x] 4.3 已知限制：(a) ACP 需 key group 允许 `/v1/messages`——已用 group 20 并按 harness 选组；(b) **带技能的 pack 冷启动失败**：registry 从 raw.githubusercontent 拉 SKILL.md 正文（国内不可达，502/504），且部分 URL 被判 400 Invalid SKILL.md URL。两者属 registry 技能面，非 ACP 适配器。详见 docs/acceptance-harness-acp-2026-11-30.md。
 
 ## Workflow follow-up
 

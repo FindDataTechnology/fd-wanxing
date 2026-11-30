@@ -21,9 +21,9 @@
 ## 4. P3 运行底座探针（单 harness，窄范围）
 
 - [x] 4.1 部署面 harness 字段（已有）：缺省 dsh，非法值/未声明/未 hosted 均结构化拒绝。验证：gate 测试 10/10；现网 ops 部署 200 且 descriptor 携带 harness。
-- [~] 4.2 第二 harness（acp-claude-code）最小路径：部署 200、descriptor/监听就位；A2A 回合返回 `-32603 ACP Internal error 403 This group does not allow /v1/messages dispatch`。链路通、模型鉴权面被 group 车道挡住（见 docs/acceptance-harness-acp-2026-11-30.md）。
+- [x] 4.2 第二 harness（acp-claude-code）最小路径：绿地无技能 pack 部署 200 + 直投 A2A 200/24.7s 真实回复（usage 带 cpu/内存）。前置：铸键 group 需允许 /v1/messages（已配 group 20 并按 harness 选组）。带技能 pack 仍被 registry SKILL.md 取法挡住（非 ACP）。
 - [x] 4.3 harness 标识进 descriptor 并在舰队卡显示（默认 dsh 无徽标；非默认未验证标「尚未验证」）。验证：现网 console chunk 含文案；单测覆盖三态。
-- [x] 4.4 探针报告：docs/acceptance-harness-acp-2026-11-30.md（链路通、断点=group 禁 /v1/messages、Go 条件与后续项；成本样本缺失已注明）。
+- [x] 4.4 探针报告：docs/acceptance-harness-acp-2026-11-30.md（成功样本/成本、group 前提、以及 registry 技能面两个阻断；现场已清理）。
 
 ## 5. 资源计费（token 穿透，费率默认 0）
 
