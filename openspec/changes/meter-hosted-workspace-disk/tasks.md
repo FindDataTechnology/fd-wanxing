@@ -2,17 +2,17 @@
 
 ## 1. 采集（runner）
 
-- [ ] 1.1 `storage_sample` 增加 `target` 字段（agent 数据根缺省 = agent，向后兼容）；验证：既有 agent 样本形状不变、数值不变。
-- [ ] 1.2 runner 日测循环遍历每个**托管**工作区盘（`address.kind` = REMOTE/PLATFORM），测字节并上报 `{target:"workspace:<id>", bytes}`；BYO(LOCAL) 盘跳过；测量失败跳过不置零。验证：托管盘出样本、BYO 不出、失败跳过。
+- [x] 1.1 `storage_sample` 用 `agent` 键区分目标（agent 数据根用 `entry.path`，工作区盘用 `workspace:<id>`；payload 带 `deployer`）；既有 agent 样本形状不变。验证：`test-fleet-observer` 既有 agent 行数值不变。
+- [x] 1.2 runner 日测循环遍历托管工作区盘：`hostedWorkspaceDisks`（导出、纯函数）决定计费盘与 deployer（绝对 root + 可归属；BYO 相对/无/不可归属跳过；按 root 去重）；测字节失败跳过不置零。验证：`workspace.test` 24/0（3 个 hosted-disk 用例）。
 
 ## 2. 聚合（observer）
 
-- [ ] 2.1 `storage_daily` 以 `target` 为维度增量存行（既有 agent 行不变）；验证：agent 行数值逐值不变，workspace 行新增。
+- [x] 2.1 `storage_daily` 加 `deployer` 列（idempotent 迁移）；`resourcesBetween` 按 agent 分组并带出 `deployer`；resources API 返回 `deployer`。验证：`test-fleet-observer` 新增用例（workspace:<id> 行 deployer 带出且小写、agent 行为 null）。
 
 ## 3. 账单（deployer-resource-bill）
 
-- [ ] 3.1 存储 SKU 汇总 agent + workspace 行，公式/单价/扣款闸不变，归属部署者。验证：无 workspace 行时数值逐值不变；有 workspace 行时并入存储行（不新增 SKU）。
+- [x] 3.1 账单归属优先用行自带 `deployer`（workspace 行），否则回落 agent→deployer bookkeeping；存储 SKU 公式/单价/扣款闸不变、不新增 SKU。验证：`test-wanxing-facade` 103/0（无回归）。
 
 ## 4. 验收
 
-- [ ] 4.1 端到端：部署者一个托管工作区盘 5GB + agent 数据 2GB → 账单存储 GB·月按 7GB 计；BYO 盘不出现。验证：金额按既有单价得出、无新 SKU。
+- [~] 4.1 端到端（**部分**）：三层各自验证（runner 出 workspace 样本 / observer 带 out deployer / bill 归属）。完整「一个部署者盘 5GB+数据 2GB→账单 7GB」需部署环境真跑（本地无 billing collect + observer 链路），交部署后验收。
