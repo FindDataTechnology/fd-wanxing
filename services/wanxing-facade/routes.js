@@ -689,7 +689,10 @@ export function registerWanxingRoutes(app, {
     const ownerOf = new Map(deps.map((d) => [d.agentPath, String(d.deployedBy || "").toLowerCase()]));
     const byDeployer = new Map();
     for (const a of data.agents || []) {
-      const email = ownerOf.get(a.agent);
+      // A row's own `deployer` (hosted-workspace storage roots, openspec:
+      // meter-hosted-workspace-disk) wins; ordinary agent rows fall back to the
+      // agent→deployer bookkeeping.
+      const email = String(a.deployer || "").toLowerCase() || ownerOf.get(a.agent);
       if (!email) continue;
       const e = byDeployer.get(email) ?? { memGbHours: 0, storageGbDays: 0, agents: 0 };
       e.memGbHours += Number(a.mem_gb_hours) || 0;

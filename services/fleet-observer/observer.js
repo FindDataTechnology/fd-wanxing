@@ -595,6 +595,10 @@ export function createObserver({
       shared_samples: r.sharedSamples,
       storage_gb_days: Number((r.storageBytes / 1e9).toFixed(6)),
       days_with_data: r.daysWithData,
+      // Hosted-workspace storage roots carry their deployer here (they are not
+      // agents, so agent→deployer bookkeeping cannot attribute them). Null for
+      // ordinary agent rows, which keep using bookkeeping.
+      deployer: r.deployer ?? null,
     }));
     res.json({ from, to, agents: rows });
   });

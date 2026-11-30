@@ -205,6 +205,13 @@ export function createEventStore({ file }) {
     bytes INTEGER NOT NULL,
     PRIMARY KEY (day, agent)
   )`);
+  // Shared-workspace storage roots (openspec: meter-hosted-workspace-disk). A
+  // hosted workspace disk bills to its DEPLOYER, which is not derivable from the
+  // agent→deployer bookkeeping (a workspace is not an agent). The sample carries
+  // the deployer; keep the last-seen one per target. Idempotent migration.
+  if (!db.prepare("PRAGMA table_info(storage_daily)").all().some((c) => c.name === "deployer")) {
+    db.exec("ALTER TABLE storage_daily ADD COLUMN deployer TEXT");
+  }
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
     (id, source, agent, runner, kind, ts, ingested_at, trace_id, payload)
@@ -218,9 +225,10 @@ export function createEventStore({ file }) {
       cpu_ms = cpu_ms + excluded.cpu_ms,
       samples = samples + 1,
       shared_samples = shared_samples + excluded.shared_samples`);
-  const upStorage = db.prepare(`INSERT INTO storage_daily (day, agent, bytes)
-    VALUES (@day, @agent, @bytes)
-    ON CONFLICT(day, agent) DO UPDATE SET bytes = excluded.bytes`);
+  const upStorage = db.prepare(`INSERT INTO storage_daily (day, agent, bytes, deployer)
+    VALUES (@day, @agent, @bytes, @deployer)
+    ON CONFLICT(day, agent) DO UPDATE SET bytes = excluded.bytes,
+      deployer = COALESCE(excluded.deployer, storage_daily.deployer)`);
 
   const rowToEvent = (r) => ({
     id: r.id, source: r.source, agent: r.agent, runner: r.runner, kind: r.kind,
@@ -344,10 +352,12 @@ export function createEventStore({ file }) {
           } else if (res.changes && e.kind === "storage_sample") {
             const bytes = Number(e.payload?.bytes);
             if (Number.isFinite(bytes) && bytes >= 0) {
+              const dep = typeof e.payload?.deployer === "string" && e.payload.deployer ? String(e.payload.deployer).toLowerCase() : null;
               upStorage.run({
                 day: new Date(Number(e.ts)).toISOString().slice(0, 10),
                 agent: String(e.agent),
                 bytes: Math.round(bytes),
+                deployer: dep,
               });
             }
           }
@@ -368,12 +378,12 @@ export function createEventStore({ file }) {
       const toDay = new Date(Number(toMs) + 86_400_000).toISOString().slice(0, 10);
       const mem = db.prepare(`SELECT agent, SUM(mem_mb_ms) AS memMbMs, SUM(cpu_ms) AS cpuMs, COUNT(*) AS hours, SUM(shared_samples) AS sharedSamples
         FROM residency_hourly WHERE hour >= ? AND hour < ? GROUP BY agent`).all(fromHour, toHour);
-      const sto = db.prepare(`SELECT agent, SUM(bytes) AS bytes, COUNT(*) AS days
+      const sto = db.prepare(`SELECT agent, SUM(bytes) AS bytes, COUNT(*) AS days, MAX(deployer) AS deployer
         FROM storage_daily WHERE day >= ? AND day < ? GROUP BY agent`).all(fromDay, toDay);
       const out = new Map();
-      const row = (a) => out.get(a) ?? out.set(a, { agent: a, memMbMs: 0, cpuMs: 0, hoursWithData: 0, sharedSamples: 0, storageBytes: 0, daysWithData: 0 }).get(a);
+      const row = (a) => out.get(a) ?? out.set(a, { agent: a, memMbMs: 0, cpuMs: 0, hoursWithData: 0, sharedSamples: 0, storageBytes: 0, daysWithData: 0, deployer: null }).get(a);
       for (const r of mem) Object.assign(row(r.agent), { memMbMs: Number(r.memMbMs) || 0, cpuMs: Number(r.cpuMs) || 0, hoursWithData: Number(r.hours) || 0, sharedSamples: Number(r.sharedSamples) || 0 });
-      for (const r of sto) Object.assign(row(r.agent), { storageBytes: Number(r.bytes) || 0, daysWithData: Number(r.days) || 0 });
+      for (const r of sto) Object.assign(row(r.agent), { storageBytes: Number(r.bytes) || 0, daysWithData: Number(r.days) || 0, deployer: r.deployer ?? null });
       return [...out.values()];
     },
 

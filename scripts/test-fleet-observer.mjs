@@ -824,3 +824,25 @@ test("residency aggregates: GB-hours and GB-days, duplicate ids never double-cou
   assert.equal(r.daysWithData, 1);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("hosted workspace disk: a storage_sample carries its deployer through to the resources read", async () => {
+  // openspec: meter-hosted-workspace-disk — a workspace:<id> disk is not an
+  // agent, so agent→deployer bookkeeping can't attribute it; the sample carries
+  // the deployer and the read surface must surface it.
+  const { createEventStore } = await import("../services/fleet-observer/store.js");
+  const dir = mkdtempSync(path.join(tmpdir(), "ws-storage-"));
+  const store = createEventStore({ file: path.join(dir, "e.db") });
+  const t = Date.parse("2026-12-01T09:00:00Z");
+  store.insertMany([
+    { id: "w1", source: "runner", agent: "workspace:ws-a", kind: "storage_sample", ts: t, payload: { bytes: 5e9, deployer: "Dep@T.io" } },
+    { id: "s1", source: "runner", agent: "packs/x/a1", kind: "storage_sample", ts: t, payload: { bytes: 2e9 } },
+  ], t);
+  const rows = store.resourcesBetween(t - 3_600_000, t + 3_600_000);
+  const ws = rows.find((r) => r.agent === "workspace:ws-a");
+  assert.ok(ws, "workspace disk row present");
+  assert.equal(ws.storageBytes, 5e9);
+  assert.equal(ws.deployer, "dep@t.io", "deployer carried through (lowercased)");
+  const agent = rows.find((r) => r.agent === "packs/x/a1");
+  assert.equal(agent.deployer, null, "ordinary agent row has no payload deployer");
+  rmSync(dir, { recursive: true, force: true });
+});
