@@ -27,6 +27,7 @@
 - **sub2api 计费面**（调用键/部署键/结算）
 - **agent-runner**（多租户运行时；2026-11-06 起正式列为借用边界）
 - **谦面 packs 面（部署者自助）**：`FACET_BASE_URL` / `FACET_INTERNAL_TOKEN`，以转发身份调用
+- **共享工作区服务**（多 agent 共享盘 + 认领租约；paas `shared-agent-workspace` 能力，HTTP 服务 `fd-workspace-service`）：`WORKSPACE_SERVICE_URL` / `WORKSPACE_SERVICE_TOKEN`，缺则显式降级不认领；禁直连其目录/数据库
 - **副驾技能**：正式源是两个外部仓——源文在 `finddata-skills`（gitee），registry 条目只是它的投影；见 [ADR-0006](docs/adr/0006-copilot-skills-source-of-truth.md)
 
 本仓**被借**的公开读面（别人依赖萬星——改形状要升契约修订号）：
@@ -56,6 +57,7 @@
 | facade | memory | `CELL_MEMORY_URL` → `FD_MEMORY_URL` | `CELL_MEMORY_PLATFORM_TOKEN` → `FD_MEMORY_PLATFORM_TOKEN` |
 | facade | facet packs 面 | `FACET_BASE_URL` | `FACET_INTERNAL_TOKEN` |
 | facade | fleet 观测面 | `FLEET_OBSERVER_URL` | `FLEET_OBSERVER_TOKEN` |
+| facade | 共享工作区 | `WORKSPACE_SERVICE_URL` | `WORKSPACE_SERVICE_TOKEN` |
 | observer | registry | `FLEET_REGISTRY_URL` | `FLEET_REGISTRY_TOKEN` |
 | observer | sub2api | `FLEET_STATS_SUB2API_BASE_URL` → `FLEET_STATS_SUB2API_BASE` | `FLEET_STATS_SUB2API_TOKEN` |
 | observer | 事件接收 | — | `FLEET_INGEST_TOKEN` |
