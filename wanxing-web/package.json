@@ -10,6 +10,7 @@
     "test": "node --import ./test/register.mjs --test \"test/*.test.mjs\" \"test/*.test.jsx\""
   },
   "dependencies": {
+    "@finddatatechnology/chat-kit": "^0.1.0",
     "echarts": "^6.1.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"

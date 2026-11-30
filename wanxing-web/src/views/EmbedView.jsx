@@ -36,6 +36,7 @@
 // outcome. No click, no page action — host context and foreign-origin
 // messages can never trigger one.
 import { useEffect, useRef, useState } from "react";
+import { MessageBubble } from "@finddatatechnology/chat-kit";
 import { EMBED_AUTH_MESSAGE, authFetch, prepareLogin } from "../auth.js";
 import { anonClear, credClear, credGet, credSet, EmbedAuthError, refreshCred, resolveBearer } from "../embed-auth.js";
 import { AskCard } from "../components/AskCard.jsx";
@@ -60,18 +61,6 @@ import {
 const loadHist = (slug) => loadHistory(slug);
 const saveHist = (slug, messages) => saveHistory(slug, messages);
 const ctxFor = (slug) => contextId(slug);
-
-// Transcript bubble styling per role and theme. Written as an explicit map (not
-// nested ternaries) so each theme's foreground is paired with its own surface
-// and a static reader can see the pairing.
-const bubbleClass = (role, dark) => {
-  if (role === "user") return "text-white";
-  if (role === "assistant") return dark ? "bg-slate-800" : "bg-slate-100";
-  if (role === "error") return "bg-red-50 text-red-700";
-  // ask summary + system notes: a quiet strip, never a live card
-  if (dark) return "border-l-2 border-slate-600 bg-slate-800 text-slate-300 text-xs";
-  return "border-l-2 border-amber-300 bg-amber-50 text-amber-800 text-xs";
-};
 
 // URL parameters ride the hash query: #/embed/<slug>?accent=%23hex&mode=dark&title=...&open=1
 const hashParams = () => new URLSearchParams(window.location.hash.split("?")[1] || "");
@@ -679,7 +668,23 @@ export function EmbedView({ focusSlug } = {}) {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2">
+      <div
+        className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-2"
+        style={{
+          "--fd-chat-user-bg": accent,
+          "--fd-chat-user-fg": "#fff",
+          "--fd-chat-radius": "1rem",
+          ...(dark
+            ? {
+                "--fd-chat-assistant-bg": "#1e293b",
+                "--fd-chat-assistant-fg": "#e2e8f0",
+                "--fd-chat-quiet-bg": "#1e293b",
+                "--fd-chat-quiet-fg": "#94a3b8",
+                "--fd-chat-border": "#334155",
+              }
+            : {}),
+        }}
+      >
         {messages.length === 0 && (
           <p className={`text-xs ${subtle}`}>
             {config?.anonymous ? "可直接提问，无需登录。" : "登录萬星后开始对话。"}
@@ -688,9 +693,9 @@ export function EmbedView({ focusSlug } = {}) {
         )}
         {messages.map((m, i) => (
           <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-            <div
-              className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 ${m.role === "assistant" ? "wx-md" : "whitespace-pre-wrap"} ${bubbleClass(m.role, dark)}`}
-              style={m.role === "user" ? { background: accent } : undefined}
+            <MessageBubble
+              role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
+              className={m.role === "assistant" ? "wx-md" : m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
             >
               {/* Same controlled formatter as #/chat (2.4) — one surface's
                   answer must never look different in the other. */}
@@ -699,7 +704,7 @@ export function EmbedView({ focusSlug } = {}) {
               ) : (
                 m.text
               )}
-            </div>
+            </MessageBubble>
           </div>
         ))}
 

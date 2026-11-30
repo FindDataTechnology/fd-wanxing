@@ -80,3 +80,29 @@ body {
 .wx-md strong {
   @apply font-semibold;
 }
+
+/* Window primitives (@finddatatechnology/chat-kit): structure from the kit,
+   colors from the site. Dark follows the OS (one mechanism). */
+:root {
+  --fd-chat-accent: #a6402f;
+  --fd-chat-user-bg: #a6402f;
+  --fd-chat-user-fg: #ffffff;
+  --fd-chat-assistant-bg: #f1f5f9;
+  --fd-chat-quiet-bg: #f8fafc;
+  --fd-chat-quiet-fg: #475569;
+  --fd-chat-border: #cbd5e1;
+  --fd-chat-surface: #ffffff;
+  --fd-chat-radius: 1rem;
+  --fd-chat-font: 0.875rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fd-chat-accent: #d98a77;
+    --fd-chat-user-bg: #b5544a;
+    --fd-chat-assistant-bg: #1e293b;
+    --fd-chat-quiet-bg: #0f172a;
+    --fd-chat-quiet-fg: #94a3b8;
+    --fd-chat-border: #334155;
+    --fd-chat-surface: #0f172a;
+  }
+}

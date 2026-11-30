@@ -6,6 +6,7 @@
 // lane answers allowance-exhausted the view offers the own-key bridge: a
 // pasted sk- key turns subsequent turns into ordinary API-lane calls.
 import { useEffect, useRef, useState } from "react";
+import { MessageBubble } from "@finddatatechnology/chat-kit";
 import { authFetch, loginLogto, useAuth } from "../auth.js";
 import { SkeletonLines } from "../components/Skeleton.jsx";
 import { AskCard } from "../components/AskCard.jsx";
@@ -388,19 +389,13 @@ export function ChatView({ focusSlug } = {}) {
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 h-[50vh] overflow-y-auto space-y-2 text-sm">
             {messages.length === 0 && <div className="text-slate-400">开始你的第一句——历史只保存在本机浏览器。</div>}
             {messages.map((m, i) => (
-              <div
+              m.role === "system" ? (
+                <div key={i} className="mx-auto text-xs text-slate-400">{m.text}</div>
+              ) : (
+              <MessageBubble
                 key={i}
-                className={
-                  m.role === "user"
-                    ? "ml-auto max-w-[85%] rounded-2xl bg-accent text-white px-3.5 py-2.5 whitespace-pre-wrap"
-                    : m.role === "error"
-                      ? "max-w-[85%] rounded-2xl border border-amber-400 text-amber-700 dark:text-amber-300 px-3.5 py-2.5"
-                      : m.role === "ask"
-                        ? "max-w-[85%] rounded-2xl border-l-2 border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                        : m.role === "system"
-                          ? "mx-auto text-xs text-slate-400"
-                          : "mr-auto max-w-[85%] rounded-2xl bg-slate-100 dark:bg-slate-800 px-3.5 py-2.5 wx-md"
-                }
+                role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
+                className={m.role === "assistant" ? "wx-md" : m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
               >
                 {/* Assistant text goes through the shared controlled formatter
                     (wanxing-first-impression 2.4); visitor text stays literal.
@@ -411,7 +406,8 @@ export function ChatView({ focusSlug } = {}) {
                 ) : (
                   m.text
                 )}
-              </div>
+              </MessageBubble>
+              )
             ))}
             <div ref={bottomRef} />
           </div>
