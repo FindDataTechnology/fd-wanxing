@@ -2,8 +2,10 @@
 
 ## 结论
 
-**ACP 端到端已跑通。** 绿地、无技能的 pack 上，部署 → 真回合 → 真实回复全链成功；
-带技能的 pack 仍被 registry 的 SKILL.md 取法挡住（与 ACP 无关）。
+**ACP 端到端已跑通，带技能 pack 也可用。** 先在一技能 pack 上完成部署 → 真回合 →
+真实回复（23.7s，回复点名了平台下发的技能），再在无技能 pack 上复核同一链路。
+此前挡路的 registry 技能正文 504 是死掉的 Gitee 镜像导致的，已修（见下）。
+只剩「技能带辅助文件」这一类 pack 受 registry 单文档形状限制，非 harness 问题。
 
 ## 成功样本（2026-11-30）
 
@@ -16,16 +18,32 @@
 **前提**：铸键 group 必须允许 `/v1/messages`。本次用 `SUB2API_MINT_GROUP_ID_ACP=20`
 （harness-rig-test，composite + allow_messages_dispatch）。自动铸键已按实际 harness 选组。
 
-## 仍然存在的两个非 ACP 断点
+## 技能正文断点（已修）与树技能边界
 
-1. **技能正文取不到**：pack 带技能时，cold start 由 registry 从
-   `raw.githubusercontent.com/.../finddata-skills/...` 拉正文，国内集群不可达 → 502/504。
-   本次用无技能 pack 绕开。
-2. **SKILL.md URL 校验失败**：部分 pack 的技能 URL 被 registry 判 `400 Invalid SKILL.md URL`。
+第一次探针带技能 pack 失败在 `registry GET /api/skills/<name>/content` 504。追到根因：
+85 个技能的 `skill_md_url` 指向 `gitee.com/FindDataTechnology/finddata-skills`，
+该 Gitee 镜像已 404（仓不在），registry 每次回源都挂 30s 才被 nginx 504；
+另有 8 个技能因此被标 `drift_detected` 并停用。
 
-两者都属于 registry 技能面（mcp-registry）的取法与校验，不是 harness 适配器问题。
-建议：registry 对 SKILL.md 做本地缓存/镜像源，或在集群侧提供 GitHub raw 的镜像；
-修复后再复测带技能 pack 的 ACP 可移植性。
+处理（2026-11-30）：用本地 `~/finddata/finddata-skills`（GitHub main 的权威副本）
+把这 85 个技能的正文写入 registry 的 `skill_md_content` 内联字段，重算
+`content_integrity` 基线、清 drift、恢复启用，并重启 registry 清掉积压的挂起回源。
+验证：`/api/skills/<name>/content` 四个样本全部 200（1.4s-7.3s）。
+
+带技能 pack 的 ACP 端到端复测：nano-pdf 套件（`5y0_Gislp_OgElqq4zPswA`，1 技能）
+部署 `acp-claude-code` 200/28s，直投 A2A **200 / 23.7s**，回复点名了平台给它的技能
+（nano-pdf、keybindings-help、fd-memory），usage 带 cpu_ms/mem_mb_ms。探针已清理。
+
+**仍存边界**：技能条目带辅助文件（`files`）的 pack 目前**不能部署**——registry 的
+单文档注册要求 `skill_md_url` 可取，而市场对树技能的单文档路由按 spec
+（pack-marketplace「silently degraded twin SHALL never」）刻意返回 400；多文件
+registry 形状仍是 future change。生态包（Anthropic 系，几乎都带 LICENSE.txt）受此限制。
+不属 ACP，也不属本次修复范围。
+
+## 清理
+
+- 探针部署（nano-pdf/curator）已从 registry 删除（204）；
+- 两把探针 key 已删除（200/200）。
 
 ## 成本
 

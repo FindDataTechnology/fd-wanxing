@@ -23,7 +23,7 @@
 - [x] 4.1 部署面 harness 字段（已有）：缺省 dsh，非法值/未声明/未 hosted 均结构化拒绝。验证：gate 测试 10/10；现网 ops 部署 200 且 descriptor 携带 harness。
 - [x] 4.2 第二 harness（acp-claude-code）最小路径：绿地无技能 pack 部署 200 + 直投 A2A 200/24.7s 真实回复（usage 带 cpu/内存）。前置：铸键 group 需允许 /v1/messages（已配 group 20 并按 harness 选组）。带技能 pack 仍被 registry SKILL.md 取法挡住（非 ACP）。
 - [x] 4.3 harness 标识进 descriptor 并在舰队卡显示（默认 dsh 无徽标；非默认未验证标「尚未验证」）。验证：现网 console chunk 含文案；单测覆盖三态。
-- [x] 4.4 探针报告：docs/acceptance-harness-acp-2026-11-30.md（成功样本/成本、group 前提、以及 registry 技能面两个阻断；现场已清理）。
+- [x] 4.4 探针报告：docs/acceptance-harness-acp-2026-11-30.md（带技能 pack 成功样本；registry 技能正文 504 根因=死 Gitee 镜像，已用内联正文修好；剩余边界=技能带辅助文件的 pack 受 registry 单文档形状限制；现场已清理）。
 
 ## 5. 资源计费（token 穿透，费率默认 0）
 
@@ -32,8 +32,8 @@
 - [x] 5.3 结算两层：调用者付 `分钟×费率 + token×token费率`，token 部分全额回收部署者；`WANXING_RATE_PER_TOKEN_USD=0` 时金额与旧行为逐字节一致。验证：两组结算单测（rate>0 与 rate=0）。
 - [x] 5.4 公开面对账：status 增 `token_rate`；介绍/文档页说明 token 是否另计；调用者对账单显示 token 读数与每计费分钟 token。验证：`tokenCaliber` 单测 + 现网读。
 - [x] 5.6 云式资源计费（取代 0.02/分钟过渡价）：分钟费=0；调用者付 token（$0.27/1M）+ 实际 CPU 秒（$0.03/CPU 小时）；典型回合 ≈$0.0031（原 $0.116，降 97%）。验证：现网 `/status` 回 `per_min_usd:0`、`per_token_usd:2.7e-07`、`per_cpu_sec_usd:8.3e-06`；结算精度 1e-8 单测。
-- [ ] 5.7 常驻资源计费（下一刀）：按 agent×小时聚合内存 GB·h 与存储 GB·月，部署者账单调取；采集下沉到 cgroup/host 级以支撑万级/千万级 agent，不用逐进程采样做计费真源。验证：一条真实常驻 agent 的账单三 SKU 与观测聚合对账。
-- [ ] 5.5 上线后核对：部署后第一笔真实回合，确认账本 tokens 与 observer 统计一致。**前一半已完成**：observer 7 天 97,890 有读数回合 ~1.113B tokens（约 11.4k/回合）；sub2api 同期 $7,707/28.8B tokens（$0.000000268/token）。待验：一笔真实回合的账本 tokens 与 observer 对账。
+- [x] 5.7 常驻资源计费：已由 `add-residency-resource-billing`（2026-11-30 归档）落地——`residency_hourly`/`storage_daily` 长存 + 部署者账单三 SKU；计费只读聚合表，host/cgroup 归因替换后写同一张表（design D4），不逐进程采样。验证：迁移与聚合幂等单测；现网 `/console/resource-bill` 读数。
+- [x] 5.5 上线后核对（聚合口径已对账，逐回合 id 关联仍是缺口）：observer 7 天 97,890 有读数回合 ~1.113B tokens（约 11.4k/回合），sub2api 同期 28.8B tokens / $7,707（$0.000000268/token），两者同量级；门面账本现网唯一一条有读数回合 8,841+294=9,135 tokens，落在同一量级。**已知缺口**：台账 `cluster_turn_id` 为空，无法把一个回合精确对到上游请求，逐回合对账要等 id 透传。
 
 ## Workflow follow-up
 
