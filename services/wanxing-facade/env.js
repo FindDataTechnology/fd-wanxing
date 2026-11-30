@@ -44,6 +44,11 @@ export const COMPONENTS = /** @type {Record<string, Component>} */ ({
     },
     facet: { url: ["FACET_BASE_URL"], token: ["FACET_INTERNAL_TOKEN"] },
     observer: { url: ["FLEET_OBSERVER_URL"], token: ["FLEET_OBSERVER_TOKEN"] },
+    workspace: {
+      url: ["WORKSPACE_SERVICE_URL"],
+      token: ["WORKSPACE_SERVICE_TOKEN"],
+      note: "the shared workspace service (sixth borrowed boundary) — address only for now; missing either name degrades explicitly",
+    },
     agentRunner: { note: "proxied through the registry — no address of its own" },
   },
   observer: {

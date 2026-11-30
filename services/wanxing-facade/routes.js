@@ -25,6 +25,7 @@ import { fetchWithTimeout, timeoutFromEnv, OUTBOUND_TIMEOUT_DEFAULTS } from "./l
 import { registerConsoleRoutes } from "./console.js";
 import { createDeviceFace } from "./devices.js";
 import { createMailboxFace, newTaskId } from "./mailbox.js";
+import { createWorkspaceSeam } from "./workspace.js";
 import { createMissionsFace } from "./missions.js";
 import { createSelfServiceFace } from "./selfservice.js";
 import { registerPrefsRoutes } from "./prefs.js";
@@ -762,6 +763,8 @@ export function registerWanxingRoutes(app, {
     face,
     chatFace,
     bookkeeping,
+    // Addressed here, consumed by a later change (borrow-shared-agent-workspace 2.1).
+    workspace: createWorkspaceSeam({ env }),
     diffDeployments,
     close() {
       clearInterval(sweep);
