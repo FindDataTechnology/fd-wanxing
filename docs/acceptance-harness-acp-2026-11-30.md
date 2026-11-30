@@ -34,11 +34,12 @@
 部署 `acp-claude-code` 200/28s，直投 A2A **200 / 23.7s**，回复点名了平台给它的技能
 （nano-pdf、keybindings-help、fd-memory），usage 带 cpu_ms/mem_mb_ms。探针已清理。
 
-**仍存边界**：技能条目带辅助文件（`files`）的 pack 目前**不能部署**——registry 的
-单文档注册要求 `skill_md_url` 可取，而市场对树技能的单文档路由按 spec
-（pack-marketplace「silently degraded twin SHALL never」）刻意返回 400；多文件
-registry 形状仍是 future change。生态包（Anthropic 系，几乎都带 LICENSE.txt）受此限制。
-不属 ACP，也不属本次修复范围。
+**边界已解除（同日补做）**：技能条目带辅助文件（`files`）的 pack 原先不能部署——registry
+匿名回源市场的单文档路由拿到 400（市场按 spec 拒绝「降级孪生」）。已开 change
+`serve-tree-skill-bodies`：单文档路由返回合成正文并带 `X-Skill-Auxiliary-Files: <n>`，
+文件仍走按文件端点。现网（platform/facet `sha-4b38661`）验收：canvas-design 路由
+400 → 200 + 头 `28`；该包 ops 部署 `acp-claude-code` 200/26s，A2A 真回合 200/35s，
+助手点名 Canvas Design 技能。
 
 ## 清理
 
