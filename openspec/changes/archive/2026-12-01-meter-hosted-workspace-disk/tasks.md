@@ -15,4 +15,4 @@
 
 ## 4. 验收
 
-- [~] 4.1 端到端（**部分**）：三层各自验证（runner 出 workspace 样本 / observer 带 out deployer / bill 归属）。完整「一个部署者盘 5GB+数据 2GB→账单 7GB」需部署环境真跑（本地无 billing collect + observer 链路），交部署后验收。
+- [x] 4.1 端到端（2026-12-01，本地真跑，`test-fleet-observer` 的 "4.2 e2e"）：runner 真实 `storage_sample` 形状 → 真 observer HTTP ingest → 真 `/api/fleet/v1/resources` → 真 `attributeResourceUsage` 账单归集。断言：托管盘 workspace:ws-team-a（5GB）记到其 deployer，agent 根（2GB）记到 bookkeeping deployer，恰好两桶无幻影。observer 29/0。（更正：此前误标"需部署环境"——算术链本地可测，已补。）

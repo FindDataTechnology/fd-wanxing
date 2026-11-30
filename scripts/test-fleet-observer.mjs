@@ -846,3 +846,46 @@ test("hosted workspace disk: a storage_sample carries its deployer through to th
   assert.equal(agent.deployer, null, "ordinary agent row has no payload deployer");
   rmSync(dir, { recursive: true, force: true });
 });
+
+// ── 4.2 END-TO-END: runner sample → observer ingest → /resources → bill ──────
+// The whole chain in one test, no deploy needed: the exact storage_sample shapes
+// the runner emits (#emitStorageSample) are ingested into a REAL observer over
+// HTTP, read back through the REAL /api/fleet/v1/resources, and aggregated by
+// the REAL bill function. Asserts a hosted workspace disk + an agent root bill
+// to the right deployers, with no new SKU.
+test("4.2 e2e: hosted workspace disk + agent root flow runner→observer→resources→bill", async () => {
+  const { attributeResourceUsage } = await import("../services/wanxing-facade/routes.js");
+  const { base, srv } = await harness();
+  const t = Date.parse("2026-12-01T10:15:00Z");
+  // Exactly what the runner emits: an agent's home root (no deployer, attributed
+  // by bookkeeping) and a hosted workspace disk (workspace:<id> + deployer).
+  const events = [
+    { id: ulid(t), source: "runner:cheap1", agent: "packs-p1-a1", kind: "storage_sample", ts: t, payload: { bytes: 2e9 } },
+    { id: ulid(t), source: "runner:cheap1", agent: "workspace:ws-team-a", kind: "storage_sample", ts: t, payload: { bytes: 5e9, deployer: "Dep@Team.io" } },
+  ];
+  let data;
+  try {
+    const r = await post(base, { events });
+    assert.equal(r.status, 200, "observer accepted the runner's storage samples");
+    // The REAL read the bill uses.
+    data = await (await fetch(`${base}/api/fleet/v1/resources?from=${t - 3_600_000}&to=${t + 86_400_000}`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  } finally {
+    srv.close();
+  }
+
+  // The REAL bill aggregation (agent→deployer bookkeeping for the agent root;
+  // workspace disk attributes to its own deployer).
+  const ownerOf = new Map([["packs-p1-a1", "agent-owner@t"]]);
+  const byDep = attributeResourceUsage(data.agents || [], ownerOf);
+
+  // Workspace disk: 5GB-day to its deployer.
+  const dep = byDep.get("dep@team.io");
+  assert.ok(dep, "workspace disk billed to its deployer (lowercased)");
+  assert.equal(dep.storageGbDays, 5, "workspace disk contributes 5 GB-days");
+  // Agent root: 2GB-day to the agent's deployer via bookkeeping.
+  const ag = byDep.get("agent-owner@t");
+  assert.ok(ag, "agent root billed to its deployer via bookkeeping");
+  assert.equal(ag.storageGbDays, 2);
+  // No content leaked, no third bucket, exactly two deployers.
+  assert.equal(byDep.size, 2, "exactly two deployers — workspace + agent, no phantom bucket");
+});
