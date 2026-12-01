@@ -697,7 +697,7 @@ export function createChatFace({
 
       const finish = (outcome, usage = null) => {
         core.releaseSlot(caller.userId, slug);
-        const row = core.recordUsage({ caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome, channel: "chat", settler, visitorSub: visitor.sub, visitorTier: visitor.tier, ...(usage ? { usage } : {}) });
+        const row = core.recordUsage({ caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome, channel: "chat", settler, visitorSub: visitor.sub, visitorTier: visitor.tier, contextId, ...(usage ? { usage } : {}) });
         if (row.settlementStatus === "waived") {
           note("settled", slug, { minutes_billed: 0, usd: 0, settlement_status: "waived", outcome, channel: "chat", settler }, `facade-${row.id}`);
           return;

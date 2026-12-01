@@ -154,6 +154,13 @@ export function createWanxingStore({ file }) {
   // composite itself records no row, and nothing derives from it yet; it is
   // the future grouping key for owner-facing usage views.
   if (!usageCols.has("cluster_turn_id")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cluster_turn_id TEXT`);
+  // Turn-lineage key (reconcile-turn-economics): the exact context id this
+  // turn ran under — the same value the runner turns into its session name
+  // `srv-wx-…`. Persisted so a ledger row joins its observer turn_ended for
+  // EVERY lane (idem-derived for API/no-context chat; a client-supplied
+  // `conv-…` context for chat-with-context, where idem-hash alone misses).
+  // Historical rows keep NULL; the read face falls back to the idem hash.
+  if (!usageCols.has("context_id")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN context_id TEXT`);
   // Per-turn resource facts (wanxing resource billing): the runner echoes the
   // harness usage in the A2A result; the facade records it beside the billed
   // minutes so a turn's real cost is auditable. NULL = the harness reported no
@@ -531,9 +538,15 @@ export function createWanxingStore({ file }) {
     },
     // ── Usage ledger ────────────────────────────────────────────────────────
     usageInsert(row) {
-      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null);
+      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, context_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.contextId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null);
+    },
+    // Turn-lineage read (reconcile-turn-economics): recent settled/waived rows
+    // in a time window, newest first, for the reconciliation probe. Read-only;
+    // ops-gated at the route. `since` is ms epoch; limit clamped by the route.
+    usageRecentTurns({ since = 0, limit = 200 } = {}) {
+      return db.prepare(`SELECT id, idem_key, context_id, agent_slug, channel, outcome, minutes_billed, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, started_at, ended_at FROM wanxing_usage WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?`).all(Number(since) || 0, Number(limit) || 200);
     },
     // Cluster linkage read (add-cluster-service-unit): the member rows of one
     // composite call, in start order. Read-only today — the grouping view

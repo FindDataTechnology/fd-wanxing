@@ -865,11 +865,12 @@ export function createA2aFace({
   // parameters so a cluster member turn (cluster.js) books through the exact
   // same path: slot release, usage row (with the optional composite linkage),
   // the caller's completion callback, settlement and the fleet event.
-  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null, usage = null }) => {
+  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null, contextId = null, usage = null }) => {
     core.releaseSlot(caller.userId, slug);
     const row = core.recordUsage({
       caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome,
       ...(clusterTurnId ? { clusterTurnId } : {}),
+      ...(contextId ? { contextId } : {}),
       ...(usage ? { usage } : {}),
     });
     // The caller's turn-completion callback (add-caller-preferences):
@@ -970,10 +971,10 @@ export function createA2aFace({
       const answer = out.response?.result;
       const outcome = out.response?.error ? "error" : answer?.state === "cancelled" ? "cancelled" : "ok";
       const usage = answer?.metadata?.usage ?? null;
-      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, usage });
+      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
-      const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId }) : null;
+      const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId }) : null;
       // A DOMException's legacy `code` is a small integer (TimeoutError is
       // 23) — the timeout check must win over the "integer code passthrough"
       // branch or a timeout masquerades as a protocol error.

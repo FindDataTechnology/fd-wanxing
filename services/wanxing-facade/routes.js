@@ -599,6 +599,21 @@ export function registerWanxingRoutes(app, {
     res.json(store.usageBoard());
   });
 
+  // Per-turn lineage read (reconcile-turn-economics): the reconciliation probe
+  // needs each settled turn's idem_key/context_id and token breakdown to join
+  // its observer turn_ended. Additive, ops-gated, read-only; touches no shape
+  // an external consumer relies on (unlike /ops/usage, which the cross-line
+  // board consumes).
+  app.get("/api/wanxing/v1/ops/turns", (req, res) => {
+    const token = registryToken();
+    if (!token || req.headers.authorization !== `Bearer ${token}`) {
+      return res.status(401).json({ error: "service credential required" });
+    }
+    const since = Number.parseInt(String(req.query.since ?? "0"), 10) || 0;
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit ?? "200"), 10) || 200, 1), 1000);
+    res.json({ turns: store.usageRecentTurns({ since, limit }) });
+  });
+
   // Deep health probe (unify-wanxing-a2a-face 3.3): the three borrowed
   // dependencies each report under a bounded wait — the probe itself must
   // never hang on a dead upstream (its own AbortSignal timeout, well under
