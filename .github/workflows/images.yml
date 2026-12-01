@@ -11,9 +11,9 @@
 # relay 节点 /etc/tcr-relay/repos.conf must list each <namespace>/<repo>.
 name: images
 
-# 2026-11-09 按 image-quota-allocation R2 停用私有仓自动出片：出片由
-# scs001/fd-wanxing-images 承担（该仓已转公开，走免费线；已用 git tree 核对内容一致）。
-# 本仓 CI 因组织私有额度耗尽而全部瞬时失败，无产出。保留手动入口以便回滚。
+# 出片就在本仓（FindDataTechnology/fd-wanxing，公开仓，免费无限线）：
+# 手动 workflow_dispatch 触发 `images`，test 绿后再 build-push 三镜像到 hkccr→relay→ccr。
+# （2026-11-09 曾临时转 scs001/fd-wanxing-images；本仓转公开后该线已废弃，出片回本仓。）
 on:
   workflow_dispatch:
 
