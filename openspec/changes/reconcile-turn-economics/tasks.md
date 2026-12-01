@@ -14,7 +14,7 @@
 ## 3. 对账探针 + 读者
 
 - [x] 3.1 `scripts/probe-turn-reconcile.py`：拉读面、按血缘键匹配、逐回合判相等、窗口聚合对 sub2api 做容差带并标 approximate，四态退出码。验证：`--self-test` 绿；对生产历史数据实跑 API 5/5 通过、0 违规。
-- [ ] 3.2 在 `fd-infra-deploy/tools/chain-probes.json` 登记探针与每日 CronJob 读者（line=fd-wanxing，独立条目）；探针 Secret 补 observer 读 token。验证：`chain-probes-gate` 机检通过；读者 CronJob 在 `kubectl get cronjob` 可见且首跑有结果。
+- [x] 3.2 在 `fd-infra-deploy/tools/chain-probes.json` 登记探针与每日 CronJob 读者（line=fd-wanxing，独立条目）；探针 Secret 补 observer 读 token。验证：`fd-infra-deploy` `b3ad0edb`；CronJob `fd-wanxing-turn-reconcile-probe`（09:50 CST）已 apply；手动起 job `recon-manual-1796141961` 集群内无人值守实跑：10 回合 / passed=6 / 0 violation / state=ok / exit 0（4 个未对上=部署前老 chat 带 context 行，24h 窗自然过期）。
 
 ## 4. 部署与文档
 
