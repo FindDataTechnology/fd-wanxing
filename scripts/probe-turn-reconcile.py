@@ -256,10 +256,19 @@ def main() -> int:
     observed_total = sum(int(t.get("tokens_in") or 0) + int(t.get("tokens_out") or 0) +
                          int(t.get("cache_read_tokens") or 0) + int(t.get("cache_write_tokens") or 0) for t in turns)
     res["sub2api"] = sub2api_window(observed_total, since_ms, log)
-    res["state"] = "violation" if res["violations"] else "ok"
+    # Green requires a positive reconciliation, not merely the absence of a
+    # mismatch: a window with turns but zero joins (all unreconciled/skipped)
+    # is cannot-judge, never ok.
+    if res["violations"]:
+        res["state"] = "violation"
+    elif res["passed"] > 0:
+        res["state"] = "ok"
+    else:
+        res["state"] = "cannot-judge"
+        res["reason"] = f"no turn reconciled (unreconciled={len(res['unreconciled'])} skipped={res['skipped']})"
     res["window_seconds"] = int(WINDOW_SEC)
     print(json.dumps(res, ensure_ascii=False, indent=1))
-    return VIOLATION if res["violations"] else OK
+    return VIOLATION if res["violations"] else (OK if res["passed"] > 0 else CANNOT_JUDGE)
 
 
 if __name__ == "__main__":
