@@ -18,7 +18,7 @@
 
 ## 4. 部署与文档
 
-- [ ] 4.1 出片门面（带新列/新端点）并滚 tag，确认现网 `GET /ops/turns` 返回含 `context_id` 的行、新回合 chat 也能按 context_id 对上。验证：现网 curl 读面 + 探针真跑四态判读。
+- [x] 4.1 出片门面（带新列/新端点）并滚 tag，确认现网 `GET /ops/turns` 返回含 `context_id` 的行、新回合 chat 也能按 context_id 对上。验证：镜像 `sha-ea71152`（run 46686560964 绿，skopeo 验 ccr）已滚 fd-prod；现网 `/ops/turns` 无 token 401、有 token 200 且带 `context_id`；真发一发 A2A 回合 → 行 `context_id=wx:39ad…`（=sha16(idem)）；探针端到端 `passed=1/0 violation/exit 0`。
 - [x] 4.2 在 `docs/` 写明对账链：血缘键契约、读面用法、sub2api 逐回合精确关联是已知借用边界缺口。验证：`docs/turn-reconciliation.md` 命令照抄可跑；`--self-test` 绿。
 
 ## Workflow follow-up
