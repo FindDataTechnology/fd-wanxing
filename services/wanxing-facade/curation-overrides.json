@@ -1,0 +1,13 @@
+{
+  "_note": "萬星侧策展兜底（polish-wanxing-first-visit 4.1）。这里只补 packs browse 对服务凭据不可见的 pack（私有/未列出）与按 agent 的精选；可见 pack 的 category/featured 仍以 facet 注册表为准。改这里不影响 facet 市场面。",
+  "packs": {
+    "bTnrv2P_JhmCzqqXCF0GIA": { "category": "guide" },
+    "ddLEUICn2qZ4hh5x1X0gSg": { "category": "consulting" },
+    "i262i0TUwtF9WSLeX12COw": { "category": "planning" }
+  },
+  "agents": {
+    "packs-btnrv2p_jhmczqqxcf0gia-intro-constellation": { "featured": true },
+    "packs-btnrv2p_jhmczqqxcf0gia-intro-guide": { "featured": true },
+    "packs-btnrv2p_jhmczqqxcf0gia-intro-lex": { "featured": true }
+  }
+}

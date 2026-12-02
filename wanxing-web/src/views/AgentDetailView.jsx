@@ -14,7 +14,7 @@
 // chat is stated in words rather than implied by a grayed control.
 import { useEffect, useState } from "react";
 import { factOf, badgeFor } from "../status-facts.js";
-import { label, isTranslated } from "../labels.js";
+import { label, isTranslated, categoryLabel } from "../labels.js";
 import { WANXING_BASE } from "../components/A2aSample.jsx";
 
 
@@ -315,7 +315,7 @@ export function AgentDetailView({ focusSlug }) {
           <h1 className="text-xl font-semibold">{agent.name ?? agent.slug}</h1>
           <span className="text-xs text-slate-400">v{agent.version ?? "?"}</span>
           {agent.category && (
-            <span className="text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{label(agent.category)}</span>
+            <span className="text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{categoryLabel(agent.category)}</span>
           )}
         </div>
         <p className="text-slate-600 dark:text-slate-400">{agent.description ?? "—"}</p>

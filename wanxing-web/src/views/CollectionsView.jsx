@@ -253,13 +253,26 @@ export function CollectionsView() {
   }, [mine, dir]);
 
   if (!token) {
+    // 未登录不是死胡同（polish-wanxing-first-visit D4）：先说清这是什么、登录后
+    // 能做什么，再给一个离开这里的入口；不渲染任何部署者数据。
     return (
-      <div className="max-w-sm mx-auto mt-16 space-y-4">
+      <div className="max-w-md mx-auto mt-16 space-y-4" data-testid="collections-login-gate">
         <h1 className="text-xl font-semibold">我的集合</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          集合把多个已发布的 pack 组织成一组：私有集合是组织分组，公开集合是可一键部署的套装。集合只做引用，本身不执行任何东西。
+        </p>
+        <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
+          <li>· 从「我的 pack」与目录里挑条目组成集合</li>
+          <li>· 给每个条目预设模型、预算与节奏</li>
+          <li>· 把公开集合分享成部署链接</li>
+        </ul>
         <button onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
           className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm">
           使用寻数账号登录（Logto）
         </button>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          还没想好？先看看<a className="underline" href="#/catalog">目录</a>里的 agent，或读<a className="underline" href="#/docs">对接文档</a>。
+        </p>
       </div>
     );
   }

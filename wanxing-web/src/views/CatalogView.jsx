@@ -8,7 +8,7 @@
 // as "no agents".
 import { useEffect, useMemo, useState } from "react";
 import { factOf, badgeFor } from "../status-facts.js";
-import { label } from "../labels.js";
+import { categoryLabel } from "../labels.js";
 
 const PAGE_SIZE = 12;
 
@@ -92,7 +92,7 @@ export function AgentCard({ agent: a }) {
         )}
         {a.category && (
           <span className="text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300" data-testid={`category-badge-${a.slug}`}>
-            {label(a.category)}
+            {categoryLabel(a.category)}
           </span>
         )}
       </div>
@@ -328,7 +328,7 @@ export function CatalogView() {
             className={`text-xs px-2.5 py-1 rounded-full border ${category === c.name ? "bg-sky-600 text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400"}`}
             data-testid={`chip-${c.name}`}
           >
-            {label(c.name)} {c.count}
+            {categoryLabel(c.name)} {c.count}
           </button>
         ))}
         {cluster && (

@@ -242,6 +242,34 @@ export function clusterEntryOf(pack, detail) {
 // change between refreshes.
 const ACTIVITY_RANK = { serving: 0, idle: 1, unknown: 2, paused: 3 };
 
+/**
+ * Collect every browse page (polish-wanxing-first-visit 4.0). The packs API
+ * caps pageSize at 100 regardless of the requested size, so a single read
+ * silently dropped every pack past the first page — including deployed packs
+ * whose category was set. Stop on a short page or once `total` is reached.
+ */
+export async function collectPackPages(fetchPage, { maxPages = 20 } = {}) {
+  const rows = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const doc = (await fetchPage(page)) ?? {};
+    const got = Array.isArray(doc.packs) ? doc.packs : [];
+    rows.push(...got);
+    const total = Number(doc.total);
+    if (got.length === 0 || (Number.isFinite(total) && rows.length >= total)) break;
+  }
+  return rows;
+}
+
+/** Merge registry curation with the 萬星-side fallback (agent > pack > registry). */
+export function mergeCuration(registry, packOverride, agentOverride) {
+  const category = agentOverride?.category ?? packOverride?.category ?? registry?.category;
+  const featured = agentOverride?.featured ?? packOverride?.featured ?? registry?.featured;
+  return {
+    ...(category ? { category: String(category) } : {}),
+    ...(featured === true ? { featured: true } : {}),
+  };
+}
+
 export function orderByActivity(entries) {
   return entries.slice().sort((a, b) => {
     const fa = a.featured === true ? 0 : 1;
@@ -282,6 +310,10 @@ export function createA2aFace({
   // slug → external turns. Both optional — absent or failing degrades to
   // no signal, never blocks the catalog.
   packsBrowseFetch = null,
+  // 萬星侧策展兜底（polish-wanxing-first-visit 4.1）：私有/未列出的 pack 对
+  // 服务凭据不可见，browse 里没有它们的 category/featured。这份覆盖按
+  // packId 与 slug 补显示信号，registry 值优先于它不会出现的场合才用它。
+  curationOverrides = null,
   // Cluster index (add-cluster-catalog-grouping): packsDetailFetch(id)
   // returns the facet pack detail ({manifest: {cluster?, agents}}); fetched
   // only for browse rows with agentCount > 1. Optional — absent means no
@@ -1134,7 +1166,11 @@ export function createA2aFace({
       for (const dep of deps) {
         const entry = enumerationEntry(entries.get(dep.agentPath), dep);
         if (!entry || entry.visibility === "private" || entry.is_enabled === false) continue;
-        const cur = dep.packId != null ? curation.get(dep.packId) : null;
+        const cur = mergeCuration(
+          dep.packId != null ? curation.get(dep.packId) : null,
+          dep.packId != null ? curationOverrides?.packs?.[dep.packId] : null,
+          curationOverrides?.agents?.[dep.slug],
+        );
         // The entry's REAL pause state. This used to be passed as a literal
         // `paused: false` into the chatability gate, so a paused agent was
         // advertised as chatable while /chat/:slug/status (which reads the

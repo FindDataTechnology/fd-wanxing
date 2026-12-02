@@ -38,7 +38,9 @@ export function statusReadouts(data) {
   return [
     fmt(data.agents, (v) => ({ value: v, label: "个 agent 已上线" })),
     fmt(data.turns7d, (v) => ({ value: v, label: "近 7 天回合" })),
-    fmt(data.settlement_pending, (v) => ({ value: v.count, label: "结算中" })),
+    // 待结算「越少越好」：0 是常态而非新闻，不进入首访读数（D3）。未知/stale
+    // 仍走 fmt 的降级路径，绝不把不可得当零。
+    fmt(data.settlement_pending, (v) => (v.count > 0 ? { value: v.count, label: "结算中" } : null)),
   ].filter(Boolean);
 }
 

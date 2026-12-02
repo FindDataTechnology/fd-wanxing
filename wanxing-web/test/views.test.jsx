@@ -126,6 +126,27 @@ test("ConsoleView-shaped adversarial auth state: expired notice renders as text,
   assert.equal(typeof s.notice, "string");
 });
 
+// ── polish-wanxing-first-visit D4: 未登录不是空壳 ────────────────────────────
+test("CollectionsView logged-out gate explains the view and offers a way out", async () => {
+  const { CollectionsView } = await import("../src/views/CollectionsView.jsx");
+  const html = renderOk(<CollectionsView />, "CollectionsView gate");
+  assert.ok(html.includes('data-testid="collections-login-gate"'));
+  assert.ok(html.includes("集合把多个已发布的 pack"), "说明这是什么");
+  assert.ok(html.includes("一键部署"), "说明公开集合的用途");
+  assert.ok(html.includes("#/catalog") && html.includes("#/docs"), "给出离开入口");
+  assert.ok(html.includes("使用寻数账号登录"), "登录 CTA 仍在");
+});
+
+test("ConsoleView logged-out gate explains the view and offers a way out", async () => {
+  const { ConsoleView } = await import("../src/views/ConsoleView.jsx");
+  const html = renderOk(<ConsoleView />, "ConsoleView gate");
+  assert.ok(html.includes('data-testid="console-login-gate"'));
+  assert.ok(html.includes("agent 现在能被人调用吗"), "说明控制台回答什么");
+  assert.ok(html.includes("部署与暂停"), "说明登录后能做什么");
+  assert.ok(html.includes("#/catalog") && html.includes("#/docs"), "给出离开入口");
+  assert.ok(html.includes("使用寻数账号登录"), "登录 CTA 仍在");
+});
+
 // ── AskCard: one card, both shells (unify-cross-line-copilot 5.3/5.4) ────────
 // Static render only proves it does not crash and that the parts an agent's ask
 // carries (question, options, cancel, countdown slot) reach the DOM.
@@ -267,12 +288,13 @@ test("CatalogView renders the scope line and leaks nothing odd", () => {
 
 // ── unify-wanxing-surface-language 2.x: 访客面的标签与无示例体态 ─────────────
 
-test("2.2 卡片上的分类信号走 label() 翻译（标签墙移出卡片，由详情页与 labels 单测承接）", async () => {
+test("2.2 卡片上的分类信号走分类词表（标签墙移出卡片，由详情页与 labels 单测承接）", async () => {
   const { AgentCard } = await import("../src/views/CatalogView.jsx");
   const html = renderToStaticMarkup(createElement(AgentCard, {
     agent: { slug: "s1", name: "甲", status: "serving", category: "wire", tags: ["security-pending", "wire", "xyzzy"] },
   }));
-  assert.ok(html.includes("柏讯"), "wire 分类必须译出");
+  assert.ok(html.includes("投研"), "wire 分类必须译成用途（不是线名柏讯）");
+  assert.ok(!html.includes(">wire<") && !html.includes("legal"), "分类不露原始英文");
   assert.ok(!html.includes("security-pending"), "标签墙已移出卡片——四元件之外不再堆砌");
   // 标签字典的 fail-open（未命中标签原样保留）由 labels.test.mjs 单独守护。
 });
@@ -541,11 +563,17 @@ test("4.4 看板段：声明了 team console -> 引导建队；未声明 -> 明�
 test("5.1 status readouts are derived from the aggregate honestly (catalog size ≠ 在役)", async () => {
   const { statusReadouts, statusLine } = await import("../src/components/StatusStrip.jsx");
   const data = { agents: { value: 19, stale: false }, turns7d: { value: 46, stale: false }, settlement_pending: { value: { count: 0 }, stale: false } };
+  // 零待结算是常态，不进首访读数（D3）；零回合照常显示。
   const rows = statusReadouts(data);
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, 2);
   assert.ok(rows[0].label.includes("已上线"), "目录规模说的是已上线，不是「在役」");
   assert.ok(!rows[0].label.includes("在役"), "在役是七事实之一，不能用来指目录总数");
   assert.ok(statusLine(data).includes("近 7 天 46 回合"));
+  assert.ok(!statusLine(data).includes("结算中"), "零待结算不出现在状态行");
+  // 有待结算时仍然显示。
+  const pending = { ...data, settlement_pending: { value: { count: 2 }, stale: false } };
+  assert.equal(statusReadouts(pending).length, 3);
+  assert.ok(statusLine(pending).includes("2 结算中"));
   // Failure / staleness produce no readouts — never a zero.
   assert.deepEqual(statusReadouts(false), []);
   assert.deepEqual(statusReadouts(null), []);

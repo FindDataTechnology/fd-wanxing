@@ -36,9 +36,19 @@ export function ConsoleView({ focusSlug } = {}) {
   }, [focusSlug]);
 
   if (!token) {
+    // 未登录不是空壳（polish-wanxing-first-visit D4）：说明控制台回答什么、
+    // 登录后能做什么，并留一个离开入口；不发起任何需凭据的请求。
     return (
-      <div className="max-w-sm mx-auto mt-16 space-y-4">
+      <div className="max-w-md mx-auto mt-16 space-y-4" data-testid="console-login-gate">
         <h1 className="text-xl font-semibold">部署者控制台</h1>
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          控制台回答四个问题：agent 现在能被人调用吗、谁在调、收了多少、它坏了吗。
+        </p>
+        <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
+          <li>· 部署与暂停 agent，配置节奏、预算与模型</li>
+          <li>· 查看调用记录、账单与收益</li>
+          <li>· 管理允许清单、主人池与嵌入设置</li>
+        </ul>
         {auth.notice && (
           <div className="rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 px-4 py-3 text-sm">
             {auth.notice}
@@ -50,6 +60,9 @@ export function ConsoleView({ focusSlug } = {}) {
         >
           使用寻数账号登录（Logto）
         </button>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          只是来用 agent？去<a className="underline" href="#/catalog">目录</a>挑一个对话，或读<a className="underline" href="#/docs">对接文档</a>。
+        </p>
         <details className="text-xs text-slate-500">
           <summary className="cursor-pointer select-none">运维通道：服务凭据</summary>
           <form

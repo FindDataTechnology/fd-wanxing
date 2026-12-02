@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { orderByActivity } = await import("../services/wanxing-facade/a2a.js");
+const { orderByActivity, collectPackPages, mergeCuration } = await import("../services/wanxing-facade/a2a.js");
 
 const row = (slug, over = {}) => ({ slug, name: slug, status: "serving", turns7d: 0, ...over });
 const slugs = (rows) => rows.map((r) => r.slug);
@@ -57,4 +57,28 @@ test("an unknown status ranks with unknown rather than being dropped", () => {
   const out = orderByActivity([row("weird", { status: "banana" }), row("idle1", { status: "idle" })]);
   assert.equal(out.length, 2);
   assert.deepEqual(slugs(out), ["idle1", "weird"]);
+});
+
+// ── polish-wanxing-first-visit 4.0/4.1: 翻页与会话兜底 ──────────────────────
+
+test("browse pages are collected until total is reached", async () => {
+  const page = (n) => ({ total: 153, packs: Array.from({ length: n === 1 ? 100 : 53 }, (_, i) => ({ id: `${n}-${i}` })) });
+  const seen = [];
+  const rows = await collectPackPages(async (p) => { seen.push(p); return page(p); });
+  assert.equal(rows.length, 153);
+  assert.deepEqual(seen, [1, 2], "stops after the short/final page");
+});
+
+test("a single short page stops without inventing more requests", async () => {
+  const seen = [];
+  const rows = await collectPackPages(async (p) => { seen.push(p); return { total: 10, packs: Array.from({ length: 10 }, () => ({})) }; });
+  assert.equal(rows.length, 10);
+  assert.deepEqual(seen, [1]);
+});
+
+test("curation merge prefers agent override, then pack override, then registry", () => {
+  assert.deepEqual(mergeCuration({ category: "wire", featured: true }, null, null), { category: "wire", featured: true });
+  assert.deepEqual(mergeCuration(null, { category: "guide" }, null), { category: "guide" });
+  assert.deepEqual(mergeCuration({ category: "wire" }, { category: "guide" }, { featured: true }), { category: "guide", featured: true });
+  assert.deepEqual(mergeCuration(null, null, null), {});
 });

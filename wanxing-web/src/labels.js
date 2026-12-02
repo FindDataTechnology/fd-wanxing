@@ -30,7 +30,32 @@ export const LABEL_DICT = {
   daas: "DaaS",
   "doc-studio": "文档工坊",
   docs: "文档",
+  legal: "法律",
 };
+
+// 目录分类的访客词表（polish-wanxing-first-visit D1）：冗余于 LABEL_DICT 是
+// 有意的——tag 词表里 wire=柏讯 指产品线，分类词表里 wire 指这批 agent 的用途。
+// 存量 category 值只在显示层映射，不改 facet 数据。未命中时归「其他」，不把
+// 原始英文/slug 漏到页面上（spec: 未命中值不得原样露出）。
+export const CATEGORY_LABELS = {
+  wire: "投研",
+  research: "研究",
+  company: "企业接待",
+  daas: "数据",
+  "doc-studio": "文档工坊",
+  docs: "文书",
+  legal: "法律",
+  guide: "导览",
+  advisor: "顾问",
+  consulting: "顾问",
+  planning: "计划",
+};
+
+/** 目录分类 -> 人读中文。未知分类不 fail-open 到原文。 */
+export function categoryLabel(category) {
+  if (category == null || category === "") return "";
+  return CATEGORY_LABELS[category] ?? "其他";
+}
 
 /** 标签 -> 人读文案。未命中原样返回。 */
 export function label(tag) {

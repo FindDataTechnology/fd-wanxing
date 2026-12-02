@@ -12,11 +12,11 @@
 // allowlist store and core admission checks are unchanged.
 
 import path from "node:path";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { createWanxingStore } from "./store.js";
 import { createWanxingCore, slugFor } from "./core.js";
 import { resolve, resolveBase } from "./env.js";
-import { createA2aFace } from "./a2a.js";
+import { createA2aFace, collectPackPages } from "./a2a.js";
 import { createClusterFace } from "./cluster.js";
 import { createChatFace } from "./chat.js";
 import { createBookkeepingCache, diffDeployments } from "./bookkeeping.js";
@@ -419,10 +419,20 @@ export function registerWanxingRoutes(app, {
       },
     },
     ...(fetchImpl ? { upstreamFetch: fetchImpl } : {}),
-    // Catalog signals (add-catalog-facets): the facet packs browse (public
-    // listed view — private packs never enter the catalog) and the facade's
-    // own usage ledger read back as the 7-day activity count.
-    packsBrowseFetch: async () => (await packsInternalFetch("/api/packs?pageSize=100")).packs ?? [],
+    // Catalog signals (add-catalog-facets): the facet packs browse. The API
+    // caps a page at 100 rows, so read every page — a single page silently
+    // dropped deployed packs whose category lived beyond row 100
+    // (polish-wanxing-first-visit 4.0).
+    packsBrowseFetch: () => collectPackPages((page) => packsInternalFetch(`/api/packs?pageSize=100&page=${page}`)),
+    // 萬星侧策展兜底（polish-wanxing-first-visit 4.1）：私有/未列出 pack 对
+    // 服务凭据不可见，其 category/featured 只能由本仓补。
+    curationOverrides: (() => {
+      try {
+        return JSON.parse(readFileSync(new URL("./curation-overrides.json", import.meta.url), "utf8"));
+      } catch {
+        return null; // absent file = no fallback, never a boot failure
+      }
+    })(),
     // Cluster index (add-cluster-catalog-grouping): the public pack detail,
     // fetched only for multi-agent browse rows — the `cluster` declaration
     // lives in the manifest, which the browse row does not carry.
