@@ -76,6 +76,13 @@ export const EVENT_KINDS = [
   // runs — health counts / open-decision tops / latest report lines, stored
   // verbatim; the observer never re-derives any of it.
   "cell_fleets",
+  // Per-tenant IM channel metering (self-serve-channel-onboarding 6.3, emitted
+  // by paas `server/channel-billing.js`): ONE event per tenant per period, the
+  // tenant's CUMULATIVE fd-bot counters. Billing usage is the delta between
+  // consecutive samples of the same tenant (the first is a baseline). The id is
+  // deterministic (`channel-usage:<tenant>:<period>`) so replays dedupe. These
+  // rows are raw billing evidence and never enter the agent rollup.
+  "channel_usage",
   // Borrowed-boundary kinds the agent-runner emits (ADR-0005: the runner lives
   // in paas, so the facade-source scan below cannot see it). Measured
   // 2026-11-10 by cross-checking `#fleetEmit("…")` in
@@ -247,10 +254,11 @@ export function createEventStore({ file }) {
     const wake = new Map(); // agent → [wake_ms…]
     const pausedAt = new Map(); // agent → open paused ts (hour-clamped)
     for (const r of rows) {
-      // Cell snapshots (add-fleet-cell-views) never enter the rollup face:
-      // they contribute to no metric, and registering their cell: identities
-      // here would leak them into the board's resident agents_total.
-      if (r.kind === "cell_stats") continue;
+      // Cell snapshots (add-fleet-cell-views) and per-tenant channel usage
+      // never enter the rollup face: they contribute to no agent metric, and
+      // registering their identities here would leak them into the board's
+      // resident agents_total.
+      if (r.kind === "cell_stats" || r.kind === "channel_usage") continue;
       const a = acc.get(r.agent) ?? { turns: 0, errors: 0, minutes: 0, usd: 0, kills: 0, pausedMs: 0 };
       const p = JSON.parse(r.payload || "{}");
       switch (r.kind) {
