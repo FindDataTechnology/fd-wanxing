@@ -801,3 +801,13 @@ test("PublicCollections renders rows with a bundle link, an empty state, and a r
   assert.ok(err.includes("读取失败") && err.includes("重试"));
   assert.ok(!err.includes('data-testid="public-collections-empty"'), "失败不能渲染成空态");
 });
+
+test("BundleEntry hides an unresolvable packId and translates the category", async () => {
+  const { BundleEntry } = await import("../src/views/BundleView.jsx");
+  const invisible = renderOk(<BundleEntry e={{ packId: "4FHjSKpibRr2d0_9BXaCqQ", category: "doc-studio" }} />, "bundle entry invisible");
+  assert.ok(invisible.includes("不可见或已下架的 pack"), "不把原始 packId 当名字");
+  assert.ok(invisible.includes("文档工坊"), "分类走人读词表");
+  assert.ok(!invisible.includes(">4FHjSKpibRr2d0_9BXaCqQ<"), "id 只留在 title");
+  const named = renderOk(<BundleEntry e={{ packId: "p1", packName: "文档工坊" }} />, "bundle entry named");
+  assert.ok(named.includes("文档工坊"));
+});

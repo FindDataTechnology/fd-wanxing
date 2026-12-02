@@ -4,8 +4,30 @@
 // collections render an explicit not-found state, never an empty bundle.
 import { useEffect, useState } from "react";
 import { loginLogto, useAuth } from "../auth.js";
+import { categoryLabel } from "../labels.js";
 import { BundleDeployDialog } from "../components/BundleDeployDialog.jsx";
 import { SkeletonCards } from "../components/Skeleton.jsx";
+
+// 套装条目行（public-collection-discovery 收尾）：pack 人读名缺失时（对服务
+// 凭据不可见/已下架）不把原始 packId 当名字甩给访客，原值只留在 title 里备查。
+export function BundleEntry({ e }) {
+  return (
+    <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex gap-2 items-center flex-wrap text-xs" data-testid={`bundle-entry-${e.packId}`}>
+      <span className="font-medium text-sm" title={e.packId}>
+        {e.packName ?? "不可见或已下架的 pack"}
+      </span>
+      {e.agentName && <span className="text-slate-500">{e.agentName}</span>}
+      {e.category && <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{categoryLabel(e.category)}</span>}
+      {e.featured && <span className="text-amber-500">★</span>}
+      {e.inService && <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 dark:bg-slate-800">已在役</span>}
+      {e.suggestedConfig && (
+        <span className="text-slate-400">
+          建议：{e.suggestedConfig.model ? `模型 ${e.suggestedConfig.model} · ` : ""}{e.suggestedConfig.budgetMinutes ? `预算 ${e.suggestedConfig.budgetMinutes} 分钟 · ` : ""}{e.suggestedConfig.rhythm ? "节奏已建议" : ""}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function BundleView({ focusSlug: focusId } = {}) {
   const auth = useAuth();
@@ -58,18 +80,7 @@ export function BundleView({ focusSlug: focusId } = {}) {
 
       <div className="space-y-2">
         {c.entries.map((e, i) => (
-          <div key={i} className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex gap-2 items-center flex-wrap text-xs" data-testid={`bundle-entry-${e.packId}`}>
-            <span className="font-medium text-sm">{e.packName ?? e.packId}</span>
-            {e.agentName && <span className="text-slate-500">{e.agentName}</span>}
-            {e.category && <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{e.category}</span>}
-            {e.featured && <span className="text-amber-500">★</span>}
-            {e.inService && <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 dark:bg-slate-800">已在役</span>}
-            {e.suggestedConfig && (
-              <span className="text-slate-400">
-                建议：{e.suggestedConfig.model ? `模型 ${e.suggestedConfig.model} · ` : ""}{e.suggestedConfig.budgetMinutes ? `预算 ${e.suggestedConfig.budgetMinutes} 分钟 · ` : ""}{e.suggestedConfig.rhythm ? "节奏已建议" : ""}
-              </span>
-            )}
-          </div>
+          <BundleEntry key={i} e={e} />
         ))}
       </div>
 
