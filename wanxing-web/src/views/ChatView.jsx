@@ -395,7 +395,7 @@ export function ChatView({ focusSlug } = {}) {
               <MessageBubble
                 key={i}
                 role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
-                className={m.role === "assistant" ? "wx-md" : m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
+                className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
               >
                 {/* Assistant text goes through the shared controlled formatter
                     (wanxing-first-impression 2.4); visitor text stays literal.
