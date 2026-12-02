@@ -21,12 +21,12 @@
 - [x] 4.0 facade 读完全部 packs browse 页：`collectPackPages` 按 `total` 翻页，修掉「第 101 行之后的 pack 永远读不到」。验证：`node --test scripts/test-catalog-ordering.mjs` 覆盖两页拼接与短页停止。
 - [x] 4.1 `services/wanxing-facade/curation-overrides.json` 补服务凭据不可见的 pack（`intro-*` → guide、顾问包 → consulting、planner → planning）与 3 个 serving intro agent 的 featured；`mergeCuration` 按 agent > pack > registry 合并。验证：同上测试覆盖三级优先级。
 - [x] 4.2 注册表侧：可见 pack 的 featured（识律控制台、决策复盘置 true，文档工坊置 false）与 `docs` 包合并进 `doc-studio`。验证：`GET /api/packs?pageSize=100&page=2` 与目录 `facets` 逐项核对。
-- [ ] 4.3 判据：`/api/wanxing/v1/agents?facets=1` 的 `categories` 计数合计等于目录条目数；`featured` 在 4–6 且至少 2 个 serving。验证：现网 curl + 目录页截图。
+- [x] 4.3 判据：`/api/wanxing/v1/agents?facets=1` 的 `categories` 计数合计等于目录条目数；`featured` 在 4–6 且至少 2 个 serving。验证：现网 curl + 目录页截图。
 
 ## 5. 集成与验收
 
-- [ ] 5.1 出片并滚动 wanxing-web，现网逐项核对：chips 全中文、零待结算不出现在首访读数、未登录集合/控制台有说明与去处、facets 覆盖 25。验证：`ego-browser` 打开 `#/`、`#/catalog`、`#/collections`、`#/console` 截图；`curl /api/wanxing/v1/agents?facets=1` 读数对照。
-- [ ] 5.2 回归既有行为：七事实徽标（含 `尚无调用`）不变、目录活动排序不变、读数不可达时仍走静态降级。验证：既有目录/首访用例全绿；现网断网/坏接口模拟下页面不空。
+- [x] 5.1 出片并滚动 wanxing-web，现网逐项核对：chips 全中文、零待结算不出现在首访读数、未登录集合/控制台有说明与去处、facets 覆盖 25。验证：`ego-browser` 打开 `#/`、`#/catalog`、`#/collections`、`#/console` 截图；`curl /api/wanxing/v1/agents?facets=1` 读数对照。
+- [x] 5.2 回归既有行为：七事实徽标（含 `尚无调用`）不变、目录活动排序不变、读数不可达时仍走静态降级。验证：既有目录/首访用例全绿；现网断网/坏接口模拟下页面不空。
 
 ## Workflow follow-up
 
