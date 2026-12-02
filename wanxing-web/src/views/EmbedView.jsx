@@ -62,7 +62,8 @@ const loadHist = (slug) => loadHistory(slug);
 const saveHist = (slug, messages) => saveHistory(slug, messages);
 const ctxFor = (slug) => contextId(slug);
 
-// URL parameters ride the hash query: #/embed/<slug>?accent=%23hex&mode=dark&title=...&open=1
+// URL parameters ride the hash query: #/embed/<slug>?accent=%23hex&title=...&open=1
+// (dark comes from the host/OS color scheme, never from a URL flag)
 const hashParams = () => new URLSearchParams(window.location.hash.split("?")[1] || "");
 const safeColor = (v) => (typeof v === "string" && /^#[0-9a-f]{3,8}$/i.test(v) ? v : null);
 const referrerOrigin = () => {
@@ -695,7 +696,7 @@ export function EmbedView({ focusSlug } = {}) {
           <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
             <MessageBubble
               role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
-              className={m.role === "assistant" ? "wx-md" : m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
+              className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
             >
               {/* Same controlled formatter as #/chat (2.4) — one surface's
                   answer must never look different in the other. */}

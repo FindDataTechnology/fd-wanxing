@@ -86,6 +86,25 @@ test("text walker: concatenates every text part at any depth, ignores junk", () 
   assert.equal(core.textOfFrame({ parts: [{ kind: "data" }, { text: "" }] }), "");
 });
 
+// unify-outward-conversation-windows 2.1: the A2A projection is the published
+// package's, not a local copy. Thinking heartbeats are liveness-only, and the
+// turn ends without being marked failed.
+test("2.1 A2A frames fold through @finddatatechnology/fd-conversation-kit", async () => {
+  const kit = await import("@finddatatechnology/fd-conversation-kit");
+  assert.equal(core.textOfFrame, kit.textOfFrame, "the frame walker is re-exported from the kit");
+
+  const seen = [];
+  const body = sseBody([
+    'event: thinking\ndata: {"parts":[{"kind":"text","text":"draft"}]}\n\n',
+    'data: {"result":{"parts":[{"text":"答"}]}}\n\n',
+    'event: done\ndata: {}\n',
+  ]);
+  const out = await core.parseTurnStream(body, { onText: (t) => seen.push(t) });
+  assert.deepEqual(seen, ["答"], "thinking is liveness-only; text still accumulates");
+  assert.equal(out.text, "答");
+  assert.equal(out.frameError, false, "a done event is not an error");
+});
+
 test("intent envelope: only intent:<verb>:<arg> parses", () => {
   assert.deepEqual(core.parseIntent("intent:navigate:/console/usage"), { verb: "navigate", arg: "/console/usage" });
   assert.deepEqual(core.parseIntent("intent:refresh:"), { verb: "refresh", arg: "" });

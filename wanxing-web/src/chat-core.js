@@ -7,12 +7,19 @@
 // is the part they must agree on.
 //
 // What lives HERE: history persistence + migration, context identity, the
-// own-key bridge, text extraction from A2A frames, SSE dispatch by event name,
-// the ask answer route, and the ask summary line.
+// own-key bridge, the SSE byte reader, the ask answer route, and the ask
+// summary line. Frame → turn projection comes from the published
+// `@finddatatechnology/fd-conversation-kit` A2A adapter.
 //
 // What stays in the shells: how identity is obtained (tenant login vs the embed
 // tier ladder), layout, theming, and whether an allowance bar is shown. This
 // module never imports an auth module — it receives an already-resolved bearer.
+
+import { EMPTY_A2A_TURN, reduceA2aFrame, textOfFrame } from "@finddatatechnology/fd-conversation-kit";
+
+// The frame walker is the kit's — one implementation for every window. Kept as
+// a re-export so the view shells and their tests import from one place.
+export { textOfFrame };
 
 const HISTORY_CAP = 200;
 
@@ -95,20 +102,8 @@ export function setOwnKey(slug, key) {
 }
 
 // ── Frame text ─────────────────────────────────────────────────────────────
-// A2A frames carry a result tree; concatenate every text part in order. Any
-// unexpected shape degrades to "" rather than throwing mid-stream.
-export function textOfFrame(doc) {
-  const out = [];
-  const seen = new Set();
-  const walk = (v) => {
-    if (!v || typeof v !== "object" || seen.has(v)) return;
-    seen.add(v);
-    if (Array.isArray(v.parts)) for (const p of v.parts) if (typeof p?.text === "string" && p.text) out.push(p.text);
-    for (const k of Object.keys(v)) if (k !== "parts") walk(v[k]);
-  };
-  walk(doc?.result ?? doc);
-  return out.join("");
-}
+// Re-exported above from fd-conversation-kit (tolerant walker: concatenate
+// every text part in order; unexpected shapes degrade to "").
 
 // ── Intent envelope (host page actions ride the question id) ────────────────
 // The ask schema is strict (options carry no id), so the model-controlled field
@@ -121,10 +116,10 @@ export function parseIntent(id) {
 }
 
 // ── SSE dispatch ───────────────────────────────────────────────────────────
-// The turn stream is dispatched by EVENT NAME: an `ask` frame opens the inquiry
-// card, everything else feeds the growing assistant bubble. Keepalive comment
-// lines (sent while an ask is pending) are skipped, and an `error` event or an
-// error payload marks the turn as failed without killing the transcript.
+// The host owns the bytes (below); each decoded `{ event, doc }` frame is
+// folded by fd-conversation-kit's A2A adapter, which mirrors the shipped 萬星
+// semantics: cumulative text, `ask` opens an inquiry card, an `error` event or
+// payload marks the turn failed without killing the transcript.
 //
 // `onAsk(ask)` receives `{ askId, questions, deadlineAt }`; `onText(text)`
 // receives the accumulated text after each change. Resolves with
@@ -133,26 +128,14 @@ export async function parseTurnStream(body, { onAsk, onText } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  let acc = "";
-  let frameErr = false;
+  let state = EMPTY_A2A_TURN;
   let currentEvent = null;
 
   const handleEvent = (event, doc) => {
-    if (event === "ask") {
-      const questions = Array.isArray(doc?.questions)
-        ? doc.questions.filter((q) => q && typeof q.id === "string" && typeof q.question === "string").slice(0, 4)
-        : [];
-      if (typeof doc?.askId === "string" && doc.askId && questions.length && Number.isFinite(Number(doc.deadlineAt))) {
-        onAsk?.({ askId: doc.askId, questions, deadlineAt: Number(doc.deadlineAt) });
-      }
-      return;
-    }
-    if (doc?.error || event === "error") frameErr = true;
-    const t = textOfFrame(doc);
-    if (t && t !== acc) {
-      acc = t;
-      onText?.(acc);
-    }
+    const prev = state;
+    state = reduceA2aFrame(state, { event, doc });
+    if (state.ask && state.ask !== prev.ask) onAsk?.(state.ask);
+    if (state.text && state.text !== prev.text) onText?.(state.text);
   };
 
   for (;;) {
@@ -174,7 +157,7 @@ export async function parseTurnStream(body, { onAsk, onText } = {}) {
       handleEvent(currentEvent, doc);
     }
   }
-  return { text: acc, frameError: frameErr };
+  return { text: state.text, frameError: state.error != null };
 }
 
 // ── Ask answers ────────────────────────────────────────────────────────────
