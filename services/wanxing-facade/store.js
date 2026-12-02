@@ -1013,6 +1013,18 @@ export function createWanxingStore({ file }) {
       return db.prepare(`SELECT id FROM wanxing_collections WHERE owner_email = ? ORDER BY updated_at DESC`).all(String(ownerEmail))
         .map((r) => this.collectionGet(r.id));
     },
+    // 公开套装发现面（public-collection-discovery D1/D2）：只回摘要、只列
+    // public、不带 owner。条目内容留给分享面解析，列表不付 join 成本。
+    collectionListPublic(limit = 50) {
+      const n = Math.max(1, Math.min(Number(limit) || 50, 50));
+      return db.prepare(`SELECT id, name, description, entries, updated_at FROM wanxing_collections
+        WHERE visibility = 'public' ORDER BY updated_at DESC LIMIT ?`).all(n)
+        .map((r) => {
+          let entries = [];
+          try { entries = JSON.parse(r.entries) ?? []; } catch { /* corrupt list reads 0 */ }
+          return { id: r.id, name: r.name, description: r.description, entryCount: Array.isArray(entries) ? entries.length : 0, updatedAt: r.updated_at };
+        });
+    },
     collectionGet(id) {
       const r = db.prepare(`SELECT * FROM wanxing_collections WHERE id = ?`).get(String(id));
       if (!r) return null;

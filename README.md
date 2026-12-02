@@ -35,6 +35,7 @@
 - `GET /api/wanxing/v1/agents` — 谦面供给脊柱、萬星运维 MCP
 - `GET /api/wanxing/v1/ops/usage` — 壹座主人跨线视图
 - `GET /api/fleet/v1/board` — 壹座 ops-console、萬星 web 控制台
+- `GET /api/wanxing/v1/collections` — 公开套装发现面（只列 public 摘要，无凭据、无 owner）；萬星 web 集合页消费
 - `POST /api/wanxing/v1/a2a/<slug>` — 柏讯工单直连、萬星运维 MCP、数据工厂工单链
 - `GET /copilot.js`（源文件 `wanxing-web/public/copilot.js`）+ `wx-copilot-*` 宿主协议 — 识律控制台副驾。宿主引 URL 用 `/copilot.js`；写成 `/public/copilot.js` 会 404（2026-11-13 前它是 200 的 index.html，`<script>` 收到 HTML 就静默死）
 

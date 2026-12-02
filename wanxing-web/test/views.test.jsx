@@ -786,3 +786,18 @@ test("cpuCaliber: 计算按 CPU 小时展示，缺读数=null", async () => {
   assert.equal(cpuCaliber({ cpu_rate: { per_cpu_sec_usd: null, stale: true } }), null);
   assert.equal(cpuCaliber({}), null);
 });
+
+// ── public-collection-discovery: 公开套装发现面 ─────────────────────────────
+test("PublicCollections renders rows with a bundle link, an empty state, and a retryable error", async () => {
+  const { PublicCollections } = await import("../src/views/CollectionsView.jsx");
+  const row = { id: "col1", name: "公开套装 A", description: "两个 agent", entryCount: 3, updatedAt: Date.UTC(2026, 11, 1) };
+  const list = renderOk(<PublicCollections pub={{ collections: [row] }} pubErr="" onRetry={() => {}} />, "public list");
+  assert.ok(list.includes("公开套装 A"));
+  assert.ok(list.includes("3 个条目"));
+  assert.ok(list.includes("#/bundle/col1"), "条目链到既有分享页");
+  const empty = renderOk(<PublicCollections pub={{ collections: [] }} pubErr="" onRetry={() => {}} />, "public empty");
+  assert.ok(empty.includes("还没有公开套装"));
+  const err = renderOk(<PublicCollections pub={false} pubErr="HTTP 500" onRetry={() => {}} />, "public error");
+  assert.ok(err.includes("读取失败") && err.includes("重试"));
+  assert.ok(!err.includes('data-testid="public-collections-empty"'), "失败不能渲染成空态");
+});

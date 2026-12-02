@@ -848,11 +848,38 @@
                 "usage": {
                   "type": "object",
                   "properties": {
-                    "input_tokens": { "type": ["number", "null"], "description": "Prompt/input tokens." },
-                    "output_tokens": { "type": ["number", "null"], "description": "Completion/output tokens." },
-                    "cache_read_tokens": { "type": ["number", "null"], "description": "Cache-hit input tokens, when the harness reports them." },
-                    "cache_write_tokens": { "type": ["number", "null"], "description": "Cache-write input tokens, when the harness reports them." },
-                    "total_tokens": { "type": "number", "description": "Total tokens; the only field guaranteed when the harness reports a total without a split." }
+                    "input_tokens": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Prompt/input tokens."
+                    },
+                    "output_tokens": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Completion/output tokens."
+                    },
+                    "cache_read_tokens": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Cache-hit input tokens, when the harness reports them."
+                    },
+                    "cache_write_tokens": {
+                      "type": [
+                        "number",
+                        "null"
+                      ],
+                      "description": "Cache-write input tokens, when the harness reports them."
+                    },
+                    "total_tokens": {
+                      "type": "number",
+                      "description": "Total tokens; the only field guaranteed when the harness reports a total without a split."
+                    }
                   }
                 }
               }
@@ -1127,6 +1154,48 @@
         }
       },
       "additionalProperties": false
+    },
+    "publicCollectionsResponse": {
+      "type": "object",
+      "description": "公开套装发现面 GET /api/wanxing/v1/collections 的响应（public-collection-discovery）。只列 visibility=public 的集合摘要，不携带 owner 身份，也不内联条目内容。消费者：萬星 web 集合页。",
+      "properties": {
+        "collections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "集合 id；bundle 分享页按它取详情"
+              },
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "entryCount": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "条目数，仅为发现排序/展示；内容不在列表解析"
+              },
+              "updatedAt": {
+                "type": "integer",
+                "description": "epoch ms，列表按它倒序"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "entryCount",
+              "updatedAt"
+            ]
+          }
+        }
+      },
+      "required": [
+        "collections"
+      ]
     }
   }
 }

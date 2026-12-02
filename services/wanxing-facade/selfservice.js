@@ -661,6 +661,18 @@ export function createSelfServiceFace({
       res.json({ results, deployedSlugs });
     });
 
+    // ── Public discovery face (public-collection-discovery): public only ────
+    // 摘要列表，不解析条目、不带 owner。发现通道与单条分享面共用同一条
+    // 「public 才存在」的语义。
+    app.get("/api/wanxing/v1/collections", async (req, res) => {
+      if (needChannel(res)) return;
+      try {
+        res.json({ collections: store.collectionListPublic(50) });
+      } catch (e) {
+        res.status(500).json({ error: `collection store read failed: ${e?.message || e}` });
+      }
+    });
+
     // ── Public share face (M4③b): public collections only, no credential ────
     app.get("/api/wanxing/v1/collections/:id", async (req, res) => {
       if (needChannel(res)) return;

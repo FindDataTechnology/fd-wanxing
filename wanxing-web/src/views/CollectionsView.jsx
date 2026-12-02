@@ -83,11 +83,58 @@ const EntryRow = ({ entry, agentsFor, onChange, onRemove }) => {
   );
 };
 
+// 公开套装列表（public-collection-discovery D4）：读取中/空/错误/有数据四态，
+// 抽成纯组件便于静态渲染测试。
+export function PublicCollections({ pub, pubErr, onRetry }) {
+  const rows = pub?.collections ?? [];
+  return (
+    <section className="space-y-2" data-testid="public-collections">
+      <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">公开套装</h2>
+      {pub === null && !pubErr && (
+        <div className="space-y-2 animate-pulse" aria-hidden="true">
+          <div className="h-16 rounded-xl bg-slate-200 dark:bg-slate-800" />
+          <div className="h-16 rounded-xl bg-slate-200 dark:bg-slate-800" />
+        </div>
+      )}
+      {pubErr && (
+        <div className="rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 px-4 py-3 text-sm" data-testid="public-collections-error">
+          公开套装读取失败（{pubErr}）——这不是「没有公开套装」，请稍后再试。
+          <button onClick={onRetry} className="underline ml-1">重试</button>
+        </div>
+      )}
+      {pub !== null && !pubErr && rows.length === 0 && (
+        <p className="text-sm text-slate-500 dark:text-slate-400" data-testid="public-collections-empty">
+          还没有公开套装。部署者可以把集合设为公开，分享成可一键部署的链接。
+        </p>
+      )}
+      {rows.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {rows.map((c) => (
+            <a key={c.id} href={`#/bundle/${encodeURIComponent(c.id)}`}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-1 hover:border-accent transition-colors"
+              data-testid={`public-collection-${c.id}`}>
+              <div className="font-medium text-sm">{c.name}</div>
+              {c.description && <p className="text-xs text-slate-500 dark:text-slate-400">{c.description}</p>}
+              <p className="text-xs text-slate-400">
+                {c.entryCount} 个条目 · {new Date(c.updatedAt).toLocaleDateString("zh-CN")} 更新
+              </p>
+            </a>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function CollectionsView() {
   const auth = useAuth();
   const token = auth.token;
   const [list, setList] = useState(null);
   const [listErr, setListErr] = useState("");
+  // 公开套装发现面（public-collection-discovery）：匿名访客先看到公开列表，
+  // 而不是一个只有登录按钮的死胡同。null=读取中，false=失败。
+  const [pub, setPub] = useState(null);
+  const [pubErr, setPubErr] = useState("");
   const [draft, setDraft] = useState({ name: "", description: "", visibility: "private" });
   // detail editing state
   const [detail, setDetail] = useState(null); // { id, name, description, visibility, entries(resolved) }
@@ -107,8 +154,18 @@ export function CollectionsView() {
       .then((d) => (setList(d), setListErr("")))
       .catch((e) => setListErr(String(e?.message || e)));
 
+  const loadPublic = () => {
+    setPub(null);
+    setPubErr("");
+    fetch("/api/wanxing/v1/collections")
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((d) => setPub(d))
+      .catch((e) => { setPub(false); setPubErr(String(e?.message || e)); });
+  };
+
   useEffect(() => {
     if (token) loadList();
+    else loadPublic();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
@@ -255,23 +312,30 @@ export function CollectionsView() {
   if (!token) {
     // 未登录不是死胡同（polish-wanxing-first-visit D4）：先说清这是什么、登录后
     // 能做什么，再给一个离开这里的入口；不渲染任何部署者数据。
+    // public-collection-discovery：先列公开套装，让匿名访客能发现并进入分享页。
     return (
-      <div className="max-w-md mx-auto mt-16 space-y-4" data-testid="collections-login-gate">
-        <h1 className="text-xl font-semibold">我的集合</h1>
+      <div className="max-w-2xl mx-auto mt-12 space-y-5" data-testid="collections-login-gate">
+        <h1 className="text-xl font-semibold">集合</h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           集合把多个已发布的 pack 组织成一组：私有集合是组织分组，公开集合是可一键部署的套装。集合只做引用，本身不执行任何东西。
         </p>
-        <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
-          <li>· 从「我的 pack」与目录里挑条目组成集合</li>
-          <li>· 给每个条目预设模型、预算与节奏</li>
-          <li>· 把公开集合分享成部署链接</li>
-        </ul>
-        <button onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
-          className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm">
-          使用寻数账号登录（Logto）
-        </button>
+
+        <PublicCollections pub={pub} pubErr={pubErr} onRetry={loadPublic} />
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2">
+          <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">管理自己的集合</h2>
+          <ul className="text-sm text-slate-600 dark:text-slate-400 space-y-1">
+            <li>· 从「我的 pack」与目录里挑条目组成集合</li>
+            <li>· 给每个条目预设模型、预算与节奏</li>
+            <li>· 把公开集合分享成部署链接</li>
+          </ul>
+          <button onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
+            className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm">
+            使用寻数账号登录（Logto）
+          </button>
+        </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          还没想好？先看看<a className="underline" href="#/catalog">目录</a>里的 agent，或读<a className="underline" href="#/docs">对接文档</a>。
+          只是来用 agent？去<a className="underline" href="#/catalog">目录</a>挑一个对话，或读<a className="underline" href="#/docs">对接文档</a>。
         </p>
       </div>
     );

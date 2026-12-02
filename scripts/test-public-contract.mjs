@@ -591,3 +591,17 @@ test("contract: an unknown sort value keeps the legacy registry order", async ()
     srv.close();
   }
 });
+
+// ── public-collection-discovery: 公开套装发现面 ──────────────────────────────
+test("public collections list: public only, no owner, contract-clean", () => {
+  const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "pc-")), "wanxing.db") });
+  store.collectionInsert({ ownerEmail: "owner-a@example.com", name: "公开套装", description: "d", visibility: "public" });
+  store.collectionInsert({ ownerEmail: "owner-b@example.com", name: "私有分组", visibility: "private" });
+  const payload = { collections: store.collectionListPublic(50) };
+  assert.equal(payload.collections.length, 1, "只列 public");
+  assert.equal(payload.collections[0].name, "公开套装");
+  assert.equal(payload.collections[0].entryCount, 0);
+  assert.ok(!JSON.stringify(payload).includes("owner"), "owner 身份不得出场");
+  assert.deepEqual(contract.check("publicCollectionsResponse", payload), [], "list violates the declaration");
+  assert.deepEqual(contract.coverage("publicCollectionsResponse", payload), [], "list emits undeclared fields");
+});
