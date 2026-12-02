@@ -1,0 +1,23 @@
+{
+  "note": "Host-facing copilot loader contract. The loader bytes are unchanged across the 2.1 ChatKit migration (sha256 bfe3c4759a6ab2677396075962b7bec904b528d4ad604a8a247fb5465ca6b102 before and after); this snapshot locks the surface and the wire bytes so a later kit migration cannot drift it silently.",
+  "global": "WanxingCopilot",
+  "loaderApiKeys": ["__loaderMounted", "pushContext"],
+  "scriptAttributes": ["data-accent", "data-line", "data-open", "data-title"],
+  "hostToWidget": [
+    "wx-copilot-context",
+    "wx-copilot-identity",
+    "wx-copilot-init",
+    "wx-copilot-intent-result"
+  ],
+  "widgetToHost": [
+    "wx-copilot-identity-request",
+    "wx-copilot-intent",
+    "wx-copilot-ready",
+    "wx-copilot-state"
+  ],
+  "golden": {
+    "context": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-context\",\"context\":{\"line\":\"萬星\",\"page\":\"#/catalog\",\"intent\":\"产品介绍\"}}",
+    "intentSuccess": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-intent-result\",\"askId\":\"a1\",\"questionId\":\"intent:navigate:/docs\",\"ok\":true,\"message\":\"已导航到 /docs\"}",
+    "intentRefusal": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-intent-result\",\"askId\":\"a2\",\"questionId\":\"intent:navigate:/docs\",\"ok\":false,\"message\":\"当前页面不支持该动作\"}"
+  }
+}
