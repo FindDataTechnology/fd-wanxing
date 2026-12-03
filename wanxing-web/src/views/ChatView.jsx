@@ -6,7 +6,8 @@
 // lane answers allowance-exhausted the view offers the own-key bridge: a
 // pasted sk- key turns subsequent turns into ordinary API-lane calls.
 import { useEffect, useRef, useState } from "react";
-import { MessageBubble } from "@finddatatechnology/chat-kit";
+import { AssistantTurn, ComposerShell, MessageBubble, StatusLine, UserTurn } from "@finddatatechnology/chat-kit";
+import { assistantTurnController, renderAssistantBlock } from "../chat-window.jsx";
 import { authFetch, loginLogto, useAuth } from "../auth.js";
 import { SkeletonLines } from "../components/Skeleton.jsx";
 import { AskCard } from "../components/AskCard.jsx";
@@ -18,7 +19,6 @@ import {
   ownKeyOf,
   parseTurnStream,
   postAskAnswer,
-  renderMarkdown,
   saveHistory,
   setOwnKey as persistOwnKey,
 } from "../chat-core.js";
@@ -332,6 +332,7 @@ export function ChatView({ focusSlug } = {}) {
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+            <StatusLine state={sending ? "running" : "idle"} label={sending ? "回复中…" : "就绪"} />
             <span>
               今日免费额度剩余 <b>{status.subsidyRemainingToday ?? 0}</b> 分钟（{approxTurns(status.subsidyRemainingToday ?? 0)}）
             </span>
@@ -388,27 +389,24 @@ export function ChatView({ focusSlug } = {}) {
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 h-[50vh] overflow-y-auto space-y-2 text-sm">
             {messages.length === 0 && <div className="text-slate-400">开始你的第一句——历史只保存在本机浏览器。</div>}
-            {messages.map((m, i) => (
+            {messages.map((m, i) =>
               m.role === "system" ? (
                 <div key={i} className="mx-auto text-xs text-slate-400">{m.text}</div>
+              ) : m.role === "user" ? (
+                <UserTurn key={i} text={m.text} />
+              ) : m.role === "assistant" ? (
+                <AssistantTurn
+                  key={i}
+                  controller={assistantTurnController(m.text, sending && i === messages.length - 1)}
+                  assistantName={agentName}
+                  renderBlock={renderAssistantBlock}
+                />
               ) : (
-              <MessageBubble
-                key={i}
-                role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
-                className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
-              >
-                {/* Assistant text goes through the shared controlled formatter
-                    (wanxing-first-impression 2.4); visitor text stays literal.
-                    renderMarkdown escapes everything outside its white-list, so
-                    the HTML it returns is the only HTML this bubble carries. */}
-                {m.role === "assistant" ? (
-                  <div dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-                ) : (
-                  m.text
-                )}
-              </MessageBubble>
-              )
-            ))}
+                <MessageBubble key={i} role="quiet" className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}>
+                  {m.text}
+                </MessageBubble>
+              ),
+            )}
             <div ref={bottomRef} />
           </div>
 
@@ -420,30 +418,20 @@ export function ChatView({ focusSlug } = {}) {
             </div>
           )}
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send();
-            }}
-            className="flex gap-2"
-          >
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={
-                pendingAsk
-                  ? "请先回答上方问询…"
-                  : ownKeyMode
-                    ? `以你的调用键调用 ${agentName}…`
-                    : `向 ${agentName} 说点什么…`
-              }
-              disabled={Boolean(pendingAsk)}
-              className="flex-1 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm disabled:opacity-60"
-            />
-            <button disabled={sending || Boolean(pendingAsk)} className="px-4 py-2 rounded-lg bg-accent text-white text-sm disabled:opacity-40">
-              {sending ? "回复中…" : "发送"}
-            </button>
-          </form>
+          <ComposerShell
+            value={input}
+            onChange={setInput}
+            onSend={() => void send()}
+            sending={sending}
+            disabled={Boolean(pendingAsk)}
+            placeholder={
+              pendingAsk
+                ? "请先回答上方问询…"
+                : ownKeyMode
+                  ? `以你的调用键调用 ${agentName}…`
+                  : `向 ${agentName} 说点什么…`
+            }
+          />
           {notice && <div className="text-xs text-amber-600 dark:text-amber-400">{notice}</div>}
 
           {messages.length > 0 && (

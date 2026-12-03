@@ -36,7 +36,8 @@
 // outcome. No click, no page action — host context and foreign-origin
 // messages can never trigger one.
 import { useEffect, useRef, useState } from "react";
-import { MessageBubble } from "@finddatatechnology/chat-kit";
+import { AssistantTurn, ComposerShell, MessageBubble, StatusLine, UserTurn } from "@finddatatechnology/chat-kit";
+import { assistantTurnController, renderAssistantBlock } from "../chat-window.jsx";
 import { EMBED_AUTH_MESSAGE, authFetch, prepareLogin } from "../auth.js";
 import { anonClear, credClear, credGet, credSet, EmbedAuthError, refreshCred, resolveBearer } from "../embed-auth.js";
 import { AskCard } from "../components/AskCard.jsx";
@@ -50,7 +51,6 @@ import {
   parseIntent,
   parseTurnStream,
   postAskAnswer,
-  renderMarkdown,
   saveHistory,
   setOwnKey as persistOwnKey,
 } from "../chat-core.js";
@@ -692,22 +692,24 @@ export function EmbedView({ focusSlug } = {}) {
             {config?.agent?.description ? ` ${config.agent.description}` : ""}
           </p>
         )}
-        {messages.map((m, i) => (
-          <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-            <MessageBubble
-              role={m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "quiet"}
-              className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}
-            >
-              {/* Same controlled formatter as #/chat (2.4) — one surface's
-                  answer must never look different in the other. */}
-              {m.role === "assistant" ? (
-                <div dangerouslySetInnerHTML={{ __html: renderMarkdown(m.text) }} />
-              ) : (
-                m.text
-              )}
+        {messages.map((m, i) =>
+          m.role === "user" ? (
+            <UserTurn key={i} text={m.text} />
+          ) : m.role === "assistant" ? (
+            <AssistantTurn
+              key={i}
+              controller={assistantTurnController(m.text, sending && i === messages.length - 1)}
+              assistantName={agentName}
+              renderBlock={renderAssistantBlock}
+            />
+          ) : m.role === "system" ? (
+            <div key={i} className={`text-xs ${subtle}`}>{m.text}</div>
+          ) : (
+            <MessageBubble key={i} role="quiet" className={m.role === "error" ? "!bg-amber-50 !text-amber-700 dark:!bg-amber-950 dark:!text-amber-300" : ""}>
+              {m.text}
             </MessageBubble>
-          </div>
-        ))}
+          ),
+        )}
 
         {pendingAsk && (
           <AskCard
@@ -788,25 +790,26 @@ export function EmbedView({ focusSlug } = {}) {
         </div>
       )}
 
-      <form
-        className={`flex gap-2 border-t p-2 ${dark ? "border-slate-700" : "border-slate-200"}`}
-        onSubmit={(e) => {
-          e.preventDefault();
-          void send();
+      <div className={`flex items-center px-3 pt-1 text-[11px] ${subtle}`}>
+        <StatusLine state={sending ? "running" : "idle"} label={sending ? "回复中…" : "就绪"} />
+      </div>
+
+      <div
+        className={`border-t p-2 ${dark ? "border-slate-700" : "border-slate-200"}`}
+        style={{
+          "--fd-chat-accent": accent,
+          ...(dark ? { "--fd-chat-border": "#334155", "--fd-chat-surface": "#0f172a" } : {}),
         }}
       >
-        <input
-          data-testid="wx-embed-input"
+        <ComposerShell
           value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={pendingAsk ? "请先回答上方问询…" : sending ? "回合进行中…" : "输入消息"}
-          disabled={sending}
-          className={`flex-1 rounded-xl border px-3 py-2 ${dark ? "border-slate-600 bg-slate-800 text-slate-100" : "border-slate-300"}`}
+          onChange={setInput}
+          onSend={() => void send()}
+          sending={sending}
+          disabled={Boolean(pendingAsk)}
+          placeholder={pendingAsk ? "请先回答上方问询…" : "输入消息"}
         />
-        <button type="submit" disabled={sending || !input.trim()} className="rounded px-3 py-1.5 text-white disabled:opacity-50" style={{ background: accent }}>
-          发送
-        </button>
-      </form>
+      </div>
     </div>
   );
 }

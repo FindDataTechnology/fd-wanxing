@@ -433,6 +433,33 @@ test("2.4 assistant bubbles render markdown; visitor bubbles stay literal", asyn
   }
 });
 
+// ── unify-outward-conversation-windows 4.1: the 萬星 surfaces render the same
+// turn/block/status/composer DOM contract as law-bench (published ChatKit),
+// not a local bubble approximation. Static render of a real local history.
+test("4.1 EmbedView DOM matches the shared ChatKit window contract", () => {
+  const history = [
+    { role: "user", text: "问一句", at: 1 },
+    { role: "assistant", text: "答一句", at: 2 },
+  ];
+  localStorage.setItem("wx-chat-history:demo-agent", JSON.stringify(history));
+  location.hash = "#/embed/demo-agent?open=1";
+  try {
+    const html = renderOk(<EmbedView focusSlug="demo-agent" />, "EmbedView contract");
+    assert.ok(html.includes('data-testid="fd-assistant-turn"'), "assistant turn is the kit's article");
+    assert.ok(/class="fd-turn[ "]/ .test(html), "assistant turn carries fd-turn");
+    assert.ok(html.includes("fd-turn-blocks"), "blocks nest inside the turn");
+    assert.ok(html.includes("fd-bubble fd-bubble-assistant"), "assistant prose uses the kit bubble");
+    assert.ok(html.includes("fd-user-turn"), "user turn wrapper present");
+    assert.ok(html.includes("fd-bubble fd-bubble-user"), "user bubble uses the kit bubble");
+    assert.ok(/class="fd-composer[ "]/ .test(html), "composer is the kit shell");
+    assert.ok(html.includes("fd-composer-input") && html.includes("fd-composer-send"), "composer input+send");
+    assert.ok(/class="fd-status[ "]/ .test(html) && html.includes('data-state="idle"'), "status line present");
+  } finally {
+    location.hash = "";
+    resetStorages();
+  }
+});
+
 // ── wanxing-first-impression 4.x: 详情页三段 + 可见性文字 ────────────────────
 test("4.1/4.2/4.3 详情页三段结构、可见性成句、无示例不编造", async () => {
   // Static render stops at loading (fetch in effect), so the pure pieces are
