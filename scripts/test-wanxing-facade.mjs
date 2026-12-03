@@ -839,6 +839,75 @@ test("S0 deployment source unreachable ⇒ 503 DEPLOYMENT_SOURCE_UNAVAILABLE on 
   }
 });
 
+// ── degrade-wanxing-catalog-honestly (2026-12-04 19:16 UTC live): a registry
+// hiccup must not turn the public catalog into 200 {"agents":[]}, and a cold
+// cache must not read "unreadable" as "nonexistent". The deployment source
+// stays up in every case here — only the registry entry read fails.
+
+function registryFace({ registryFetch, listDeployments = () => [{ slug: "packs-p1-heal", agentPath: "/packs/p1/heal" }], resolveDeployment = (slug) => (slug === "packs-p1-heal" ? { agentPath: "/packs/p1/heal" } : null) } = {}) {
+  const core = createWanxingCore({ store: freshStore(), sub2api: stubSub2api(), config: { ratePerMin: 0.1, rpmMax: 100 } });
+  const face = createA2aFace({
+    core,
+    resolveDeployment,
+    listDeployments,
+    forwardHeaders: () => ({}),
+    registryFetch,
+    config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
+  });
+  const app = express();
+  face.register(app);
+  const server = http.createServer(app).listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    face,
+    close: () => new Promise((r) => server.close(r)),
+    call: (p, opts = {}) => fetch(base + p, opts).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })),
+  };
+}
+
+test("degrade honest: registry unreadable + deployments present ⇒ 503 REGISTRY_UNAVAILABLE, never 200 empty", async () => {
+  const h = registryFace({ registryFetch: async () => { throw new Error("ECONNREFUSED"); } });
+  try {
+    const cat = await h.call("/api/wanxing/v1/agents");
+    assert.equal(cat.status, 503);
+    assert.equal(cat.body?.error?.code, "REGISTRY_UNAVAILABLE");
+    assert.equal(cat.body?.agents, undefined, "no empty catalog is served as success");
+  } finally { await h.close(); }
+});
+
+test("degrade honest: a warm catalog is served last-good through a registry failure", async () => {
+  let down = false;
+  const h = registryFace({
+    registryFetch: async () => {
+      if (down) throw new Error("ECONNREFUSED");
+      return new Response(JSON.stringify({ name: "S", visibility: "public", metadata: {} }), { headers: { "Content-Type": "application/json" } });
+    },
+  });
+  try {
+    assert.equal((await h.call("/api/wanxing/v1/agents")).body.agents[0].slug, "packs-p1-heal");
+    down = true;
+    const again = await h.call("/api/wanxing/v1/agents");
+    assert.equal(again.status, 200);
+    assert.equal(again.body.agents[0].slug, "packs-p1-heal", "last-good survives the hiccup");
+  } finally { await h.close(); }
+});
+
+test("degrade honest: A2A cold cache distinguishes unreadable (503) from nonexistent (404)", async () => {
+  const unreadable = registryFace({ registryFetch: async () => { throw new Error("ECONNREFUSED"); } });
+  try {
+    const card503 = await unreadable.call("/api/wanxing/v1/a2a/packs-p1-heal/.well-known/agent-card.json");
+    assert.equal(card503.status, 503);
+    assert.equal(card503.body?.error?.code, "REGISTRY_UNAVAILABLE");
+  } finally { await unreadable.close(); }
+
+  const missing = registryFace({ registryFetch: async () => new Response("{}", { status: 404 }) });
+  try {
+    const card404 = await missing.call("/api/wanxing/v1/a2a/packs-p1-heal/.well-known/agent-card.json");
+    assert.equal(card404.status, 404);
+    assert.equal(card404.body?.error?.code, "AGENT_NOT_FOUND");
+  } finally { await missing.close(); }
+});
+
 // ── Live-probe regression (2026-10-03 fd-prod): replay must not leak the
 // (caller, agent) slot; concurrent same-key duplicates join the flight at the
 // ROUTE level, not just in the kernel.

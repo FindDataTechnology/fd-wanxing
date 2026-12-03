@@ -334,8 +334,22 @@ export function createA2aFace({
   // re-reads when older than 15s so an operator's pause reflects promptly
   // (the runner itself lags up to its poll interval anyway).
   const entryTtlMs = 60_000;
+  // Last-good has a floor. Serving a stale-but-readable catalog through a
+  // hiccup is honest; serving one indefinitely is not. Past the hard window the
+  // entry snapshot is treated as unavailable, same 300s as the bookkeeping
+  // snapshot (bookkeeping.js hardStaleMs).
+  const entryHardTtlMs = 300_000;
   const pausedTtlMs = 15_000;
   const entryCache = new Map(); // slug → { at, entry }
+
+  // Registry unreadable is NOT "no such agent": it is a retryable source
+  // failure the routes translate to 503 REGISTRY_UNAVAILABLE, so a cold cache
+  // during a registry hiccup never reads as AGENT_NOT_FOUND (2026-12-04).
+  const registryUnavailable = () => {
+    const e = new Error("registry unreadable");
+    e.code = "REGISTRY_UNAVAILABLE";
+    return e;
+  };
 
   // ── Registry entry snapshot (root-cause-catalog-fanout) ───────────────────
   //
@@ -421,7 +435,13 @@ export function createA2aFace({
         } catch { return null; }
       }),
     );
-    return rows.filter(Boolean);
+    const live = rows.filter(Boolean);
+    // Deployments non-empty but not a single entry readable = the source is
+    // unreachable, not that the catalog is empty. Writing [] as ready here is
+    // what turned a registry hiccup into a 200 {"agents":[]} (2026-12-04
+    // 19:16 UTC). Throw so the caller degrades honestly instead.
+    if (deps.length > 0 && live.length === 0) throw registryUnavailable();
+    return live;
   };
 
   const refreshEntrySnapshot = () => {
@@ -483,7 +503,12 @@ export function createA2aFace({
   // to the caller (which translates it to the explicit unavailable error).
   async function snapshotEntries() {
     if (!entrySnapshot.ready) return refreshEntrySnapshot();
-    if (Date.now() - entrySnapshot.at >= entryTtlMs) void refreshEntrySnapshot().catch(() => {});
+    const age = Date.now() - entrySnapshot.at;
+    if (age >= entryTtlMs) void refreshEntrySnapshot().catch(() => {});
+    // Past the hard window the last-good snapshot is no longer honest: a
+    // registry that has been unreadable this long is source-unavailable, not an
+    // empty or frozen catalog. Within the window the stale map is served.
+    if (age >= entryHardTtlMs) throw registryUnavailable();
     return entrySnapshot.byPath;
   }
 
@@ -695,8 +720,11 @@ export function createA2aFace({
   // The deployment source (packs internal API, add-facet-platform S0) being
   // unreachable is a 503, never a hang and never a silent "no agents": the
   // resolvers throw and the routes translate.
-  const sourceUnavailable = (res, note) =>
-    res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: `deployment source unreachable (${note})` } });
+  const sourceUnavailable = (res, note, code = "DEPLOYMENT_SOURCE_UNAVAILABLE") =>
+    res.status(503).json({ error: { code, message: `source unavailable (${note})` } });
+  // A registry failure carries its own code so callers can tell it from the
+  // deployment source; everything else stays DEPLOYMENT_SOURCE_UNAVAILABLE.
+  const unavailableCode = (e) => (e?.code === "REGISTRY_UNAVAILABLE" ? "REGISTRY_UNAVAILABLE" : "DEPLOYMENT_SOURCE_UNAVAILABLE");
 
   async function entryFor(slug, dep = null) {
     const cached = entryCache.get(slug);
@@ -704,11 +732,20 @@ export function createA2aFace({
     const d = dep ?? (await resolveDeployment(slug));
     if (!d) return null;
     let entry = null;
+    let readFailed = false;
     try {
       const r = await registryFetch(`/api/agents${d.agentPath}`);
       if (r.ok) entry = await r.json();
-    } catch { /* registry unreachable: fall through to the cached view */ }
-    if (!entry) return cached?.entry ?? null;
+      // A 404 means the registry is reachable and says "no such entry" — that
+      // is genuinely nonexistent. Any other non-ok status (5xx, 429, auth) or a
+      // network throw is unreadable, which is retryable, not absent.
+      else if (r.status !== 404) readFailed = true;
+    } catch { readFailed = true; }
+    if (!entry) {
+      if (cached?.entry) return cached.entry; // last-good within the TTL window
+      if (readFailed) throw registryUnavailable();
+      return null;
+    }
     entryCache.set(slug, { at: Date.now(), entry });
     return entry;
   }
@@ -1165,7 +1202,7 @@ export function createA2aFace({
       try {
         entries = await snapshotEntries();
       } catch (e) {
-        return sourceUnavailable(res, String(e?.message || e));
+        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
       }
       for (const dep of deps) {
         const entry = enumerationEntry(entries.get(dep.agentPath), dep);
@@ -1299,7 +1336,7 @@ export function createA2aFace({
       try {
         state = await agentState(req.params.agentSlug);
       } catch (e) {
-        return sourceUnavailable(res, String(e?.message || e));
+        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
       }
       // A disabled entry has no public card, the same as a private one: the
       // card face is a discovery face, and advertising an agent the registry
@@ -1360,8 +1397,8 @@ export function createA2aFace({
       try {
         taskState = await agentState(slug);
       } catch (e) {
-        note("refused", slug, { stage: "source", code: "DEPLOYMENT_SOURCE_UNAVAILABLE" });
-        return sourceUnavailable(res, String(e?.message || e));
+        note("refused", slug, { stage: "source", code: unavailableCode(e) });
+        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
       }
         const taskId = params?.task_id ?? params?.taskId ?? params?.id ?? null;
         if (!taskId) return res.status(200).json(jsonRpcError(id, -32602, "task_id required"));
@@ -1451,8 +1488,8 @@ export function createA2aFace({
       try {
         state = await agentState(slug);
       } catch (e) {
-        note("refused", slug, { stage: "source", code: "DEPLOYMENT_SOURCE_UNAVAILABLE" });
-        return sourceUnavailable(res, String(e?.message || e));
+        note("refused", slug, { stage: "source", code: unavailableCode(e) });
+        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
       }
       const admitted = core.admit(caller, state);
       if (!admitted.ok) {

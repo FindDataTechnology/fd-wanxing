@@ -16,7 +16,11 @@
   0 ok              四环全通
   1 violation       链上真实断点（部署项缺失/暂停、调用报错、账本不增、结算卡住）
   2 cannot-judge    鉴权失败、余额不足、并发占用、facade 不可达、ops 读不到
-  3 not-electrified 目录为空（从未有任何部署）
+  3 not-electrified 部署账本与公开目录都为空（从未有任何部署）
+
+判据（degrade-wanxing-catalog-honestly 2.1）：部署账本非空、但公开目录为空或
+不可达，是 violation（registry 不可读被冒充成「没有可部署的包」），不是
+not-electrified，也不是 cannot-judge。账本本身读不到时才退回 cannot-judge。
 
 用法：
   WANXING_PROBE_KEY=sk-... WANXING_OPS_TOKEN=... python3 probe-serving-chain.py
@@ -36,6 +40,10 @@ FACADE = os.environ.get("WANXING_FACADE_URL", "http://wanxing-facade.fd-prod:308
 KEY = os.environ.get("WANXING_PROBE_KEY", "").strip()
 OPS_TOKEN = os.environ.get("WANXING_OPS_TOKEN", "").strip()
 AGENT = os.environ.get("WANXING_PROBE_AGENT", "").strip()
+# 部署账本（平台内部 /api/packs/internal/deployments）：用来把「目录为空」拆成
+# 「真没部署」与「有部署但源不可读」。读不到就返回 None，不猜。
+PACKS_BASE = (os.environ.get("PACKS_INTERNAL_BASE_URL", "") or "").rstrip("/")
+PACKS_TOKEN = (os.environ.get("PACKS_INTERNAL_TOKEN", "") or OPS_TOKEN).strip()
 CALLER_ID = int(os.environ.get("WANXING_PROBE_CALLER_ID", "78") or 78)
 TEXT = os.environ.get("WANXING_PROBE_TEXT", "ping")
 TIMEOUT = float(os.environ.get("WANXING_PROBE_TIMEOUT", "30") or 30)
@@ -48,12 +56,28 @@ DEPLOY, CALL, METER, SETTLE, AUTH, UNREACHABLE, DONE = (
     "deploy", "call", "meter", "settle", "auth", "unreachable", "ok")
 
 
+def _ledger_nonempty(f: dict) -> int | None:
+    """部署账本行数；None = 读不到（不据此下判）。"""
+    n = f.get("deployments")
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def _empty_catalog(f: dict) -> tuple[int, str, str]:
+    n = _ledger_nonempty(f)
+    if n is not None:
+        return VIOLATION, DEPLOY, f"部署账本 {n} 行但公开目录为空（源不可读/全 unknown）"
+    return NOT_ELECTRIFIED, DEPLOY, "目录为空：从未有任何部署"
+
+
 def deploy_verdict(f: dict) -> tuple[int, str, str] | None:
     """只判部署环；None = 可继续花一次调用。"""
     if not f.get("catalog"):
+        n = _ledger_nonempty(f)
+        if n is not None:
+            return VIOLATION, DEPLOY, f"公开目录不可达但部署账本 {n} 行（源不可读）"
         return CANNOT_JUDGE, UNREACHABLE, "目录不可达"
     if f.get("agents", 0) == 0:
-        return NOT_ELECTRIFIED, DEPLOY, "目录为空：从未有任何部署"
+        return _empty_catalog(f)
     if not f.get("agent_found"):
         return VIOLATION, DEPLOY, f"探针 agent 不在目录：{f.get('agent')}"
     if f.get("agent_status") not in SERVABLE:
@@ -64,9 +88,12 @@ def deploy_verdict(f: dict) -> tuple[int, str, str] | None:
 def judge(f: dict) -> tuple[int, str, str]:
     """纯函数：facts -> (exit, attribution, detail)。self-test 直接喂它。"""
     if not f.get("catalog"):
+        n = _ledger_nonempty(f)
+        if n is not None:
+            return VIOLATION, DEPLOY, f"公开目录不可达但部署账本 {n} 行（源不可读）"
         return CANNOT_JUDGE, UNREACHABLE, "目录不可达"
     if f.get("agents", 0) == 0:
-        return NOT_ELECTRIFIED, DEPLOY, "目录为空：从未有任何部署"
+        return _empty_catalog(f)
     if not f.get("agent_found"):
         return VIOLATION, DEPLOY, f"探针 agent 不在目录：{f.get('agent')}"
     if f.get("agent_status") not in SERVABLE:
@@ -117,6 +144,25 @@ def catalog() -> tuple[bool, list, dict | None]:
     agents = (json.loads(raw or b"{}") or {}).get("agents") or []
     hit = next((a for a in agents if a.get("slug") == AGENT), None)
     return True, agents, hit
+
+
+def deployments_count() -> int | None:
+    """平台内部部署账本行数；未配置/不可读 → None（不猜成 0）。"""
+    if not PACKS_BASE:
+        return None
+    try:
+        status, raw = _req(f"{PACKS_BASE}/api/packs/internal/deployments",
+                           headers={"Authorization": f"Bearer {PACKS_TOKEN}"})
+    except ConnectionError:
+        return None
+    if status != 200:
+        return None
+    try:
+        doc = json.loads(raw or b"{}")
+    except json.JSONDecodeError:
+        return None
+    rows = doc.get("deployments") if isinstance(doc, dict) else None
+    return len(rows) if isinstance(rows, list) else None
 
 
 def usage_snapshot() -> dict | None:
@@ -171,6 +217,8 @@ def call_agent() -> dict:
 
 def run() -> tuple[int, str, str]:
     facts: dict = {"agent": AGENT}
+    facts["deployments"] = deployments_count()
+    _say(f"deployments={facts['deployments']}")
     try:
         ok, agents, hit = catalog()
     except ConnectionError as e:
@@ -222,15 +270,18 @@ def run() -> tuple[int, str, str]:
 # ─── 负例自证 ──────────────────────────────────────────────────────────────
 
 BASE = {"catalog": True, "agents": 5, "agent": "packs-x-intro", "agent_found": True,
-        "agent_status": "idle", "ops": "ok", "call": "ok", "tokens": 2142,
+        "agent_status": "idle", "deployments": 0, "ops": "ok", "call": "ok", "tokens": 2142,
         "cpu_ms": 1340, "caller_turns_delta": 1, "agent_turns_delta": 1, "pending": 0}
 
 ARMS = [
     ("all green", {}, (OK, DONE)),
     ("catalog unreachable", {"catalog": False}, (CANNOT_JUDGE, UNREACHABLE)),
-    ("no deployments", {"agents": 0, "agent_found": False}, (NOT_ELECTRIFIED, DEPLOY)),
+    ("catalog unreachable but deployments exist", {"catalog": False, "deployments": 5}, (VIOLATION, DEPLOY)),
+    ("no deployments", {"agents": 0, "agent_found": False, "deployments": 0}, (NOT_ELECTRIFIED, DEPLOY)),
+    ("deployments exist but catalog empty", {"agents": 0, "agent_found": False, "deployments": 5}, (VIOLATION, DEPLOY)),
     ("agent missing", {"agent_found": False}, (VIOLATION, DEPLOY)),
     ("agent paused", {"agent_status": "paused"}, (VIOLATION, DEPLOY)),
+    ("all unknown but deployments exist", {"agent_status": "unknown", "deployments": 5}, (VIOLATION, DEPLOY)),
     ("ops unreadable", {"ops": "denied"}, (CANNOT_JUDGE, AUTH)),
     ("call auth", {"call": "auth"}, (CANNOT_JUDGE, AUTH)),
     ("call quota", {"call": "quota"}, (CANNOT_JUDGE, AUTH)),
