@@ -25,6 +25,8 @@ const { createSelfServiceFace } = await import("../services/wanxing-facade/selfs
 const OPS_TOKEN = "ops-secret";
 const DEPLOYER_TOKEN = "deployer-id-token";
 const DEPLOYER = "creator@finddata.tech";
+const OTHER_TOKEN = "other-id-token";
+const OTHER = "other@finddata.tech";
 
 const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
 
@@ -61,18 +63,33 @@ function stubFacet({ packs = [], deployReply = null } = {}) {
   };
 }
 
-function harness({ facet, channel = true, subsidyOpen = () => false, inService = [], extraEnv = {} } = {}) {
+function harness({
+  facet,
+  channel = true,
+  subsidyOpen = () => false,
+  inService = [],
+  extraEnv = {},
+  // fix-share-card-deployment-state: the bookkeeping row (ownership) and the
+  // registry-derived deployment state the real facade receives.
+  resolveDeployment = async (slug) => ({ agentPath: `/packs/${slug}`, deployedBy: DEPLOYER }),
+  agentState = async (slug) => ({ exists: true, slug, visibility: "public", paused: false }),
+} = {}) {
   const store = freshStore();
   const env = channel
     ? { FACET_BASE_URL: facet.base, FACET_INTERNAL_TOKEN: "fit-secret", WANXING_WEB_BASE_URL: "https://wanxing.example", ...extraEnv }
     : { ...extraEnv };
   const face = createSelfServiceFace({
     store,
-    logtoAuth: { configured: true, verifyIdToken: async (t) => (t === DEPLOYER_TOKEN ? { email: DEPLOYER } : null) },
+    logtoAuth: {
+      configured: true,
+      verifyIdToken: async (t) => (t === DEPLOYER_TOKEN ? { email: DEPLOYER } : t === OTHER_TOKEN ? { email: OTHER } : null),
+    },
     requireToken: (req) => String(req.headers.authorization || "") === `Bearer ${OPS_TOKEN}`,
     env,
     fetchImpl: fetch,
     subsidyOpen,
+    resolveDeployment,
+    agentState,
     // add-catalog-facets: the deployments snapshot seam (packId set).
     listDeployments: async () => inService.map((packId) => ({ slug: `stub-${packId}`, agentPath: `/packs/${packId}/x`, packId })),
     log: () => {},
@@ -86,7 +103,9 @@ function harness({ facet, channel = true, subsidyOpen = () => false, inService =
     return { status: r.status, body: await r.json().catch(() => null) };
   };
   const asDeployer = (p, opts = {}) => call(p, { ...opts, headers: { Authorization: `Bearer ${DEPLOYER_TOKEN}`, ...(opts.headers ?? {}) } });
-  return { store, face, base, call, asDeployer, close: () => new Promise((r) => server.close(() => r())) };
+  const asOther = (p, opts = {}) => call(p, { ...opts, headers: { Authorization: `Bearer ${OTHER_TOKEN}`, ...(opts.headers ?? {}) } });
+  const asOps = (p, opts = {}) => call(p, { ...opts, headers: { Authorization: `Bearer ${OPS_TOKEN}`, ...(opts.headers ?? {}) } });
+  return { store, face, base, call, asDeployer, asOther, asOps, close: () => new Promise((r) => server.close(() => r())) };
 }
 
 const pack = (over = {}) => ({
@@ -349,7 +368,84 @@ test("3.1 the share card assembles URL, chatability, and allowance", async () =>
   }
 });
 
-// ── add-deployer-revenue-share: the earnings view (task 3.1) ────────────────
+// ── fix-share-card-deployment-state: the share card reads real deployment
+// state; paused/private never advertise as chatable, and ownership is
+// enforced (other's slug 403, nonexistent 404, ops any). ─────────────────────
+test("3.2 share card: a paused deployment is not chatable even with subsidy open", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({
+    facet,
+    subsidyOpen: () => true,
+    agentState: async (slug) => ({ exists: true, slug, visibility: "public", paused: true }),
+  });
+  try {
+    const r = await h.asDeployer("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.chatable, false);
+    assert.match(r.body.chatableReason, /暂停/);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("3.3 share card: a private deployment is not chatable even with subsidy open", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({
+    facet,
+    subsidyOpen: () => true,
+    agentState: async (slug) => ({ exists: true, slug, visibility: "private", paused: false }),
+  });
+  try {
+    const r = await h.asDeployer("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.chatable, false);
+    assert.match(r.body.chatableReason, /私有/);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("3.4 share card: other's deployment 403, nonexistent 404, ops may read any", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({
+    facet,
+    subsidyOpen: () => true,
+    resolveDeployment: async (slug) => (slug === "missing" ? null : { agentPath: `/packs/${slug}`, deployedBy: DEPLOYER }),
+  });
+  try {
+    const other = await h.asOther("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(other.status, 403);
+    assert.equal(other.body.chatable, undefined, "no chatability leaks to a non-owner");
+
+    const missing = await h.asDeployer("/api/wanxing/v1/console/my/deployments/missing/share");
+    assert.equal(missing.status, 404);
+
+    const ops = await h.asOps("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(ops.status, 200);
+    assert.equal(ops.body.chatable, true);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("3.5 share card: public unpaused + subsidy stays chatable (positive arm)", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({ facet, subsidyOpen: () => true });
+  try {
+    const r = await h.asDeployer("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.chatable, true);
+    assert.match(r.body.chatableReason, /补贴/);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+
 //
 // Identity-scoped rows + totals for the verified deployer; ops refused (no
 // attributable identity); no billing account reads as honestly empty; a

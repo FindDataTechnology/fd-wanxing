@@ -110,6 +110,16 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
     });
   };
 
+  // The share card follows the backend verdict. A refused read (403/404 —
+  // someone else's or an unknown slug) shows as an error state, never a
+  // clickable chat URL (fix-share-card-deployment-state).
+  const loadShare = async (slug) => {
+    const r = await authFetch(`/api/wanxing/v1/console/my/deployments/${encodeURIComponent(slug)}/share`).catch(() => null);
+    if (!r) return null;
+    if (r.ok) return r.json().catch(() => null);
+    return { error: r.status === 404 ? "部署未找到" : r.status === 403 ? "无权查看该部署" : `分享卡不可用（HTTP ${r.status}）` };
+  };
+
   const submit = async () => {
     setErr("");
     setBusy(true);
@@ -160,11 +170,11 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error?.message || d.error || `HTTP ${r.status}`);
       // Share cards for every deployed slug (typically one).
-      const rows = await Promise.all((d.deployed ?? []).map(async (x) => {
-        const sc = await authFetch(`/api/wanxing/v1/console/my/deployments/${encodeURIComponent(x.slug)}/share`).catch(() => null);
-        const share = sc?.ok ? await sc.json().catch(() => null) : null;
-        return { agentId: x.agentId, slug: x.slug, share };
-      }));
+      const rows = await Promise.all((d.deployed ?? []).map(async (x) => ({
+        agentId: x.agentId,
+        slug: x.slug,
+        share: await loadShare(x.slug),
+      })));
       setResult({ version: d.version, rows });
       setStep(5);
       loadMyPacks();
@@ -186,8 +196,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
     const d = await r.json().catch(() => ({}));
     setAlwNote((p) => ({ ...p, [slug]: r.ok ? "已保存——下一回合起生效" : String(d?.error || `HTTP ${r.status}`) }));
     if (r.ok && result) {
-      const sc = await authFetch(`/api/wanxing/v1/console/my/deployments/${encodeURIComponent(slug)}/share`).catch(() => null);
-      const share = sc?.ok ? await sc.json().catch(() => null) : null;
+      const share = await loadShare(slug);
       setResult({ ...result, rows: result.rows.map((x) => (x.slug === slug ? { ...x, share: share ?? x.share } : x)) });
     }
   };
@@ -239,16 +248,23 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-mono text-xs">已部署 v{result.version}</span>
           <button onClick={reset} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">再部署一个</button>
         </div>
-        {(result.rows ?? []).map(({ agentId, slug, share }) => (
+        {(result.rows ?? []).map(({ agentId, slug, share }) => {
+          const denied = Boolean(share?.error);
+          const chatUrl = denied ? null : (share?.chatUrl ?? `#/chat/${slug}`);
+          return (
           <div key={slug} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2">
             <div className="text-xs space-y-1" data-testid="share-card">
               <div className="flex gap-2 items-center">
-                <span className={`px-1.5 py-0.5 rounded font-mono ${share?.chatable ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"}`}>{share?.chatable == null ? "未知" : share.chatable ? "可对话" : "未开放"}</span>
-                <code className="truncate flex-1">{share?.chatUrl ?? `#/chat/${slug}`}</code>
-                <button onClick={() => navigator.clipboard?.writeText(share?.chatUrl ?? slug)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">复制</button>
-                <a href={share?.chatUrl ?? `#/chat/${slug}`} target="_blank" rel="noreferrer" className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">打开</a>
+                <span className={`px-1.5 py-0.5 rounded font-mono ${share?.chatable ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"}`}>{denied ? "不可查看" : share?.chatable == null ? "未知" : share.chatable ? "可对话" : "未开放"}</span>
+                {chatUrl && (
+                  <>
+                    <code className="truncate flex-1">{chatUrl}</code>
+                    <button onClick={() => navigator.clipboard?.writeText(chatUrl)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">复制</button>
+                    <a href={chatUrl} target="_blank" rel="noreferrer" className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">打开</a>
+                  </>
+                )}
               </div>
-              <div className="text-slate-500">{share?.chatableReason ?? `agent：${agentId}`}</div>
+              <div className="text-slate-500">{share?.error ?? share?.chatableReason ?? `agent：${agentId}`}</div>
               {share?.allowance && <div className="text-slate-500">部署者额度：余 {share.allowance.remainingMinutes}/{share.allowance.limitMinutes} 分钟</div>}
             </div>
             <div className="border-t border-slate-100 dark:border-slate-900 pt-2 space-y-1.5">
@@ -279,7 +295,8 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
     );
   }

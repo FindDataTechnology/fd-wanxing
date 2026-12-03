@@ -24,6 +24,12 @@ export function createSelfServiceFace({
   // packId }] — the in-service signal for the directory source and the
   // greenfield gate.
   listDeployments = null,
+  // Deployment truth for the share card (fix-share-card-deployment-state):
+  // resolve(slug) → the bookkeeping row (deployer identity); agentState(slug)
+  // → { exists, visibility, paused } from the registry entry cache — the same
+  // definition the chat lane admits on.
+  resolveDeployment = null,
+  agentState = null,
   // Chatability inputs (chat face's own derivation, re-composed here from the
   // same store/env facts — one definition each side, same inputs).
   subsidyOpen = () => false,
@@ -509,9 +515,22 @@ export function createSelfServiceFace({
     app.get("/api/wanxing/v1/console/my/deployments/:slug/share", async (req, res) => {
       const who = await gate(req, res);
       if (!who) return;
+      if (!resolveDeployment) return res.status(503).json({ error: "deployment source unavailable" });
       const slug = String(req.params.slug || "");
+      // Same ownership semantics as every per-deployment management face:
+      // ops may read any; an identity only the deployments it made.
+      const row = await resolveDeployment(slug).catch(() => null);
+      if (!row) return res.status(404).json({ error: "deployment not found" });
+      if (!who.ops && String(row.deployedBy || "").toLowerCase() !== String(who.email || "").toLowerCase()) {
+        return res.status(403).json({ error: "only this deployment's deployer (or the ops credential) may read it" });
+      }
+      // Real state, not a written-in "public/unpaused": an unreachable
+      // deployment is never advertised as chattable.
+      const state = agentState ? await agentState(slug).catch(() => null) : null;
+      const verdict = state?.exists
+        ? chatVerdict({ slug, visibility: state.visibility, paused: state.paused })
+        : { chatable: false, reason: "未部署或部署信息不可达" };
       const cap = store.hostAllowanceGet(slug);
-      const verdict = chatVerdict({ slug, visibility: "public", paused: false });
       res.json({
         slug,
         chatUrl: `${shareBase()}/#/chat/${encodeURIComponent(slug)}`,

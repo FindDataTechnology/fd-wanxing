@@ -584,6 +584,10 @@ export function registerWanxingRoutes(app, {
     sub2api,
     logtoAuth,
     listDeployments,
+    // The share card reads deployment truth from the same two sources as the
+    // chat lane: the bookkeeping row (owner) and the a2a face's registry view.
+    resolveDeployment,
+    agentState: face.agentState,
     requireToken: (req) => {
       const t = consoleToken();
       return Boolean(t) && req.headers.authorization === `Bearer ${t}`;
