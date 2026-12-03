@@ -9,7 +9,7 @@
 ## 2. 探针补判据
 
 - [x] 2.1 `scripts/probe-serving-chain.py`：新增判据「平台内部 deployments 非空、但公开目录为空或全 unknown」= violation；不再把 `agents == 0` 一律判 NOT_ELECTRIFIED。验证：构造 deployments>0 + 目录空 → 探针退出码表 violation。
-- [ ] 2.2 在 `fd-infra-deploy/tools/chain-probes.json` 登记该判据为定时读者。验证：`check_chain_probes.py` 机检通过，读者在跑。
+- [x] 2.2 在 `fd-infra-deploy/tools/chain-probes.json` 登记该判据为定时读者。验证：`check_chain_probes.py` 机检通过，读者在跑。
 
 ## 3. 验收
 
