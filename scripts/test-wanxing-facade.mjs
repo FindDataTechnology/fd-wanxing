@@ -2338,6 +2338,23 @@ const taskBody = (method, taskId, extra = {}) => ({
   params: { task_id: taskId, ...extra },
 });
 
+test("2.1 same Idempotency-Key, different body = HTTP 409 IDEMPOTENCY_KEY_REUSE (route)", async () => {
+  const h = faceHarness({ entry: { visibility: "public" }, upstream: () => jsonReply(), store: ownStore() });
+  const first = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("idem-reuse"), body: JSON.stringify(sendBody("hello")),
+  });
+  assert.equal(first.status, 200);
+  const callsBefore = h.upstreamCalls.length;
+  // Same key, different text: the route must refuse, not replay the old answer.
+  const reused = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("idem-reuse"), body: JSON.stringify(sendBody("different body")),
+  });
+  assert.equal(reused.status, 409);
+  assert.equal(reused.body.error?.code, "IDEMPOTENCY_KEY_REUSE");
+  assert.equal(h.upstreamCalls.length, callsBefore, "the reused key does not execute a new turn");
+  await h.close();
+});
+
 test("4.1 an accepted call returns a task_id, and 4.3 the same one on replay", async () => {
   const h = faceHarness({ entry: { visibility: "public" }, upstream: () => jsonReply(), store: ownStore() });
   const first = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {

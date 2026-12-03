@@ -936,7 +936,7 @@ export function createA2aFace({
   // outcome, and the finish/exit semantics by slot ownership. A flight error
   // is RETURNED as the JSON-RPC error response, never thrown — the route and
   // the cluster face render it identically either way.
-  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
+  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: rpcId,
@@ -985,6 +985,7 @@ export function createA2aFace({
         callerId: caller.userId,
         slug,
         idemKey,
+        requestHash,
         taskId,
         exec: exec ?? forward,
       });
@@ -1006,6 +1007,9 @@ export function createA2aFace({
       const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
+      // Key reuse is an admission refusal, not a turn outcome: no error row,
+      // the route renders it as HTTP 409 (fix-agent-serving-stability D2).
+      if (e?.code === "IDEMPOTENCY_KEY_REUSE") throw e;
       const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId }) : null;
       // A DOMException's legacy `code` is a small integer (TimeoutError is
       // 23) — the timeout check must win over the "integer code passthrough"
