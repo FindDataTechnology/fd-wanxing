@@ -1144,9 +1144,10 @@ export function createA2aFace({
       const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, missionId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
-      // Key reuse is an admission refusal, not a turn outcome: no error row,
-      // the route renders it as HTTP 409 (fix-agent-serving-stability D2).
-      if (e?.code === "IDEMPOTENCY_KEY_REUSE") throw e;
+      // Admission refusals are not turn outcomes: the route renders them as
+      // HTTP 409 (fix-agent-serving-stability D2), and a lost cross-process
+      // claim (TURN_IN_FLIGHT) is the same refusal as key reuse.
+      if (e?.code === "IDEMPOTENCY_KEY_REUSE" || e?.code === "TURN_IN_FLIGHT") throw e;
       const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId, missionId }) : null;
       // A DOMException's legacy `code` is a small integer (TimeoutError is
       // 23) — the timeout check must win over the "integer code passthrough"
@@ -1914,14 +1915,15 @@ export function createA2aFace({
         // ones (fix-a2a-wire-shape 1.2).
         res.status(200).json(withA2aMessageFields(withTaskId(out.response, seatRunnerId ? null : taskId)));
       } catch (e) {
-        // Key reuse is an admission refusal, not a turn outcome (paas
-        // fix-agent-serving-stability D2): HTTP 409 like TURN_IN_FLIGHT, no
-        // usage row, slot simply released.
-        if (e?.code === "IDEMPOTENCY_KEY_REUSE") {
+        // Key reuse and a lost cross-process claim (TURN_IN_FLIGHT) are
+        // admission refusals, not turn outcomes (paas fix-agent-serving-
+        // stability D2): HTTP 409, no usage row, slot simply released.
+        if (e?.code === "IDEMPOTENCY_KEY_REUSE" || e?.code === "TURN_IN_FLIGHT") {
           if (holdsSlot) core.releaseSlot(caller.userId, slug);
           else exitReadonly();
-          note("refused", slug, { stage: "idempotency", code: "IDEMPOTENCY_KEY_REUSE", caller: caller.email || caller.userId, idem_key: idemKey || "" });
-          return res.status(409).json({ error: { code: "IDEMPOTENCY_KEY_REUSE", message: String(e?.message || e) } });
+          note("refused", slug, { stage: "idempotency", code: e.code, caller: caller.email || caller.userId, idem_key: idemKey || "" });
+          if (e.code === "TURN_IN_FLIGHT") res.set("Retry-After", "5");
+          return res.status(409).json({ error: { code: e.code, message: String(e?.message || e) } });
         }
         if (holdsSlot) finish("error");
         else exitReadonly();

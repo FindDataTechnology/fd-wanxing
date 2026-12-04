@@ -1421,6 +1421,50 @@ test("regression: concurrent same-key duplicates join the flight through the rou
   }
 });
 
+test("regression: a lost cross-process claim (TURN_IN_FLIGHT) is HTTP 409, not 200/-32032", async () => {
+  const store = freshStore();
+  const core = createWanxingCore({ store, sub2api: stubSub2api(), config: { ratePerMin: 0.1, rpmMax: 100 } });
+  const face = createA2aFace({
+    core,
+    resolveDeployment: (slug) => (slug === "packs-p1-heal" ? { agentPath: "/packs/p1/heal" } : null),
+    listDeployments: () => [{ slug: "packs-p1-heal", agentPath: "/packs/p1/heal" }],
+    forwardHeaders: () => ({ "X-Authorization": "Bearer svc", Authorization: "Bearer backend" }),
+    registryFetch: async () => new Response(JSON.stringify({ name: "S", visibility: "public", metadata: {} }), { headers: { "Content-Type": "application/json" } }),
+    config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
+    upstreamFetch: async () => jsonReply(),
+  });
+  const app = express();
+  face.register(app);
+  const server = http.createServer(app).listen(0);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  // Another process owns this key: the atomic claim is lost and its row stays
+  // running. Advance the clock past the 60s join deadline on the first poll so
+  // the real TURN_IN_FLIGHT path runs without waiting.
+  const realNow = Date.now;
+  const start = realNow();
+  const realStart = store.requestStart;
+  const realGet = store.requestGet;
+  let gets = 0;
+  store.requestStart = () => false;
+  store.requestGet = () => { gets += 1; return { state: "running", created_at: start, request_hash: null }; };
+  Date.now = () => start + (gets >= 3 ? 61_000 * (gets - 2) : 0);
+  try {
+    const r = await fetch(`${base}/api/wanxing/v1/a2a/packs-p1-heal`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good", "Idempotency-Key": "race-lost" },
+      body: JSON.stringify(sendBody("hi")),
+    });
+    const body = await r.json();
+    assert.equal(r.status, 409, "a lost claim is an admission refusal, not a turn outcome");
+    assert.equal(body.error?.code, "TURN_IN_FLIGHT");
+  } finally {
+    Date.now = realNow;
+    store.requestStart = realStart;
+    store.requestGet = realGet;
+    await new Promise((r) => server.close(r));
+  }
+});
+
 // ── add-agent-chat-lane 2.1: channel/settler/visitor columns + derivation ────
 
 test("2.1 chat columns: ledger rows carry the lane; allowance derives from the ledger", () => {
