@@ -3442,5 +3442,6 @@ test("FIX #2 stream transport failure settles the task as error (red before: stu
   // and its task id is minted: read the settlement off the usage ledger.
   const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
   assert.equal(row?.outcome, "error", "a stream that never started must settle as error, not stay running");
+  assert.equal(row?.minutes_billed, 0, "an error turn is never billed");
   await h.close();
 });
