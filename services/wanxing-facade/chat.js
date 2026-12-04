@@ -659,7 +659,7 @@ export function createChatFace({
           return res.status(402).json({
             error: {
               code: "ANON_ALLOWANCE_EXHAUSTED",
-              message: "the anonymous daily allowance for this agent is used up",
+              message: "the anonymous daily allowance for this network is used up",
               hint: "login to continue with a full allowance",
               loginUpgrade: true,
             },

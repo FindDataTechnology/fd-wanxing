@@ -523,7 +523,7 @@ export function EmbedView({ focusSlug } = {}) {
         const code = d?.error?.code ?? `HTTP ${r.status}`;
         if (code === "ANON_ALLOWANCE_EXHAUSTED" || code === "ANON_NOT_OPEN" || d?.error?.loginUpgrade) {
           setLoginNeeded(true);
-          sysMsg(shown, code === "ANON_NOT_OPEN" ? "本助手未开放匿名对话——登录萬星后继续。" : "今日匿名额度已用完——登录萬星后以完整额度继续。");
+          sysMsg(shown, code === "ANON_NOT_OPEN" ? "本助手未开放匿名对话——登录萬星后继续。" : "本网络今日匿名额度已用完——登录萬星后以完整额度继续。");
         } else if (code === "CHAT_ALLOWANCE_EXHAUSTED") {
           setExhausted(true);
           sysMsg(shown, "免费额度已用完——可粘贴自己的调用键继续对话。");
