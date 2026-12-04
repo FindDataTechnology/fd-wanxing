@@ -943,3 +943,22 @@ test("earnings summary never turns unknown totals into zero, and discloses row/t
   assert.equal(rowCountNotice(5, 5), null, "一致时不啰嗦");
 });
 
+// ── fix-embed-block-when-not-chatable ───────────────────────────────────────
+// 不可聊（paused/未开放）或 config 加载失败时禁发；config 失败还要能重试。
+test("embedChatBlocked: paused/unopened and config failure both block sending; open config does not", async () => {
+  const { embedChatBlocked } = await import("../src/views/EmbedView.jsx");
+  assert.equal(embedChatBlocked({ chatAble: false, reason: "agent_paused" }, null), true, "paused 禁发");
+  assert.equal(embedChatBlocked({ chatAble: false, reason: "chat_not_open" }, null), true, "未开放禁发");
+  assert.equal(embedChatBlocked({ chatAble: true }, "HTTP 503"), true, "config 失败禁发");
+  assert.equal(embedChatBlocked({ chatAble: true }, null), false, "正常可发（正例）");
+  assert.equal(embedChatBlocked(null, null), false, "配置未到时不误锁输入");
+});
+
+test("embed source wires the block into send and the composer, and offers config retry", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/views/EmbedView.jsx", import.meta.url), "utf8");
+  const sendBody = src.slice(src.indexOf("const send = async () =>"), src.indexOf("const useKey", src.indexOf("const send = async () =>")));
+  assert.ok(sendBody.includes("embedChatBlocked(config, configErr)"), "send 本身必须拒绝不可聊回合");
+  assert.ok(src.includes("disabled={Boolean(pendingAsk) || embedChatBlocked(config, configErr)}"), "Composer 联动禁用");
+  assert.ok(src.includes('data-testid="wx-embed-config-retry"'), "config 失败要有重试");
+});

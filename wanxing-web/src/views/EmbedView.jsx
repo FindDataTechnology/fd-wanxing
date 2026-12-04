@@ -40,8 +40,7 @@ import { AssistantTurn, ComposerShell, MessageBubble, StatusLine, UserTurn } fro
 import { assistantTurnController, renderAssistantBlock } from "../chat-window.jsx";
 import { EMBED_AUTH_MESSAGE, authFetch, prepareLogin } from "../auth.js";
 import { anonClear, credClear, credGet, credSet, EmbedAuthError, refreshCred, resolveBearer } from "../embed-auth.js";
-import { AskCard } from "../components/AskCard.jsx";
-import {
+import { AskCard } from "../components/AskCard.jsx";import {
   askSummaryText,
   contextId,
   contextPrefix,
@@ -78,6 +77,13 @@ const referrerOrigin = () => {
 // and stay here. Context prefix, intent parsing, the ask summary, frame text,
 // history, and stream dispatch all come from chat-core.js (shared with #/chat).
 
+// A turn may only start when the config loaded, it says chat is open, and the
+// load did not fail. Paused/unopened agents and config 5xx block the composer
+// so the visitor cannot fire a turn that will be refused (or billed).
+export function embedChatBlocked(config, configErr) {
+  return Boolean(configErr) || Boolean(config && !config.chatAble);
+}
+
 export function EmbedView({ focusSlug } = {}) {
   const slug = focusSlug ?? "";
   const params = hashParams();
@@ -98,6 +104,7 @@ export function EmbedView({ focusSlug } = {}) {
 
   const [config, setConfig] = useState(null); // embed-config
   const [configErr, setConfigErr] = useState(null);
+  const [configReload, setConfigReload] = useState(0);
   const [messages, setMessages] = useState(() => (slug ? loadHist(slug) : []));
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -156,7 +163,7 @@ export function EmbedView({ focusSlug } = {}) {
       })
       .then(setConfig)
       .catch((e) => setConfigErr(String(e?.message || e)));
-  }, [slug]);
+  }, [slug, configReload]);
 
   const postToHost = (msg) => {
     if (window.parent === window) return;
@@ -425,7 +432,7 @@ export function EmbedView({ focusSlug } = {}) {
 
   const send = async () => {
     const raw = input.trim();
-    if (!raw || sending || !slug) return;
+    if (!raw || sending || !slug || embedChatBlocked(config, configErr)) return;
     setInput("");
     setNotice("");
     const useKey = exhausted && ownKey;
@@ -661,9 +668,12 @@ export function EmbedView({ focusSlug } = {}) {
       {configErr && (
         <div className="px-3 py-2 text-xs text-red-600">
           {configErr.includes("AGENT_NOT_FOUND") ? "该助手不存在或未公开。" : `无法加载助手配置：${configErr}`}
+          {!configErr.includes("AGENT_NOT_FOUND") && (
+            <button type="button" onClick={() => setConfigReload((n) => n + 1)} data-testid="wx-embed-config-retry" className="ml-2 underline">重试</button>
+          )}
         </div>
       )}
-      {config && !config.chatAble && !config.anonymous && (
+      {config && !config.chatAble && (
         <div className={`px-3 py-2 text-xs ${subtle}`}>
           {config.reason === "agent_paused" ? "该助手已暂停——恢复后即可对话。" : "该助手当前未开放对话。"}
         </div>
@@ -806,8 +816,8 @@ export function EmbedView({ focusSlug } = {}) {
           onChange={setInput}
           onSend={() => void send()}
           sending={sending}
-          disabled={Boolean(pendingAsk)}
-          placeholder={pendingAsk ? "请先回答上方问询…" : "输入消息"}
+          disabled={Boolean(pendingAsk) || embedChatBlocked(config, configErr)}
+          placeholder={pendingAsk ? "请先回答上方问询…" : embedChatBlocked(config, configErr) ? "该助手当前不可对话" : "输入消息"}
         />
       </div>
     </div>
