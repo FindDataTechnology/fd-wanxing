@@ -82,8 +82,21 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     return (await callRaw(path, opts)).data;
   }
 
+  // Key lifecycle (auto-billing-key 5.1b): list a user's keys and delete one.
+  // Uses the scoped mint credential when the deployment provides one
+  // (SUB2API_MINT_KEY); the admin key otherwise. The admin list resolves the
+  // plaintext key value (used only for the ownership hash below, never
+  // stored), and is bounded to one page — see the shortcut note at its use.
+  const listUserApiKeys = async (userId, { pageSize = 100 } = {}) => {
+    const out = await call(`/api/v1/admin/users/${Number(userId)}/api-keys?page=1&page_size=${Math.max(1, Math.min(Number(pageSize) || 100, 100))}`, {
+      headers: mintKeyValue ? { "x-api-key": mintKeyValue } : {},
+    });
+    return Array.isArray(out?.items) ? out.items : [];
+  };
+
   return {
     degraded,
+    listUserApiKeys,
 
     // Startup/ops self-check: the admin key must list users.
     async selfCheck() {
@@ -123,6 +136,15 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
       });
       const items = listed?.items ?? [];
       if (items.length !== 1) return null;
+      // The filter above is the upstream's CLAIM. A single-user deployment
+      // that ignores both header and search would return its only user for
+      // any key, so require the claim to hold locally: one of that user's
+      // keys must hash to the request digest. No match (or an unreadable
+      // list) = not provable. shortcut: first 100 keys only; page it if an
+      // account exceeds that.
+      let keys;
+      try { keys = await listUserApiKeys(items[0].id); } catch { return null; }
+      if (!keys.some((k) => typeof k.key === "string" && sha256(k.key) === digest)) return null;
       return { userId: items[0].id, email: items[0].email ?? null };
     },
 
@@ -183,14 +205,6 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     // fd-wanxing/docs/sub2api-usage-mirror.md). call() returns doc.data ?? doc,
     // so both shapes land here as the same object.
     // Key lifecycle (auto-billing-key 5.1b): list a user's keys and delete one.
-    // Uses the scoped mint credential when the deployment provides one
-    // (SUB2API_MINT_KEY); the admin key otherwise.
-    async listUserApiKeys(userId, { pageSize = 100 } = {}) {
-      const out = await call(`/api/v1/admin/users/${Number(userId)}/api-keys?page=1&page_size=${Math.max(1, Math.min(Number(pageSize) || 100, 100))}`, {
-        headers: mintKeyValue ? { "x-api-key": mintKeyValue } : {},
-      });
-      return Array.isArray(out?.items) ? out.items : [];
-    },
 
     async deleteUserApiKey(id) {
       return call(`/api/v1/admin/api-keys/${Number(id)}`, {

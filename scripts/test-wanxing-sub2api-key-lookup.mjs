@@ -2,6 +2,8 @@
 // fix-sub2api-key-in-url: the caller key never travels in a URL/query string.
 // Ownership is looked up by the key's sha256 in a request header; the raw key
 // stays on the facade's side of the hop.
+// fix-ops-key-autominted-and-single-user-attr: the user list's filter is only
+// a CLAIM — the owner's own key list must hash to the request digest.
 //
 //   node --test scripts/test-wanxing-sub2api-key-lookup.mjs
 
@@ -13,14 +15,17 @@ const { createSub2apiClient } = await import("../services/wanxing-facade/lib/sub
 
 const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
 
-function clientWith(items) {
+// `items` answers the user search; `ownerKeys` answers that user's key list
+// (plaintext key values, as the admin endpoint returns them).
+function clientWith(items, ownerKeys = []) {
   const seen = [];
   const client = createSub2apiClient({
     baseUrl: "http://sub2api.test",
     adminKey: "admin-secret",
     fetchImpl: async (path, init = {}) => {
       seen.push({ path, headers: init.headers ?? {} });
-      return new Response(JSON.stringify({ code: 0, data: { items } }), {
+      const data = /\/api-keys(\?|$)/.test(path) ? { items: ownerKeys } : { items };
+      return new Response(JSON.stringify({ code: 0, data }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -30,15 +35,15 @@ function clientWith(items) {
 }
 
 test("sub2api key lookup: the caller key never appears in the URL", async () => {
-  const { client, seen } = clientWith([{ id: 7, email: "caller@finddata.tech" }]);
-  const hit = await client.findUserByKey("sk-live-SECRET-123");
+  const key = "sk-live-SECRET-123";
+  const { client, seen } = clientWith([{ id: 7, email: "caller@finddata.tech" }], [{ id: 31, key }]);
+  const hit = await client.findUserByKey(key);
   assert.deepEqual(hit, { userId: 7, email: "caller@finddata.tech" });
-  assert.equal(seen.length, 1);
-  assert.ok(!seen[0].path.includes("sk-live-SECRET-123"), `URL leaked the key: ${seen[0].path}`);
+  assert.ok(!seen.some((s) => s.path.includes(key)), "no call may put the raw key in the URL");
   // Only the digest may ride the query (mixed-rollout fail-closed guard).
   const params = new URL(seen[0].path, "http://sub2api.test").searchParams;
-  assert.equal(params.get("search"), sha256("sk-live-SECRET-123"));
-  assert.equal(seen[0].headers["X-Api-Key-Hash"], sha256("sk-live-SECRET-123"));
+  assert.equal(params.get("search"), sha256(key));
+  assert.equal(seen[0].headers["X-Api-Key-Hash"], sha256(key));
 });
 
 test("sub2api key lookup: zero and multiple hits still mean 'not provable'", async () => {
@@ -46,4 +51,24 @@ test("sub2api key lookup: zero and multiple hits still mean 'not provable'", asy
     const { client } = clientWith(items);
     assert.equal(await client.findUserByKey("sk-live-x"), null);
   }
+});
+
+test("sub2api key lookup: a single-user upstream that ignores the filter is refused", async () => {
+  // The search returns the deployment's only user for ANY key — the failure
+  // mode this guard exists for. The owner's keys do not hash to the request
+  // digest, so ownership is not provable.
+  const { client } = clientWith([{ id: 9, email: "only@finddata.tech" }], [{ id: 40, key: "sk-some-other-key" }]);
+  assert.equal(await client.findUserByKey("sk-live-ATTACKER"), null);
+});
+
+test("sub2api key lookup: an unreadable key list fails closed", async () => {
+  const client = createSub2apiClient({
+    baseUrl: "http://sub2api.test",
+    adminKey: "admin-secret",
+    fetchImpl: async (path) => {
+      if (/\/api-keys(\?|$)/.test(path)) return new Response("{}", { status: 500 });
+      return new Response(JSON.stringify({ code: 0, data: { items: [{ id: 9, email: "only@finddata.tech" }] } }), { status: 200 });
+    },
+  });
+  assert.equal(await client.findUserByKey("sk-live-x"), null);
 });

@@ -289,8 +289,9 @@ export function registerConsoleRoutes(app, {
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────
-  // Ops-only: list a deployer's keys and delete one and one. Names minted by the
-  // deploy flow carry the `wanxing:` prefix, so orphans are identifiable.
+  // Ops-only: list a deployer's keys and delete one and one. The key name is
+  // user-writable, so "minted by the platform" comes from the facade's own
+  // mint ledger — a key with no row there is a user key.
   app.get("/api/wanxing/v1/console/ops/keys", async (req, res) => {
     if (!(await gate(req, res))) return;
     if (!requireToken(req)) return res.status(403).json({ error: "ops credential required" });
@@ -302,11 +303,12 @@ export function registerConsoleRoutes(app, {
     if (!acct) return res.status(404).json({ error: "no sub2api account for this email" });
     let keys;
     try { keys = await sub2api.listUserApiKeys(acct.userId); } catch (e) { return res.status(502).json({ error: e.message }); }
+    const minted = new Set(store.mintedKeyIds(acct.userId));
     return ok(res, {
       email, userId: acct.userId,
       keys: keys.map((k) => ({
         id: k.id, name: k.name, status: k.status, createdAt: k.created_at,
-        autoMinted: /^wanxing:/.test(String(k.name || "")),
+        autoMinted: minted.has(Number(k.id)),
       })),
     });
   });
@@ -316,8 +318,8 @@ export function registerConsoleRoutes(app, {
     if (!requireToken(req)) return res.status(403).json({ error: "ops credential required" });
     if (!sub2api || sub2api.degraded()) return res.status(503).json({ error: "billing plane not configured" });
     // The id alone is not authority: scope the delete to the account the caller
-    // names and refuse user-created keys unless forced (the list face already
-    // resolves email→userId and marks wanxing: keys, so reuse that rule).
+    // names and refuse user-created keys unless forced. "Auto-minted" is the
+    // facade's ledger, never the name (see the list face above).
     const email = String(req.query.email || req.body?.email || "").trim().toLowerCase();
     if (!email) return res.status(400).json({ error: "email is required to scope the deletion" });
     const force = String(req.query.force || "") === "1";
@@ -328,7 +330,7 @@ export function registerConsoleRoutes(app, {
     try { keys = await sub2api.listUserApiKeys(acct.userId); } catch (e) { return res.status(502).json({ error: e.message }); }
     const key = keys.find((k) => String(k.id) === String(req.params.id));
     if (!key) return res.status(404).json({ error: "api key not found for this account" });
-    const autoMinted = /^wanxing:/.test(String(key.name || ""));
+    const autoMinted = store.mintedKeyIds(acct.userId).map(Number).includes(Number(key.id));
     const audit = { actor: "ops", email, userId: acct.userId, keyId: key.id, name: key.name, createdAt: key.created_at, autoMinted };
     if (!autoMinted && !force) {
       say(`console: ops refused to delete user-created key ${key.id} (${key.name || "unnamed"}) for ${email}`);

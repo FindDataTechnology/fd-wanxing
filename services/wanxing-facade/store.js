@@ -450,6 +450,14 @@ export function createWanxingStore({ file }) {
     value TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // Which sub2api keys the PLATFORM minted (auto-billing-key). The key name is
+  // user-writable, so ownership is decided by this ledger only; a key with no
+  // row here is a user key and ops deletion requires force.
+  db.exec(`CREATE TABLE IF NOT EXISTS wanxing_minted_keys (
+    key_id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
 
   const now = () => Date.now();
   const PLAN_REQUEST_COLS = `ref, user_id AS userId, email, limit_minutes AS limitMinutes, note, status,
@@ -1106,6 +1114,16 @@ export function createWanxingStore({ file }) {
     metaPut(key, value) {
       db.prepare(`INSERT INTO wanxing_meta (key, value, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(String(key), String(value), now());
+    },
+
+    // ── Platform-minted key ledger (auto-billing-key) ────────────────────────
+    mintedKeyRecord({ keyId, userId }) {
+      db.prepare(`INSERT OR IGNORE INTO wanxing_minted_keys (key_id, user_id, created_at) VALUES (?, ?, ?)`)
+        .run(Number(keyId), Number(userId), now());
+    },
+    mintedKeyIds(userId) {
+      return db.prepare(`SELECT key_id AS keyId FROM wanxing_minted_keys WHERE user_id = ?`)
+        .all(Number(userId)).map((r) => Number(r.keyId));
     },
 
     // ── Retention sweep (wanxing-storage-longevity 2.1) ──────────────────────

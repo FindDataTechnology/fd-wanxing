@@ -75,6 +75,9 @@ function harness({ deploymentRows = rows, registryFails = false } = {}) {
             ? [
                 { id: 11, name: "wanxing:p1:a", status: "active", created_at: 1 },
                 { id: 12, name: "wx-wizard-verify", status: "active", created_at: 2 },
+                // Same prefix as a platform mint, but never recorded by the
+                // mint ledger: it must still count as the user's own key.
+                { id: 13, name: "wanxing:user-named", status: "active", created_at: 3 },
               ]
             : [];
         },
@@ -610,14 +613,19 @@ test("3.4 two doors observe one fact: whatever the registry says, the console re
 });
 
 test("ops key lifecycle: list a deployer's keys, mark auto-minted, delete; identity refused", async () => {
-  const { srv, base, packsSrv, logs } = await harness();
+  const { wired, srv, base, packsSrv, logs } = await harness();
+  // Only the mint ledger confers "auto-minted" — key 11 is recorded as a
+  // platform mint; 12 and 13 (which even carries the wanxing: name prefix)
+  // are not, so they are user keys.
+  wired.store.mintedKeyRecord({ keyId: 11, userId: 7 });
   const del = (path, headers = H) => fetch(`${base}/api/wanxing/v1/console/ops/keys/${path}`, { method: "DELETE", headers }).then(async (r) => ({ status: r.status, body: await r.json() }));
   try {
     const listed = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: H }).then(async (r) => ({ status: r.status, body: await r.json() }));
     assert.equal(listed.status, 200, JSON.stringify(listed.body));
-    assert.equal(listed.body.keys.length, 2);
+    assert.equal(listed.body.keys.length, 3);
     assert.equal(listed.body.keys.find((k) => k.id === 11).autoMinted, true);
     assert.equal(listed.body.keys.find((k) => k.id === 12).autoMinted, false);
+    assert.equal(listed.body.keys.find((k) => k.id === 13).autoMinted, false, "a wanxing: name is not a mint record");
 
     // The id alone is not authority: no email scope is refused.
     assert.equal((await del("11")).status, 400, "an unscoped id delete is refused");
@@ -628,11 +636,13 @@ test("ops key lifecycle: list a deployer's keys, mark auto-minted, delete; ident
     assert.ok([401, 403].includes(asIdentity.status), `identity must be refused, got ${asIdentity.status}`);
 
     // A user-created key is refused without force, and none of the above deleted anything.
-    const refused = await del("12?email=known%40x.test");
-    assert.equal(refused.status, 409, JSON.stringify(refused.body));
-    assert.equal(refused.body.code, "KEY_NOT_AUTO_MINTED");
+    for (const id of [12, 13]) {
+      const refused = await del(`${id}?email=known%40x.test`);
+      assert.equal(refused.status, 409, `key ${id}: ${JSON.stringify(refused.body)}`);
+      assert.equal(refused.body.code, "KEY_NOT_AUTO_MINTED");
+    }
     const still = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: H }).then((r) => r.json());
-    assert.deepEqual(still.keys.map((k) => k.id), [11, 12], "refusals delete nothing");
+    assert.deepEqual(still.keys.map((k) => k.id), [11, 12, 13], "refusals delete nothing");
 
     // Force is explicit and audited.
     const forced = await del("12?email=known%40x.test&force=1");

@@ -76,6 +76,7 @@ function harness({
   subsidyOpen = () => false,
   inService = [],
   extraEnv = {},
+  sub2api = null,
   // fix-share-card-deployment-state: the bookkeeping row (ownership) and the
   // registry-derived deployment state the real facade receives.
   resolveDeployment = async (slug) => ({ agentPath: `/packs/${slug}`, deployedBy: DEPLOYER }),
@@ -87,6 +88,7 @@ function harness({
     : { ...extraEnv };
   const face = createSelfServiceFace({
     store,
+    sub2api,
     logtoAuth: {
       configured: true,
       verifyIdToken: async (t) => (t === DEPLOYER_TOKEN ? { email: DEPLOYER } : t === OTHER_TOKEN ? { email: OTHER } : null),
@@ -219,6 +221,35 @@ test("2.1 deploy: billing key required, foreign pack 404, facet refusals pass th
     assert.equal(r.body.version, 3); // latest as default
     const fwdBody = facet.seen.filter((s) => s.path === "/deploy").at(-1).body;
     assert.equal(fwdBody.billingKeys["chat-agent"], "sk-good");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("2.1 auto-mint: only newly appeared platform keys enter the mint ledger", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const base = [
+    { id: 40, name: "user-own", key: "sk-user-own" },
+  ];
+  const after = [...base, { id: 41, name: "wanxing:p1:chat-agent", key: "sk-fresh-mint" }];
+  const calls = [];
+  const sub2api = {
+    degraded: () => false,
+    async findUserByEmail(email) { return { userId: 7, email }; },
+    async listUserApiKeys() { calls.push(Date.now()); return calls.length === 1 ? base : after; },
+  };
+  const h = await harness({ facet, sub2api });
+  try {
+    const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.deepEqual(h.store.mintedKeyIds(7), [41], "the pre-existing user key must not be recorded");
+    assert.equal(calls.length, 2, "snapshot before, re-read after");
+
+    // A pasted key is BYOK, never a mint: no snapshot, no recording.
+    const byok = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({ billingKey: "sk-good" }) });
+    assert.equal(byok.status, 200, JSON.stringify(byok.body));
+    assert.equal(calls.length, 2);
   } finally {
     await h.close();
     await facet.close();

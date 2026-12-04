@@ -138,6 +138,35 @@ export function createSelfServiceFace({
     return { chatable: true, reason: `部署者额度支付访客对话（余 ${remaining} 分钟）` };
   };
 
+  // Auto-mint leaves no key id in the deploy response, so the only honest
+  // "the platform minted this" record is the before/after delta on the
+  // deployer's own key list, further constrained to the deterministic mint
+  // names. Any read failure records nothing — the key then stays in the
+  // force-required bucket (fail closed).
+  // shortcut: first 100 keys only; page it if an account exceeds that.
+  const mintedKeySnapshot = async (email) => {
+    if (!sub2api || sub2api.degraded() || typeof sub2api.listUserApiKeys !== "function") return null;
+    try {
+      const acct = await sub2api.findUserByEmail(email);
+      if (!acct) return null;
+      const keys = await sub2api.listUserApiKeys(acct.userId);
+      return { userId: Number(acct.userId), ids: new Set(keys.map((k) => Number(k.id))) };
+    } catch { return null; }
+  };
+  const recordMintedKeys = async (snap, packId, agentIds) => {
+    if (!snap) return;
+    const expected = new Set(agentIds.map((id) => `wanxing:${packId}:${id}`));
+    try {
+      const keys = await sub2api.listUserApiKeys(snap.userId);
+      for (const k of keys) {
+        const id = Number(k.id);
+        if (!snap.ids.has(id) && expected.has(String(k.name || ""))) {
+          store.mintedKeyRecord({ keyId: id, userId: snap.userId });
+        }
+      }
+    } catch { /* fail closed: no record, the key reads as user-owned */ }
+  };
+
   // The deploy core (add-deploy-collections extraction): everything between
   // the request gate and the response — validation, ownership/greenfield,
   // payload assembly, forward, slug mapping. Returns {status, body}; the
@@ -271,6 +300,8 @@ export function createSelfServiceFace({
       ...(body?.rhythms !== undefined ? { rhythms: body.rhythms } : {}),
       ...(harnesses !== undefined ? { harnesses } : {}),
     };
+    // Auto path only: an absent billingKey is what makes the facet mint.
+    const mintSnap = billingKey ? null : await mintedKeySnapshot(who.email);
     try {
       // A greenfield foreign deploy bridges the console's operator-granted
       // deployer credential into the facet's creator gate: the allowlisted
@@ -293,6 +324,7 @@ export function createSelfServiceFace({
         return { status: r.status, body: doc ?? { error: `facet deploy ${r.status}` } };
       }
       log(`selfservice: ${who.email} deployed ${packId} v${version} (${selected.join(",")})`);
+      await recordMintedKeys(mintSnap, packId, selected);
       return {
         status: 200,
         body: {
