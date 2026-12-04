@@ -24,7 +24,7 @@ import { test } from "node:test";
 const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
 const { createWanxingCore } = await import("../services/wanxing-facade/core.js");
 const { createA2aFace } = await import("../services/wanxing-facade/a2a.js");
-const { createChatFace, signEphemeral, verifyEphemeral } = await import("../services/wanxing-facade/chat.js");
+const { createChatFace, signEphemeral, verifyEphemeral, anonVisitorId, shDayWindow } = await import("../services/wanxing-facade/chat.js");
 const { registerConsoleRoutes } = await import("../services/wanxing-facade/console.js");
 
 const tmp = mkdtempSync(path.join(tmpdir(), "wx-embed-"));
@@ -283,6 +283,39 @@ test("2.2 anon exhaustion: login-upgrade 402, host pool funded but untouched; ti
     assert.equal(r3.status, 403);
     assert.equal(r3.body.error.code, "ANON_NOT_OPEN");
   } finally { await h.close(); }
+});
+
+test("2.2b anon quota: re-minting reuses the same daily bucket (no storage-clear reset)", async () => {
+  const h = embedHarness({ chat: { subsidyEnabled: true } }); // anonDailyMinutes defaults to 1
+  anonEnabledStore(h.store);
+  try {
+    const first = await mintToken(h);
+    const v1 = verifyEphemeral(first, SECRET).vid;
+    assert.equal((await h.call(CHAT_URL, send("one", { token: first, idem: "r1" }))).status, 200);
+    await waitFor(() => h.store.usagePending().length === 0);
+
+    // Clearing local storage only loses the token; the server derives the same
+    // visitor id from origin+IP+UA within the day, so the bucket is NOT reset.
+    const second = await mintToken(h);
+    const v2 = verifyEphemeral(second, SECRET).vid;
+    assert.equal(v2, v1, "same visitor ⇒ same stable id across mints");
+    const r = await h.call(CHAT_URL, send("two", { token: second, idem: "r2" }));
+    assert.equal(r.status, 402, "the re-minted token inherits the exhausted bucket");
+    assert.equal(r.body.error.code, "ANON_ALLOWANCE_EXHAUSTED");
+  } finally { await h.close(); }
+});
+
+test("2.2b anon id: stable per day+origin, separate across origins/agents, resets across days", () => {
+  const base = { origin: "https://lex.example", ip: "203.0.113.9", userAgent: "Mozilla/5.0", secret: SECRET, now: Date.parse("2026-12-04T10:00:00+08:00") };
+  const a = anonVisitorId(base);
+  assert.equal(anonVisitorId({ ...base, now: Date.parse("2026-12-04T23:59:00+08:00") }), a, "same Shanghai day ⇒ same id");
+  assert.notEqual(anonVisitorId({ ...base, now: Date.parse("2026-12-05T00:01:00+08:00") }), a, "next day ⇒ fresh bucket");
+  assert.notEqual(anonVisitorId({ ...base, origin: "https://other.example" }), a, "different embedding origin is a different visitor");
+  assert.notEqual(anonVisitorId({ ...base, userAgent: "AnotherBrowser/1.0" }), a, "different browser (UA) is a different visitor");
+  // An agent slug is deliberately not in the key: the anonymous bucket is
+  // shared across agents, matching the pre-change quota semantics.
+  const [from] = shDayWindow(base.now);
+  assert.ok(Number.isFinite(from));
 });
 
 test("2.2 tenant regression: the logged-in waterfall is unchanged beside the anon lane", async () => {

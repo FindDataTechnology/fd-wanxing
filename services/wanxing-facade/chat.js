@@ -83,6 +83,22 @@ export function shDayWindow(t = Date.now()) {
   return [start, start + 86_400_000];
 }
 
+// Stable anonymous identity (fix-wanxing-anon-quota-reid): the daily allowance
+// used to key on a per-mint random vid, so clearing local storage minted a
+// fresh bucket and reset the free minutes. The id is now a server-side HMAC of
+// origin + client IP + User-Agent within the Shanghai day window — it survives
+// storage clears, resets across days (by design), and never merges different
+// embedding origins. Trade-off: visitors sharing one NAT IP with an identical
+// UA on the same origin collapse into one bucket (the conservative direction:
+// fewer free minutes, never more); we do not ship device fingerprinting.
+export function anonVisitorId({ origin, ip, userAgent, secret, now = Date.now() }) {
+  const day = shDayWindow(now)[0];
+  return createHmac("sha256", String(secret))
+    .update(`${origin}|${ip}|${userAgent}|${day}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
 import { createMemorySeam } from "./memory.js";
 import { callerContextTag } from "./a2a.js";
 
@@ -291,6 +307,7 @@ export function createChatFace({
         idempotencyKey: row.id,
       });
       store.usageMarkSettled(row.id);
+      store.usageSetCharged(row.id, amount); // actual subsidy deduction
       return true;
     }
     return false;
@@ -570,7 +587,12 @@ export function createChatFace({
         note("refused", slug, { stage: "mint", code: "RATE_LIMITED", origin });
         return res.status(429).json({ error: { code: "RATE_LIMITED", message: "visitor credential mint rate limit exceeded" } });
       }
-      const vid = randomBytes(16).toString("hex");
+      const vid = anonVisitorId({
+        origin,
+        ip,
+        userAgent: String(req.headers["user-agent"] || ""),
+        secret: cfg.embedSecret,
+      });
       const exp = Date.now() + cfg.embedTtlMs;
       const token = signEphemeral({ vid, slug, iat: Date.now(), exp }, cfg.embedSecret);
       note("minted", slug, { origin, tier: "anon" });
