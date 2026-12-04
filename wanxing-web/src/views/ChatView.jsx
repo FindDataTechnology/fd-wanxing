@@ -180,15 +180,18 @@ export function ChatView({ focusSlug } = {}) {
       // The own-key bridge rides the API lane with the pasted key verbatim
       // (raw fetch — authFetch would overwrite the bearer with the console
       // token); visitor turns go through authFetch for silent renewal.
+      // No Idempotency-Key on streams: the facade only replays message/send,
+      // and a keyed stream is refused (a per-call random key never deduped
+      // anything anyway).
       const r = useKey
         ? await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(), Authorization: `Bearer ${ownKey}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownKey}` },
             body: rpcBody,
           })
         : await authFetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+            headers: { "Content-Type": "application/json" },
             body: rpcBody,
           });
       if (!r.ok) {

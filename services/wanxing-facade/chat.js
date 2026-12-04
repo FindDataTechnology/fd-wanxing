@@ -674,7 +674,14 @@ export function createChatFace({
         const h = req.headers["idempotency-key"];
         return typeof h === "string" && h.trim() ? h.trim().slice(0, 200) : null;
       })();
-      const prior = method === "message/send" ? core.idempotencyState({ callerId: caller.userId, slug, idemKey }) : "new";
+      // Only message/send is replayable: its outcome is stored per key. An SSE
+      // body is not, so a keyed stream retry would re-forward and re-bill —
+      // refuse the key outright instead of admitting it as a silent "new".
+      if (method === "message/stream" && idemKey) {
+        note("refused", slug, { stage: "idempotency", code: "STREAM_NOT_IDEMPOTENT", channel: "chat", caller: visitor.email || visitor.sub, idem_key: idemKey });
+        return res.status(409).json({ error: { code: "STREAM_NOT_IDEMPOTENT", message: "message/stream cannot be replayed; omit Idempotency-Key or use message/send" } });
+      }
+      const prior = core.idempotencyState({ callerId: caller.userId, slug, idemKey });
       let holdsSlot = false;
       if (prior === "new") {
         if (!core.acquireSlot(caller.userId, slug)) {

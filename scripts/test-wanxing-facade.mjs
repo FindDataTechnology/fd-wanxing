@@ -682,6 +682,35 @@ test("3.1 stream: SSE frames pass through and the ledger closes on stream end", 
   await h.close();
 });
 
+test("3.1 stream with an Idempotency-Key is refused: retries never re-forward or double-bill", async () => {
+  const frames = [
+    `event: delta\ndata: {"parts":[{"text":"que"}]}\n\n`,
+    `event: message\ndata: {"parts":[{"text":"queued"}]}\n\n`,
+    `event: done\ndata: {}\n\n`,
+  ];
+  const sse = () => new Response(new ReadableStream({
+    start(c) {
+      for (const f of frames) c.enqueue(new TextEncoder().encode(f));
+      c.close();
+    },
+  }), { headers: { "Content-Type": "text/event-stream" } });
+  const h = faceHarness({ upstream: async () => sse() });
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } });
+  const opts = { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good", "Idempotency-Key": "stream-k" }, body };
+  try {
+    const first = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", opts);
+    const retry = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", opts);
+    assert.equal(first.status, 409);
+    assert.equal(first.body.error.code, "STREAM_NOT_IDEMPOTENT");
+    assert.equal(retry.status, 409);
+    assert.equal(retry.body.error.code, "STREAM_NOT_IDEMPOTENT");
+    assert.equal(h.upstreamCalls.length, 0, "a keyed stream is never forwarded");
+    assert.equal(h.store.usageBoard().byCaller.length, 0, "and never billed");
+  } finally {
+    await h.close();
+  }
+});
+
 test("2.5/D2 slug derivation is stable and collision-shaped like the runner key", () => {
   assert.equal(slugFor("/packs/AbC.x/Heal.y"), "packs-abc.x-heal.y");
 });
@@ -1208,6 +1237,47 @@ test("chat settlement: zero-amount rows settle locally on subsidy and host, no b
     assert.equal(h.store.usageGet("wu_zero_host").settlement_status, "settled");
     assert.equal(h.sub.adjustCalls.length, 0, "a zero-amount turn never reaches the billing plane");
     assert.equal(h.hostSettleCalls.length, 0, "host settlement is skipped at zero too");
+  } finally {
+    await h.close();
+  }
+});
+
+test("3.1 chat stream with an Idempotency-Key is refused; keyless stream still passes", async () => {
+  const sse = () => new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode(`event: message\ndata: {"parts":[{"text":"ok"}],"metadata":{"usage":{"promptTokens":1,"completionTokens":1,"cpuMs":0}}}\n\n`));
+      c.close();
+    },
+  }), { headers: { "Content-Type": "text/event-stream" } });
+  const h = chatHarness({
+    chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 5, rpmMax: 50 },
+    upstream: () => sse(),
+  });
+  const streamTurn = (key) => ({
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer tok-alice",
+      ...(key ? { "Idempotency-Key": key } : {}),
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  try {
+    const first = await h.call(CHAT_URL, streamTurn("cs-1"));
+    const retry = await h.call(CHAT_URL, streamTurn("cs-1"));
+    assert.equal(first.status, 409);
+    assert.equal(first.body.error.code, "STREAM_NOT_IDEMPOTENT");
+    assert.equal(retry.status, 409);
+    assert.equal(retry.body.error.code, "STREAM_NOT_IDEMPOTENT");
+    assert.equal(h.upstreamCalls.length, 0, "a keyed stream is never forwarded");
+    assert.equal(chatRows(h.store).length, 0, "and never billed");
+    // Keyless streams keep the old passthrough: one forward, one ledger row.
+    const ok = await fetch(h.base + CHAT_URL, streamTurn(null));
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get("content-type"), /text\/event-stream/);
+    await ok.text();
+    await h.waitFor(() => chatRows(h.store).length === 1);
+    assert.equal(chatRows(h.store).length, 1);
   } finally {
     await h.close();
   }

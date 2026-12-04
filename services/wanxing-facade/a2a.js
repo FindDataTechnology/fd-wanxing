@@ -1517,6 +1517,13 @@ export function createA2aFace({
         const h = req.headers["idempotency-key"];
         return typeof h === "string" && h.trim() ? h.trim().slice(0, 200) : null;
       })();
+      // Only message/send is replayable: its outcome is stored per key. An SSE
+      // body is not, so a keyed stream retry would re-forward and re-bill —
+      // refuse the key outright instead of admitting it as a silent "new".
+      if (method === "message/stream" && idemKey) {
+        note("refused", slug, { stage: "idempotency", code: "STREAM_NOT_IDEMPOTENT", caller: caller.email || caller.userId, idem_key: idemKey });
+        return res.status(409).json({ error: { code: "STREAM_NOT_IDEMPOTENT", message: "message/stream cannot be replayed; omit Idempotency-Key or use message/send" } });
+      }
       // The fingerprint binds the key to its request body (unify-wanxing-a2a-
       // face 2.1 — paas fix-agent-serving-stability D2): method + params only
       // — the JSON-RPC `id` is transport (a network retry regenerates it) and
@@ -1540,7 +1547,7 @@ export function createA2aFace({
       // receive its outcome), and only a genuinely new turn takes the
       // (caller, agent) concurrency slot. Replays and joins never hold the
       // slot, so they cannot leak it, and they record no usage of their own.
-      const prior = method === "message/send" ? core.idempotencyState({ callerId: caller.userId, slug, idemKey }) : "new";
+      const prior = core.idempotencyState({ callerId: caller.userId, slug, idemKey });
       let holdsSlot = false;
       if (prior === "new") {
         if (!core.acquireSlot(caller.userId, slug)) {

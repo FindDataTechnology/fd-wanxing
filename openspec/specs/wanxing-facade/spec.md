@@ -90,7 +90,7 @@ The facade SHALL expose each deployed agent at a stable external route derived f
 
 ### Requirement: Idempotency-Key deduplicates turns
 
-The facade SHALL deduplicate `message/send` requests by the `Idempotency-Key` header, scoped per (caller, agent): a repeated key within the retention window returns the recorded first outcome without running another turn, and concurrent duplicates result in exactly one turn. Key reuse SHALL be hardened as in paas fix-agent-serving-stability: a key replayed with a DIFFERENT request body fingerprint SHALL be refused with a structured error (never silently treated as a duplicate), an errored first outcome SHALL be recorded and returned on replay (error turns SHALL NOT re-execute), and the stored record SHALL bind the request fingerprint so body-swaps cannot inherit another turn's result.
+The facade SHALL deduplicate `message/send` requests by the `Idempotency-Key` header, scoped per (caller, agent): a repeated key within the retention window returns the recorded first outcome without running another turn, and concurrent duplicates result in exactly one turn. Key reuse SHALL be hardened as in paas fix-agent-serving-stability: a key replayed with a DIFFERENT request body fingerprint SHALL be refused with a structured error (never silently treated as a duplicate), an errored first outcome SHALL be recorded and returned on replay (error turns SHALL NOT re-execute), and the stored record SHALL bind the request fingerprint so body-swaps cannot inherit another turn's result. `message/stream` SHALL NOT be replayable: a stream request carrying an `Idempotency-Key` SHALL be refused with a structured `409` (`STREAM_NOT_IDEMPOTENT`), and SHALL NOT be forwarded, recorded, or billed.
 
 #### Scenario: A replayed key returns the recorded outcome
 
@@ -111,6 +111,11 @@ The facade SHALL deduplicate `message/send` requests by the `Idempotency-Key` he
 
 - **WHEN** the first turn with a key ended in an error and the same (caller, agent, key, body) is replayed
 - **THEN** the recorded error outcome is returned as-is and the turn is not executed again
+
+#### Scenario: A keyed stream is refused
+
+- **WHEN** a caller sends `message/stream` carrying an `Idempotency-Key`
+- **THEN** the facade refuses it with a structured `409` (`STREAM_NOT_IDEMPOTENT`), forwards nothing upstream, and records no usage
 
 ### Requirement: External traffic is bounded per caller and agent
 

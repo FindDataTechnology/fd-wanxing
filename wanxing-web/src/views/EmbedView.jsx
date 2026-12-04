@@ -460,7 +460,9 @@ export function EmbedView({ focusSlug } = {}) {
       try {
         return await fetch(url, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID(), Authorization: `Bearer ${useKey ? ownKey : bearer}` },
+          // Streams are not replayable, and a keyed stream is refused — send
+          // no Idempotency-Key here (only message/send accepts one).
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${useKey ? ownKey : bearer}` },
           body: rpcBody,
           signal: ctrl.signal,
         }).then((r) => ({ r, tierUsed }));
