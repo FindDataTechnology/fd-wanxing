@@ -46,3 +46,8 @@
 - `openspec validate --changes --strict`: no active changes. `--archived
   --strict` still reports the pre-existing deferred 4.4 (and other archived
   changes' own incomplete tasks), unchanged by this diff.
+- Review round 2: d06a688 — a fresh `mission_spend` aggregate is authoritative
+  even when the raw 24h window sums higher (retried turn dedupe; red: 7,
+  green: 5, source=facade_live, stale=false). Pending scope now derives the
+  slug with `slugFor(agentPath)` exactly like `listDeployments` (test fixture
+  carries a misleading `slug` to pin it).
