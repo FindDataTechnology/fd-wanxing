@@ -20,8 +20,11 @@
 // Every call takes an injectable fetchImpl; without SUB2API_ADMIN_KEY the
 // client reports degraded() and callers fall back to the pre-③ behavior.
 
+import { createHash } from "node:crypto";
 import { fetchWithTimeout, timeoutFromEnv, OUTBOUND_TIMEOUT_DEFAULTS } from "./fetchWithTimeout.js";
 import { resolve, resolveBase } from "../env.js";
+
+const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
 
 // Resolved per call, not at module load: a module-level snapshot is how an
 // env fix "doesn't take" (the value was copied before the fix landed).
@@ -104,11 +107,16 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
       return hit ? { userId: hit.id, email: hit.email } : null;
     },
 
-    // Ownership check for a pasted key: the admin search matches key VALUES,
-    // so the hit set is the key's holder. Exactly one hit = resolvable;
-    // zero (stale/foreign gateway) or several (ambiguous) = not provable.
+    // Ownership check for a pasted key. The raw key MUST NOT ride the URL
+    // (upstream/proxy access logs would record a usable credential): send its
+    // sha256 in a header instead. sub2api matches the header against
+    // api_keys.key_hash (the same digest it stores), so ownership is exact.
+    // Exactly one hit = resolvable; zero (stale/foreign gateway) or several
+    // (ambiguous) = not provable.
     async findUserByKey(key) {
-      const listed = await call(`/api/v1/admin/users?search=${encodeURIComponent(key)}&page=1&page_size=50`);
+      const listed = await call("/api/v1/admin/users?page=1&page_size=50", {
+        headers: { "X-Api-Key-Hash": sha256(key) },
+      });
       const items = listed?.items ?? [];
       if (items.length !== 1) return null;
       return { userId: items[0].id, email: items[0].email ?? null };
