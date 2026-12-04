@@ -207,6 +207,39 @@ test("write path: pausing still reads the full entry one at a time (the snapshot
   } finally { h.srv.close(); }
 });
 
+// ── fix-wanxing-pause-invalidation: a console write is visible on the next read
+test("invalidation hook: the a2a face exposes invalidateEntrySnapshot (old alias kept)", async () => {
+  const h = await harness({});
+  try {
+    assert.equal(typeof h.face.invalidateEntrySnapshot, "function", "the console's hook name is the face's method");
+    assert.equal(typeof h.face.invalidateEntries, "function", "the pre-change name stays callable");
+  } finally { h.srv.close(); }
+});
+
+test("write-then-read: invalidating clears the per-slug cache so a pause is visible immediately", async () => {
+  const dep = mkDep(1);
+  const rows = [listRow(1)];
+  const h = await harness({ rows, deployments: [dep] });
+  try {
+    // Warm the per-slug entry cache the share card / card / chat-status read.
+    const before = await h.face.agentState(dep.slug);
+    assert.equal(before.paused, false);
+
+    // The console's PUT has landed: the registry now reports paused=true, but
+    // the cached entry is < pausedTtlMs old. (Calling whichever invalidation
+    // name the face exposes keeps the arm red for the CACHE reason on the old
+    // implementation, not merely for the missing name.)
+    rows[0].metadata = { ...rows[0].metadata, paused: true };
+    (h.face.invalidateEntrySnapshot ?? h.face.invalidateEntries)();
+
+    const after = await h.face.agentState(dep.slug);
+    assert.equal(after.paused, true, "the just-paused deployment is not served stale from the per-slug cache");
+
+    const cat = await getJson(h.base, "/api/wanxing/v1/agents");
+    assert.equal(cat.agents[0].status, "paused", "the catalog reflects the pause on the next read");
+  } finally { h.srv.close(); }
+});
+
 // ── degraded: a registry without the list face must not blank the catalog ──
 test("degrade: a failing list read falls back to per-agent reads", async () => {
   const deployments = [mkDep(1), mkDep(2)];

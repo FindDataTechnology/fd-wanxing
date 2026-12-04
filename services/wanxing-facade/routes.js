@@ -225,7 +225,7 @@ export function registerWanxingRoutes(app, {
     enumerationEntry: (row) => (entrySnapshotRef ? entrySnapshotRef.enumerationEntry(row) : row),
     // A pause/resume written here must be visible on the next read (the console
     // promises exactly that); the other door's writes keep the TTL lag.
-    invalidateEntrySnapshot: () => entrySnapshotRef?.invalidateEntries(),
+    invalidateEntrySnapshot: () => entrySnapshotRef?.invalidateEntrySnapshot(),
     // Service-config proxy (agent-service-config): raw pass-through so the
     // packs surface's status codes (403/400 MODEL_LANE_REJECTED/503) reach
     // the browser verbatim.

@@ -521,9 +521,16 @@ export function createA2aFace({
   // (not just the timestamp) makes the next read BLOCK on a refresh; merely
   // backdating would serve the stale map while refreshing in the background.
   // Writes from the other door (壹座) keep the TTL, which is the documented lag.
-  function invalidateEntries() {
+  //
+  // BOTH caches are cleared: the enumeration snapshot (catalog / /status /
+  // console deployments) AND the per-slug entry cache that agentState feeds
+  // the card, chat status and the share card — otherwise the share card keeps
+  // advertising its own just-paused deployment as chatable until its 15s
+  // paused re-read.
+  function invalidateEntrySnapshot() {
     entrySnapshot.ready = false;
     entrySnapshot.at = 0;
+    entryCache.clear();
   }
 
   // The listed cluster units, on the same TTL as everything else that feeds
@@ -1687,5 +1694,7 @@ export function createA2aFace({
     });
   }
 
-  return { register, entryFor, agentState, clusterMap, clusterMarkerFor, runMemberTurn, snapshotEntries, enumerationEntry, invalidateEntries };
+  // `invalidateEntries` is kept as an alias for callers pinned to the old name
+  // (root-cause-catalog-fanout); the console's hook is `invalidateEntrySnapshot`.
+  return { register, entryFor, agentState, clusterMap, clusterMarkerFor, runMemberTurn, snapshotEntries, enumerationEntry, invalidateEntrySnapshot, invalidateEntries: invalidateEntrySnapshot };
 }
