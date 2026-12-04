@@ -205,10 +205,11 @@ export function cancelRelayOutcome(doc) {
   return "unknown";
 }
 
-// Mission attribution (fix-mission-cost-cap): the dispatcher opens the
-// planner's turn with `context_id=mission:<id>`, whose runner session is
-// `srv-mission-<id>`. A turn carrying either belongs to that mission's ledger
-// so `missionSpent` grows with execution, not just the dispatch row.
+// Mission attribution (fix-mission-cost-cap): the dispatcher tags the planner
+// turn `context_id=mission:<id>` (runner session `srv-mission-<id>`), so an
+// owner's turn carrying either belongs to that mission's ledger. Execution
+// turns run upstream of the facade, so `missionSpent` in practice only sees
+// the dispatch row — see the change's task 1.1 correction.
 export function missionIdFromContext(message) {
   const raw = message?.context_id ?? message?.contextId ?? null;
   const m = String(raw ?? "").match(/^(?:mission:|srv-mission-)(msn_[A-Za-z0-9]+)$/);

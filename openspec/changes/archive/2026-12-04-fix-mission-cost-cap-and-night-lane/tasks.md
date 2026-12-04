@@ -2,7 +2,7 @@
 
 ## 1. cost cap 真生效（执行回合挂 mission_id）
 
-- [~] 1.1 **修正声明（2026-12-04 复核）**：原以为 planner 执行回合会经 facade 结算，实际派发 `dispatchMission` 直接 POST `${registryUrl}/agent${agentPath}/`（routes.js:581），执行回合在 planner 部署内上游计费，**从不经过 facade、不写 `wanxing_usage`**。因此 `missionSpent` 只含派发那一行；`preflight` 的 402 只在派发前已有记账花费时才可能触发（每次 mission 只从 draft 派发一次，正常链路上恒为 0）。不伪造执行记账。facade 侧 attribution 仅对「owner 本人、经 facade、带 `mission:<id>` 的回合」生效，且已绑定 owner、按 ledger 幂等键去重。
+- [~] 1.1 **修正声明（2026-12-04 复核）**：原以为 planner 执行回合会经 facade 结算，实际派发 `dispatchMission` 直接 POST `${registryUrl}/agent${agentPath}/`（routes.js:590 的 missions `agentUrlFor`，POST 点在 missions.js:215），执行回合在 planner 部署内上游计费，**从不经过 facade、不写 `wanxing_usage`**。因此 `missionSpent` 只含派发那一行；`preflight` 的 402 只在派发前已有记账花费时才可能触发（每次 mission 只从 draft 派发一次，正常链路上恒为 0）。不伪造执行记账。facade 侧 attribution 仅对「owner 本人、经 facade、带 `mission:<id>` 的回合」生效，且已绑定 owner、按 ledger 幂等键去重。
   - 验证：见 `scripts/test-wanxing-missions.mjs` 「the execution turn does NOT reach the facade」与「missionSpent dedupes …」；真实执行回合不经 facade 由 upstream URL 证伪。
 - [x] 1.2 兼容旧数据：`store.missionSpent()` 继续以 `mission_id` 聚合，不破坏既有查询。验证：存量 mission 的 spent 不变。
 
@@ -44,3 +44,5 @@
 2. **归因可伪造（已修）**：`attributedMissionId(message, caller, isOwner)` 只在 `caller.userId === mission.ownerId` 时归因；无 validator 一律不归因。routes 接线 `missionOwnedBy`。`missionSpent` 按 `(mission_id, idem_key)` 去重（keyless 行仍各计）。
 3. **watchdog 重复事件（已修）**：`applyTransition` 的 `noteEvent` 现携带 `cause`，`sweepExpired` 删除多余的第二次 `mission.failed`。
 4. **夜间门非法值（已修）**：`MISSION_NIGHT_WINDOW` 已设但不可解析时返回 503 `MISSION_NIGHT_WINDOW_INVALID` 并记日志；未设仍不门控（语义保留）。
+5. **watchdog 漏扫 `submitted`（已修，2026-12-04）**：崩在 `draft→submitted` 与 `dispatchMission` 之间会永久滞留——`missionExpirable` 现覆盖 `status='submitted' AND updated_at <= now - MISSION_SUBMITTED_STALE_MS`（默认 5min，可配），`sweepExpired` 标 `failed`、cause `dispatch_stranded`，单次 transition 单事件。测试 4.3 先红（sweep=0）后绿（32/32）。
+6. **文档订正（2026-12-04）**：`a2a.js` attribution 注释改为「执行绕过 facade、`missionSpent` 实际只含派发行」；任务 1.1 的 `routes.js:581` 行号漂移订正为 `routes.js:590`（POST 点在 missions.js:215）。夜窗尾部派发跨窗只在 `dispatchMission` 留 shortcut 注释，未加复检。

@@ -50,7 +50,7 @@ test.after(async () => { for (const s of openServers.splice(0)) await s.close().
 
 // The listening app: missions face wired like routes.js does, with a stub
 // planner upstream capturing the brief, and a report spy for events.
-function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "packs-pl-planner", upstream = null, nightWindow = null, notifySpy = null } = {}) {
+function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "packs-pl-planner", upstream = null, nightWindow = null, notifySpy = null, submittedStaleMs = null } = {}) {
   const events = [];
   const upstreamCalls = [];
   const doUpstream = upstream ?? (async () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { message: { parts: [{ kind: "text", text: "ok" }] } } }), { headers: { "Content-Type": "application/json" } }));
@@ -68,7 +68,7 @@ function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "
     },
     report: (ev) => events.push(ev),
     notify: notifySpy ? (m, info) => notifySpy(m, info) : null,
-    env: { MISSION_PLANNER_SLUG: plannerSlug, ...(nightWindow ? { MISSION_NIGHT_WINDOW: nightWindow } : {}) },
+    env: { MISSION_PLANNER_SLUG: plannerSlug, ...(nightWindow ? { MISSION_NIGHT_WINDOW: nightWindow } : {}), ...(submittedStaleMs != null ? { MISSION_SUBMITTED_STALE_MS: String(submittedStaleMs) } : {}) },
     upstreamFetch: async (url, init) => {
       upstreamCalls.push({ url, body: init?.body });
       return doUpstream(url, init);
@@ -657,6 +657,31 @@ test("4.2 the watchdog fails a live mission past its windowEnd", async () => {
   assert.ok(h.events.some((e) => e.kind === "mission.failed" && e.payload.cause === "window_expired"));
   // One transition = one event: the watchdog must not fire a second
   // mission.failed beside applyTransition's own.
+  assert.equal(h.events.filter((e) => e.kind === "mission.failed" && e.payload.mission === m.id).length, 1);
+  await h.close();
+});
+
+test("4.3 the watchdog fails a submitted mission stranded past the dispatch gap", async () => {
+  // Crash window: submit moves draft→submitted, then fires dispatchMission
+  // fire-and-forget. A process death in between leaves no live status the
+  // window sweep looked at, so the row stranded forever.
+  const h = appHarness({ submittedStaleMs: 60_000 });
+  const s = h.store;
+  const m = s.missionCreate({
+    ownerId: OWNER.userId, ownerEmail: OWNER.email, goal: "stranded before dispatch", model: "",
+    windowStart: Date.now() - 600_000, windowEnd: Date.now() + 3_600_000, costCapMinutes: 30, approval: "auto",
+  });
+  h.face.applyTransition(m, "submitted", "owner", OWNER.email);
+  // Fresh submit is normally dispatched within ms — the grace keeps it live.
+  assert.equal(h.face.sweepExpired(Date.now()), 0);
+  // Past the configured grace, the stranded row is failed.
+  assert.equal(h.face.sweepExpired(Date.now() + 61_000), 1);
+  const after = s.missionGet(m.id);
+  assert.equal(after.status, "failed");
+  assert.match(after.history.at(-1).note, /never dispatched/);
+  assert.ok(h.events.some((e) => e.kind === "mission.failed" && e.payload.cause === "dispatch_stranded"));
+  // One transition = one event; a second sweep changes nothing.
+  assert.equal(h.face.sweepExpired(Date.now() + 61_000), 0);
   assert.equal(h.events.filter((e) => e.kind === "mission.failed" && e.payload.mission === m.id).length, 1);
   await h.close();
 });

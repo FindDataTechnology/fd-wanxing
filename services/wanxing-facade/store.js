@@ -1097,12 +1097,15 @@ export function createWanxingStore({ file }) {
     usageRowsForMission(id) {
       return db.prepare(`SELECT id FROM wanxing_usage WHERE mission_id = ?`).all(String(id || ""));
     },
-    // Watchdog input: live missions whose window has closed. Derived, never a
-    // counter — the same discipline as missionSpent.
-    missionExpirable(nowMs = now()) {
+    // Watchdog input: live missions whose window has closed, plus rows that
+    // sat in `submitted` past the dispatch grace (a crash between the submit
+    // transition and the fire-and-forget dispatch strands them). Derived,
+    // never a counter — the same discipline as missionSpent.
+    missionExpirable(nowMs = now(), submittedStaleMs = 5 * 60_000) {
       return db.prepare(`SELECT id FROM wanxing_missions
-        WHERE status IN ('planning','awaiting_approval','auto_approved','scheduled','executing') AND window_end <= ?
-        ORDER BY window_end`).all(Number(nowMs))
+        WHERE (status IN ('planning','awaiting_approval','auto_approved','scheduled','executing') AND window_end <= ?)
+           OR (status = 'submitted' AND updated_at <= ?)
+        ORDER BY window_end`).all(Number(nowMs), Number(nowMs) - Number(submittedStaleMs))
         .map((r) => this.missionGet(r.id));
     },
     // Optimistic-concurrency status write (design D2): the UPDATE only lands

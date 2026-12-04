@@ -212,6 +212,8 @@ export function createMissionsFace({
       params: { message: { role: "user", parts: [{ kind: "text", text: briefFor(moved.mission, token) }], context_id: `mission:${mission.id}` } },
     });
     const startedAt = Date.now();
+    // shortcut: the night-window gate ran at submit; resolveDeployment latency
+    // can push this POST past the window close. Re-check here if that matters.
     const attempt = () => upstreamFetch(config.agentUrlFor(dep.agentPath), {
       method: "POST",
       headers: { ...forwardHeaders(), "Content-Type": "application/json" },
@@ -316,14 +318,21 @@ export function createMissionsFace({
   // to a planner that may not wake again. Idempotent: missionTransition only
   // moves a still-live row, so a concurrent report wins exactly once.
   function sweepExpired(nowMs = Date.now()) {
-    const expired = store.missionExpirable(nowMs);
+    const rawStale = Number(env.MISSION_SUBMITTED_STALE_MS);
+    const staleMs = Number.isFinite(rawStale) && rawStale > 0 ? rawStale : 5 * 60_000;
+    const expired = store.missionExpirable(nowMs, staleMs);
     for (const m of expired) {
       const plan = m.plan?.steps ?? [];
       const done = plan.filter((s) => s.status === "done").length;
-      const summary = `window ended at ${new Date(m.windowEnd).toISOString()}; ${done}/${plan.length} steps done`;
+      // A submitted row here crashed between the state move and dispatch —
+      // its window may still be open, so do not claim the window ended.
+      const stranded = m.status === "submitted";
+      const summary = stranded
+        ? `submitted ${Math.round((nowMs - m.updatedAt) / 60_000)}min ago but never dispatched`
+        : `window ended at ${new Date(m.windowEnd).toISOString()}; ${done}/${plan.length} steps done`;
       // applyTransition already emits mission.failed (and notifies). A second
       // explicit report here fired a duplicate event for the same transition.
-      applyTransition(m, "failed", "system", "watchdog", summary, { cause: "window_expired" });
+      applyTransition(m, "failed", "system", "watchdog", summary, { cause: stranded ? "dispatch_stranded" : "window_expired" });
     }
     return expired.length;
   }
