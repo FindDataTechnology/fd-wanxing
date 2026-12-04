@@ -2947,3 +2947,22 @@ test("FIX #3 tasks/get emits A2A {id, contextId, status.state} and message repli
   assert.equal(t.state, "done");
   await h.close();
 });
+
+test("FIX #1 sandbox: two callers sending the SAME Idempotency-Key forward DIFFERENT context_id", async () => {
+  const A = stubSub2api({ userId: 7 });
+  const B = stubSub2api({ userId: 99, email: "b@finddata.tech" });
+  const hA = faceHarness({ entry: { visibility: "public" }, upstream: () => jsonReply(), store: ownStore(), sub: A });
+  const hB = faceHarness({ entry: { visibility: "public" }, upstream: () => jsonReply(), store: ownStore(), sub: B });
+  const call = (h) => h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("shared-key"), body: JSON.stringify(sendBody("same key, two tenants")),
+  });
+  await call(hA);
+  await call(hB);
+  const ctxA = JSON.parse(hA.upstreamCalls[0].init.body).params.message.context_id;
+  const ctxB = JSON.parse(hB.upstreamCalls[0].init.body).params.message.context_id;
+  assert.notEqual(ctxA, ctxB, "one Idempotency-Key must not collapse two tenants into one session");
+  assert.match(ctxA, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  assert.match(ctxB, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  await hA.close();
+  await hB.close();
+});

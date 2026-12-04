@@ -14,4 +14,4 @@
 ## 3. 验收
 
 - [x] 3.1 单测红绿对照：已证 pre-fix 下 "FIX #1" 用例 1/1 红（同 key 两 caller 同 context、外来 context 被接受），修后绿；同 caller 同 key 仍命中同一 context（负例）。
-- [ ] 3.2 真机/沙箱：两 caller 同 Key 会话互不可见——本地等价性由单测证明，未上真机取证据。
+- [x] 3.2 沙箱：两个不同 caller 用同一 `Idempotency-Key` 发消息，门面转发的 `context_id` 不同（"FIX #1 sandbox: two callers…" 用例，serve 真端点的本地沙箱）。未上生产真机。

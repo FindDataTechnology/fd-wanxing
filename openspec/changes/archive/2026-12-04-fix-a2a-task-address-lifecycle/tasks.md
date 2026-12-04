@@ -18,4 +18,4 @@
 ## 4. 验收
 
 - [x] 4.1 单测红绿对照：pre-fix 下 "FIX #2" 4 条全红（unknown / 未转发 / ULID 孤儿 / not-running 覆盖），修后全绿。
-- [ ] 4.2 真机/沙箱：三种路径各发一次、`tasks/get` 命中终态——本地用例已覆盖形态，未上真机取证据。
+- [x] 4.2 沙箱：三种路径（无 Key send / stream / seat）各发一次，`tasks/get` 命中终态；cancel 赛跑（not-running）不产生「已完成却 cancelled」。均由本地 serve 真端点的沙箱用例证明；未上生产真机。

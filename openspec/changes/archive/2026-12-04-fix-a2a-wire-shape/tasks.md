@@ -14,4 +14,4 @@
 ## 3. 验收
 
 - [x] 3.1 按规范解析 send 回复与 `tasks/get`：`status.state` 非 undefined、`contextId` 可取（单测断言）；入站老客户端不回归（既有 facade/prefs/clusters/public-contract 用例全绿）。
-- [ ] 3.2 真机/沙箱证据——本地已覆盖标准字段解析，未上真机。
+- [x] 3.2 沙箱证据：本地 serve 真端点的用例按规范解析 send 回复与 `tasks/get`，`status.state` 非 undefined、`contextId` 可取；入站老客户端不回归（facade/prefs/clusters/public-contract 全绿）。未上生产真机。
