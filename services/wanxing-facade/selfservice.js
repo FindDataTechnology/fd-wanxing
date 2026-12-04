@@ -107,20 +107,20 @@ export function createSelfServiceFace({
   // (+ the cluster declaration), 60s TTL — the per-pack detail fetch is the
   // same call my/packs makes per request; the directory source makes it once
   // per window instead.
-  const dirCache = new Map(); // packId → { at, agents, cluster }
+  const dirCache = new Map(); // packId → { at, agents, cluster, detailUnavailable }
   const directoryDetail = async (identity, packId) => {
     const cached = dirCache.get(packId);
     if (cached && Date.now() - cached.at < 60_000) return cached;
     const hit = await facetCall(identity, `/api/packs/${encodeURIComponent(packId)}`)
       .then(async (r) => {
-        if (!r.ok) return { agents: [], cluster: null };
+        if (!r.ok) return { agents: [], cluster: null, detailUnavailable: true };
         const detail = await r.json();
-        return { agents: deployableAgentsOf(detail), cluster: clusterOf(detail) };
+        return { agents: deployableAgentsOf(detail), cluster: clusterOf(detail), detailUnavailable: false };
       })
-      .catch(() => ({ agents: [], cluster: null })); // detail failure lists the pack as not-deployable
-    const entry = { at: Date.now(), ...hit };
-    dirCache.set(packId, entry);
-    return entry;
+      .catch(() => ({ agents: [], cluster: null, detailUnavailable: true })); // read failure ≠ no contract
+    // A failed read is never cached: the wizard's retry must be a real retry.
+    if (!hit.detailUnavailable) dirCache.set(packId, { at: Date.now(), ...hit });
+    return { at: Date.now(), ...hit };
   };
 
   // Chatability verdict for the share card: public + unpaused + the chat
@@ -398,19 +398,23 @@ export function createSelfServiceFace({
       for (const p of mine) {
         let agents = [];
         let cluster = null;
+        let detailUnavailable = false;
         try {
           const r = await facetCall(who.identity, `/api/packs/${encodeURIComponent(p.id)}`);
           if (r.ok) {
             const detail = await r.json();
             agents = deployableAgentsOf(detail);
             cluster = clusterOf(detail);
+          } else {
+            detailUnavailable = true;
           }
-        } catch { /* detail failure lists the pack as not-deployable */ }
+        } catch { detailUnavailable = true; }
         out.push({
           id: p.id, name: p.name, version: p.version, visibility: p.visibility,
           unlisted: p.unlisted === true, updatedAt: p.publishedAt ?? p.createdAt ?? null,
           deployableAgents: agents,
           deployable: agents.length > 0,
+          ...(detailUnavailable ? { detailUnavailable: true } : {}),
           ...(cluster ? { cluster } : {}),
         });
       }
@@ -450,7 +454,7 @@ export function createSelfServiceFace({
 
       const out = [];
       for (const p of packs) {
-        const { agents, cluster } = await directoryDetail(who.identity, p.id);
+        const { agents, cluster, detailUnavailable } = await directoryDetail(who.identity, p.id);
         out.push({
           id: p.id,
           name: p.name,
@@ -459,6 +463,7 @@ export function createSelfServiceFace({
           featured: p.featured === true,
           deployableAgents: agents,
           deployable: agents.length > 0,
+          ...(detailUnavailable ? { detailUnavailable: true } : {}),
           deployed: inService.has(p.id),
           ...(cluster ? { cluster } : {}),
         });

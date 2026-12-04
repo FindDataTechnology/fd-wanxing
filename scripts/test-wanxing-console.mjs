@@ -633,3 +633,43 @@ test("resource bill: SKU pricing from observer aggregates; collection off by def
     await new Promise((res) => packsSrv.close(res));
   }
 });
+
+// fix-wanxing-billing-read-honesty 1.1: hosted-workspace storage rows carry
+// `deployer` (not an agentPath), so the identity allowlist used to drop them
+// even though the collection path bills those GB. The deployer must SEE them.
+test("resource bill: an identity sees its own workspace:<id> storage row (visible = charged)", async () => {
+  const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
+  const { registerConsoleRoutes } = await import("../services/wanxing-facade/console.js");
+  const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "rb-")), "wanxing.db") });
+  const app = express();
+  registerConsoleRoutes(app, {
+    requireToken: () => false,
+    logtoAuth: { configured: true, verifyIdToken: async (t) => (t === "dep-token" ? { email: "Dep@X.test" } : null) },
+    bookkeeping: { rows: async () => [{ agentPath: "/packs/P/agent", deployedBy: "dep@x.test" }], resolve: async () => null },
+    store,
+    sub2api: null,
+    registryFetch: async () => new Response("{}", { headers: { "Content-Type": "application/json" } }),
+    observerFetch: async () => new Response(JSON.stringify({ agents: [
+      { agent: "/packs/P/agent", mem_gb_hours: 2, cpu_hours: 0, storage_gb_days: 0, hours_with_data: 10, days_with_data: 0, deployer: null },
+      { agent: "workspace:ws-1", mem_gb_hours: 0, cpu_hours: 0, storage_gb_days: 150, hours_with_data: 0, days_with_data: 30, deployer: "Dep@X.test" },
+      { agent: "workspace:ws-orphan", mem_gb_hours: 0, cpu_hours: 0, storage_gb_days: 30, hours_with_data: 0, days_with_data: 30, deployer: null },
+      { agent: "/packs/Other/agent", mem_gb_hours: 0, cpu_hours: 0, storage_gb_days: 0, hours_with_data: 0, days_with_data: 0, deployer: null },
+    ] }), { headers: { "Content-Type": "application/json" } }),
+  });
+  const srv = http.createServer(app).listen(0);
+  await new Promise((r) => srv.once("listening", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const r = await fetch(`${base}/api/wanxing/v1/console/resource-bill`, { headers: { Authorization: "Bearer dep-token" } });
+    assert.equal(r.status, 200);
+    const b = await r.json();
+    assert.deepEqual(b.agents.map((a) => a.agent).sort(), ["/packs/P/agent", "workspace:ws-1"]);
+    assert.equal(b.agents.find((a) => a.agent === "workspace:ws-1").storageGbMonth, 5, "150 GB·days ÷ 30 = the same GB the collector charges");
+    // Negative arms: the orphan workspace row and another deployer's agent stay hidden.
+    assert.equal(b.agents.some((a) => a.agent === "workspace:ws-orphan"), false);
+    assert.equal(b.agents.some((a) => a.agent === "/packs/Other/agent"), false);
+  } finally {
+    await new Promise((res) => srv.close(res));
+    store.close();
+  }
+});

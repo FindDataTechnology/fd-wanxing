@@ -8,7 +8,7 @@
 
 ### Requirement: The caller-side statement card names its perspective honestly
 
-The stats view's serving-plan statement card SHALL be titled 「API 调用对账」 (not 「我的套餐」) and SHALL carry one explanatory line stating all three facts: the card is the viewer's caller-side view, a plan is platform-issued monthly allowance (issued by ops, not self-service), and plan-less API calls bill the caller's key balance per minute. The card SHALL live in the stats (消耗) view above the consumption calibers, and SHALL NOT render in the fleet view.
+The stats view's serving-plan statement card SHALL be titled 「API 调用对账」 (not 「我的套餐」) and SHALL carry one explanatory line stating all three facts: the card is the viewer's caller-side view, a plan is a platform-issued prepaid minute allowance (issued by ops, not self-service, and topped up on each approved request), and plan-less API calls bill the caller's key balance per minute. The card SHALL live in the stats (消耗) view above the consumption calibers, and SHALL NOT render in the fleet view.
 
 #### Scenario: A deployer reads the card without misreading it
 

@@ -32,7 +32,7 @@ const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.j
 
 // A stub facet: browse/detail/deploy over the forwarded identity, recording
 // the x-facet-user header so the tests prove identity forwarding.
-function stubFacet({ packs = [], deployReply = null } = {}) {
+function stubFacet({ packs = [], deployReply = null, detailFail = new Set() } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
@@ -41,6 +41,7 @@ function stubFacet({ packs = [], deployReply = null } = {}) {
     res.json({ packs: packs.filter((p) => req.query.includeUnlisted || !p.unlisted) });
   });
   app.get("/api/packs/:id", (req, res) => {
+    if (detailFail.has(req.params.id)) return res.status(503).json({ error: "facet detail unavailable" });
     const p = packs.find((x) => x.id === req.params.id);
     if (!p) return res.status(404).json({ error: "Pack not found" });
     res.json(p);
@@ -54,6 +55,7 @@ function stubFacet({ packs = [], deployReply = null } = {}) {
   return {
     server,
     seen,
+    detailFail,
     base: `http://127.0.0.1:${server.address().port}`,
     close: () =>
       new Promise((r) => {
@@ -711,6 +713,42 @@ test("A my/packs + catalog/packs carry the cluster declaration; a declaration ne
       assert.deepEqual(byId.c2.deployableAgents, []);
       assert.equal("cluster" in byId.p1, false, `${route}: no declaration, no field`);
     }
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+// fix-deploy-wizard-detail-failure: a per-pack detail 5xx must not read as
+// "no serving contract" (which silently drops the author's pack from the
+// deployable list). The row carries detailUnavailable, stays in the list, and
+// a later retry succeeds (failures are not cached).
+test("detail failure: a 5xx detail read is flagged detailUnavailable, not 'no contract'; retry recovers", async () => {
+  const contractless = { id: "p3", authorEmail: DEPLOYER, name: "无契约包", version: 1, visibility: "public", unlisted: false, publishedAt: 1,
+    manifest: { agents: [{ id: "plain", name: "plain" }] } };
+  const facet = stubFacet({ packs: [pack(), contractless], detailFail: new Set(["p1"]) });
+  const h = harness({ facet });
+  try {
+    // Author's own list: the failing pack is flagged, not marked contractless.
+    const mine = await h.asDeployer("/api/wanxing/v1/console/my/packs");
+    const failing = mine.body.packs.find((p) => p.id === "p1");
+    assert.equal(failing.detailUnavailable, true, "a read failure is flagged");
+    assert.equal(failing.deployable, false, "deployability is unknown, not confirmed");
+    // Genuine no-contract pack: detail read succeeded, agents empty → no flag.
+    const genuine = mine.body.packs.find((p) => p.id === "p3");
+    assert.equal(genuine.detailUnavailable, undefined);
+    assert.equal(genuine.deployable, false);
+    // Directory keeps the failing pack visible with the flag.
+    const dir = await h.asDeployer("/api/wanxing/v1/console/catalog/packs");
+    const drow = dir.body.packs.find((p) => p.id === "p1");
+    assert.equal(drow.detailUnavailable, true);
+    assert.equal(dir.body.packs.find((p) => p.id === "p3").detailUnavailable, undefined);
+    // Retry after the facet recovers: the failure was not cached.
+    facet.detailFail.delete("p1");
+    const healed = await h.asDeployer("/api/wanxing/v1/console/catalog/packs");
+    const hrow = healed.body.packs.find((p) => p.id === "p1");
+    assert.equal(hrow.detailUnavailable, undefined, "a recovered read clears the flag");
+    assert.equal(hrow.deployable, true, "the pack is deployable again after retry");
   } finally {
     await h.close();
     await facet.close();

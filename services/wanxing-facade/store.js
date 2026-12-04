@@ -789,6 +789,13 @@ export function createWanxingStore({ file }) {
         .run(Number(userId), planRef, String(email || ""), Number(limitMinutes), String(note || ""), String(updatedBy || ""), now(), now());
       return this.planGet(userId);
     },
+    // Approval renewal is a TOP-UP: requested minutes ADD to the existing cap
+    // (the row is a prepaid bundle whose cap adjustment is the top-up, per the
+    // schema comment above). planSet stays the absolute ops setter.
+    planTopUp(userId, addMinutes, updatedBy, note = "", email = "") {
+      const existing = db.prepare(`SELECT limit_minutes FROM wanxing_plans WHERE user_id = ?`).get(Number(userId));
+      return this.planSet(userId, (existing?.limit_minutes ?? 0) + Number(addMinutes), updatedBy, note, email);
+    },
     planUsed(userId) {
       const r = db.prepare(`SELECT COALESCE(SUM(minutes_billed), 0) AS m FROM wanxing_usage
         WHERE settler = 'plan' AND caller_id = ?`).get(Number(userId));
@@ -863,6 +870,21 @@ export function createWanxingStore({ file }) {
       const r = db.prepare(`UPDATE wanxing_plan_requests SET status = ?, decided_by = ?, decided_note = ?, decided_at = ?
         WHERE ref = ? AND status = 'pending'`).run(status, String(by || ""), String(note || ""), now(), String(ref));
       return r.changes ? this.planRequestGet(ref) : null;
+    },
+    // Approval = top-up + stamp in ONE transaction. A crash can no longer land
+    // the credit without the stamp (a retry would double-credit a top-up,
+    // unlike the old absolute planSet). Returns null when the row is no longer
+    // pending (concurrent decide → the route answers 409).
+    planRequestApproveTopUp(ref, note = "") {
+      const run = db.transaction(() => {
+        const req = db.prepare(`SELECT ref, user_id, email, limit_minutes, status FROM wanxing_plan_requests WHERE ref = ?`).get(String(ref));
+        if (!req || req.status !== "pending") return null;
+        const plan = this.planTopUp(req.user_id, req.limit_minutes, "ops", note || `申请 ${req.ref}`, req.email);
+        db.prepare(`UPDATE wanxing_plan_requests SET status = 'approved', decided_by = 'ops', decided_note = ?, decided_at = ?
+          WHERE ref = ? AND status = 'pending'`).run(String(note || ""), now(), String(ref));
+        return { plan, request: this.planRequestGet(ref) };
+      });
+      return run();
     },
 
     // ── Caller debt state ───────────────────────────────────────────────────

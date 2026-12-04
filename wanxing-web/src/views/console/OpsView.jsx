@@ -656,7 +656,7 @@ export function OpsView() {
               </div>
             </details>
           )}
-          <div className="text-[11px] text-slate-400">批准=经套餐发放路径落上限（与下方手动发放是同一条路，列表随即出现/更新）；驳回只记录备注、不发放。</div>
+          <div className="text-[11px] text-slate-400">批准=把申请的分钟数追加到申请人现有套餐上限（top-up，用完再申请即续上）；下方手动发放是「设定绝对上限」；驳回只记录备注、不发放。</div>
         </div>
         )}
 

@@ -361,6 +361,29 @@ test("4.1 my/statement: own identity reads plan + dual usage; ops token redirect
   await h.close();
 });
 
+// fix-wanxing-billing-read-honesty 2.1: a billing-plane lookup FAILURE must
+// not read as "no account / zero usage" — it is a 502 like the other billing
+// reads on this surface. Only a genuinely absent account reads planless.
+test("4.3 my/statement: lookup failure is 502; only a null account reads planless", async () => {
+  const sub = stubSub2api();
+  const down = sub.findUserByEmail.bind(sub);
+  sub.findUserByEmail = async (email) => {
+    if (email === sub.email) throw new Error("sub2api 503");
+    return down(email);
+  };
+  const h = appHarness({ sub });
+  const failed = await h.call("/api/wanxing/v1/console/my/statement", { headers: { Authorization: "Bearer good-id-token" } });
+  assert.equal(failed.status, 502, "a lookup failure is an error, not a planless zero");
+  await h.close();
+
+  const h2 = appHarness({ identities: { "nobody-token": "nobody@x.test" } });
+  const none = await h2.call("/api/wanxing/v1/console/my/statement", { headers: { Authorization: "Bearer nobody-token" } });
+  assert.equal(none.status, 200, "an absent account is a normal planless read");
+  assert.equal(none.body.plan, null);
+  assert.equal(none.body.usage.planMinutes, 0);
+  await h2.close();
+});
+
 // ── 4.2 the full chain: issue → turn draws the plan → exhausted refusal → adjust restores ──
 
 test("4.2 issue → turn → exhaust → PLAN_EXHAUSTED at the door → adjust → admitted again", async () => {
@@ -511,13 +534,14 @@ test("5.3 PUT approve: ops-only; issues the plan via planSet (stamped ops) then 
   assert.equal((await decide(ref, "rejected", "nope", OPS)).status, 409);
   assert.equal(h.store.planGet(h.sub.userId).limitMinutes, 5000);
   assert.equal(h.store.planRequestGet(ref).status, "approved");
-  // A later request approved ADJUSTS the same plan (stable plan_ref); with no
-  // decision note the plan's note points back at the request.
+  // A later request approved TOP-UPS the same plan (stable plan_ref): the
+  // requested minutes ADD to the existing cap. With no decision note the
+  // plan's note points back at the request.
   const s2 = await h.call(REQ_PATH, json("POST", { limitMinutes: 10000 }, ME));
   const a2 = await decide(s2.body.request.ref, "approved", "", OPS);
   assert.equal(a2.status, 200);
   assert.equal(a2.body.plan.planRef, plan.planRef);
-  assert.equal(a2.body.plan.limitMinutes, 10000);
+  assert.equal(a2.body.plan.limitMinutes, 15000, "approval is a top-up: 5000 + 10000");
   assert.equal(h.store.planGet(h.sub.userId).note, `申请 ${s2.body.request.ref}`);
   assert.equal((await h.call("/api/wanxing/v1/console/plans", { headers: OPS })).body.plans.length, 1);
   await h.close();
@@ -546,5 +570,33 @@ test("5.4 PUT reject: records the note, issues nothing, existing plan untouched;
   const queue = await h.call(REQ_PATH, { headers: OPS });
   assert.equal(queue.body.pending, 0);
   assert.equal(queue.body.requests.length, 1);
+  await h.close();
+});
+
+// fix-plan-period-and-renewal: the observed defect — a cap consumed to zero,
+// then a renewal approved at the SAME amount, used to leave remaining at 0
+// (silent no-op: approval overwrote the cap with the requested value). Top-up
+// semantics make the renewal restore headroom. Negative arm: any path that
+// leaves remaining at 0 after a same-amount renewal is red.
+test("5.5 approval top-ups: a same-amount renewal after exhaustion restores remaining (no silent no-op)", async () => {
+  const h = appHarness();
+  const ME = { Authorization: "Bearer good-id-token" };
+  const OPS = { "x-ops-token": OPS_TOKEN };
+  const decide = (ref) => h.call(`${REQ_PATH}/${ref}`, json("PUT", { status: "approved" }, OPS));
+  // First grant of 500, fully consumed (5 turns × 100 min).
+  const s1 = await h.call(REQ_PATH, json("POST", { limitMinutes: 500 }, ME));
+  await decide(s1.body.request.ref);
+  for (let i = 0; i < 5; i++) {
+    h.core.recordUsage({ caller: { userId: h.sub.userId, email: h.sub.email }, slug: "a", startedAt: 0, endedAt: 100 * 60_000, outcome: "ok" });
+  }
+  assert.equal(h.store.planUsed(h.sub.userId), 500);
+  assert.equal(h.store.planGet(h.sub.userId).limitMinutes - h.store.planUsed(h.sub.userId), 0);
+  // Renew at the same amount → the cap grows by it; the caller has room again.
+  const s2 = await h.call(REQ_PATH, json("POST", { limitMinutes: 500 }, ME));
+  const approved = await decide(s2.body.request.ref);
+  assert.equal(approved.status, 200);
+  assert.equal(approved.body.plan.limitMinutes, 1000, "top-up adds the requested minutes to the cap");
+  assert.equal(approved.body.plan.remainingMinutes, 500, "renewal must increase remaining");
+  assert.notEqual(approved.body.plan.remainingMinutes, 0, "remaining 0 after a same-amount renewal is the silent no-op defect");
   await h.close();
 });

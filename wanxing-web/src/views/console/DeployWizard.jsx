@@ -67,8 +67,9 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
   const sourcePacks = source === "mine" ? packs : (dirPacks?.packs ?? []);
   const pack = (source === "mine" ? packs : (dirPacks?.packs ?? []))?.find((p) => p.id === packId) ?? null;
   const agents = pack?.deployableAgents ?? [];
+  const detailUnavailable = packs?.filter((p) => p.detailUnavailable) ?? [];
   const deployable = packs?.filter((p) => p.deployable) ?? [];
-  const undeployable = packs?.filter((p) => !p.deployable) ?? [];
+  const undeployable = packs?.filter((p) => !p.deployable && !p.detailUnavailable) ?? [];
 
   const reset = () => {
     setStep(1);
@@ -352,13 +353,22 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                   <span className="text-left">{p.name}（v{p.version}）——pack 内没有带 serving 契约的 agent，不可部署为服务</span>
                 </div>
               ))}
+              {/* A failed detail read is not "no contract": keep the pack visible
+                  with an error + retry instead of silently marking it undeployable. */}
+              {detailUnavailable.map((p) => (
+                <div key={p.id} className="flex gap-2 items-center flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded font-mono bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">读取失败</span>
+                  <span className="text-left">{p.name}（v{p.version}）——pack 详情暂不可读，无法判定可部署性</span>
+                  <button onClick={() => loadMyPacks?.()} className="underline ml-1">重试</button>
+                </div>
+              ))}
             </div>
           )}
           {source === "dir" && (
             <div className="space-y-1">
               {dirErr && <div className="text-xs text-amber-600 dark:text-amber-400">目录读取失败（{dirErr}）<button onClick={loadDirectory} className="underline ml-1">重试</button></div>}
               {!dirErr && !dirPacks && <SkeletonLines rows={2} />}
-              {dirPacks && (dirPacks.packs ?? []).filter((p) => p.deployable).length === 0 && (
+              {dirPacks && (dirPacks.packs ?? []).filter((p) => p.deployable || p.detailUnavailable).length === 0 && (
                 <div className="text-xs text-slate-500">目录里暂无可部署的 pack（公开且含 serving 契约）。</div>
               )}
               {(dirPacks?.packs ?? []).filter((p) => p.deployable).map((p) => (
@@ -376,6 +386,13 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                     </button>
                   )}
                   <span className="text-slate-400">{(p.deployableAgents ?? []).map((a) => a.name ?? a.id).join("、") || "—"}</span>
+                </div>
+              ))}
+              {(dirPacks?.packs ?? []).filter((p) => p.detailUnavailable).map((p) => (
+                <div key={p.id} className="flex gap-2 items-center flex-wrap">
+                  <span className="px-1.5 py-0.5 rounded font-mono bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">读取失败</span>
+                  <span className="text-left text-slate-500">{p.name}（v{p.version}）——pack 详情暂不可读，无法判定可部署性</span>
+                  <button onClick={loadDirectory} className="underline ml-1">重试</button>
                 </div>
               ))}
             </div>

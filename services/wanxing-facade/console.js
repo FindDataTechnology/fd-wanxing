@@ -238,16 +238,22 @@ export function registerConsoleRoutes(app, {
       // rule as /console/deployments — without it this endpoint would leak
       // other deployers' usage.
       let allowed = null;
+      let viewerEmail = "";
       if (req.consoleIdentity) {
         let deps;
         try { deps = await bookkeeping.rows(); } catch (e) {
           return res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: String(e?.message || e) } });
         }
-        const email = String(req.consoleIdentity.email || "").toLowerCase();
-        allowed = new Set(deps.filter((d) => String(d.deployedBy || "").toLowerCase() === email).map((d) => d.agentPath));
+        viewerEmail = String(req.consoleIdentity.email || "").toLowerCase();
+        allowed = new Set(deps.filter((d) => String(d.deployedBy || "").toLowerCase() === viewerEmail).map((d) => d.agentPath));
       }
+      // Hosted-workspace storage rows carry their deployer directly (they are
+      // not agents, so the agentPath allowlist cannot match them). Include
+      // them for their own deployer — the collection path bills those GB, so
+      // excluding them here would make the visible bill disagree with the
+      // charged bill. Orphan workspace rows (no deployer) stay ops-only.
       const agents = (body.agents || [])
-        .filter((a) => !allowed || allowed.has(a.agent))
+        .filter((a) => !allowed || allowed.has(a.agent) || (viewerEmail && String(a.deployer || "").toLowerCase() === viewerEmail))
         .map((a) => {
         const hours = a.hours_with_data ?? 0;
         const days = a.days_with_data ?? 0;
@@ -807,7 +813,12 @@ export function registerConsoleRoutes(app, {
     let account = null;
     try {
       account = await sub2api.findUserByEmail(email);
-    } catch { /* an unresolvable identity reads as planless with zero usage */ }
+    } catch (e) {
+      // A lookup failure is NOT "no account": surface it the way every other
+      // billing-plane read on this surface does. Only a null account reads as
+      // planless-with-zero-usage.
+      return res.status(502).json({ error: `billing account lookup failed: ${e.message}` });
+    }
     if (!account) {
       return ok(res, { email, plan: null, usage: { planMinutes: 0, planTurns: 0, legacyMinutes: 0, legacyTurns: 0 } });
     }
@@ -831,9 +842,10 @@ export function registerConsoleRoutes(app, {
   // A verified identity submits for itself and lists only its own rows
   // (scoped by the identity's email — the my/statement seam; there is no
   // other-caller parameter on this surface); the ops credential lists the
-  // whole queue and is the ONLY adjudicator. Approval issues through planSet
-  // exactly like a hand-issued plan, so a request by itself never grants a
-  // minute; rejection records the note and issues nothing.
+  // whole queue and is the ONLY adjudicator. Approval top-ups the caller's
+  // plan by the requested minutes (a prepaid-bundle renewal), so a request by
+  // itself never grants a minute; rejection records the note and issues
+  // nothing.
   const PLAN_REQUEST_MIN = 60;
   const PLAN_REQUEST_MAX = 1_000_000;
 
@@ -884,15 +896,21 @@ export function registerConsoleRoutes(app, {
     if (!existing) return res.status(404).json({ error: "plan request not found" });
     if (existing.status !== "pending") return res.status(409).json({ error: `plan request already ${existing.status}` });
     let plan = null;
+    let request;
     if (status === "approved") {
-      // Issue FIRST, stamp second: a failed issue leaves the request pending
-      // and re-approvable, and planSet's upsert makes the retry idempotent.
-      // The plan's note falls back to the request ref so the plans list
-      // still says where the cap came from.
-      plan = store.planSet(existing.userId, existing.limitMinutes, "ops", note || `申请 ${existing.ref}`, existing.email);
+      // Approval is a TOP-UP: the requested minutes add to the caller's
+      // existing cap, so a renewal at the same amount after exhaustion is not
+      // a silent no-op. The top-up and the stamp ride ONE transaction (a
+      // top-up is not idempotent like the old absolute planSet, so a crash
+      // between them could double-credit on retry).
+      const approved = store.planRequestApproveTopUp(existing.ref, note);
+      if (!approved) return res.status(409).json({ error: "plan request was decided concurrently" });
+      plan = approved.plan;
+      request = approved.request;
+    } else {
+      request = store.planRequestDecide(existing.ref, "rejected", "ops", note);
+      if (!request) return res.status(409).json({ error: "plan request was decided concurrently" });
     }
-    const request = store.planRequestDecide(existing.ref, status, "ops", note);
-    if (!request) return res.status(409).json({ error: "plan request was decided concurrently" });
     say(`console: plan request ${existing.ref} ${status} by ops${plan ? ` (plan ${plan.planRef} → ${plan.limitMinutes} min for ${existing.email})` : ""}`);
     const used = plan ? store.planUsed(existing.userId) : 0;
     return ok(res, {

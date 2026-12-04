@@ -103,25 +103,24 @@ function StatementCard() {
       .then((d) => (setReqs(d.requests ?? []), setReqErr("")))
       .catch((e) => setReqErr(String(e?.message || e)));
 
-  useEffect(() => {
-    let live = true;
+  const loadStatement = () =>
     authFetch("/api/wanxing/v1/console/my/statement")
       .then(async (r) => {
         if (r.status === 403) throw new Error("ops 令牌没有身份——套餐对账请用登录身份查看");
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          throw new Error(d?.error || `HTTP ${r.status}`);
+        }
         return r.json();
       })
       .then((d) => {
-        if (!live) return;
         setStmt(d);
         setStmtErr("");
         loadRequests();
       })
-      .catch((e) => live && setStmtErr(String(e?.message || e)));
-    return () => {
-      live = false;
-    };
-  }, []);
+      .catch((e) => setStmtErr(String(e?.message || e)));
+
+  useEffect(() => { loadStatement(); }, []);
 
   const submitRequest = async (e) => {
     e.preventDefault();
@@ -141,7 +140,7 @@ function StatementCard() {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
       setDraft({ limit: "", note: "" });
-      setReqNote("已提交——运维批准后套餐自动生效，进度见下方「我的申请」。");
+      setReqNote("已提交——运维批准后申请的分钟数会追加到你的套餐上限，进度见下方「我的申请」。");
       await loadRequests();
     } catch (err) {
       setReqNote(String(err?.message || err));
@@ -154,8 +153,8 @@ function StatementCard() {
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3" data-testid="my-statement-panel">
       <h3 className="font-semibold">API 调用对账</h3>
-      <div className="text-[11px] text-slate-400">即原「我的套餐」——你作为 API 调用方的对账单：套餐是平台发放的包月额度（找运维开通），无套餐时按调用键余额逐分钟实扣。</div>
-      {stmtErr && <div className="text-xs text-amber-600 dark:text-amber-400">{stmtErr}</div>}
+      <div className="text-[11px] text-slate-400">即原「我的套餐」——你作为 API 调用方的对账单：套餐是平台发放的预付分钟包（找运维开通，用完可再申请补足），无套餐时按调用键余额逐分钟实扣。</div>
+      {stmtErr && <div className="text-xs text-amber-600 dark:text-amber-400">对账读取失败：{stmtErr} <button onClick={loadStatement} className="underline ml-1">重试</button></div>}
       {stmt && (
         <div className="text-xs text-slate-500 space-y-1" data-testid="my-statement-body">
           {stmt.plan ? (
@@ -193,7 +192,7 @@ function StatementCard() {
       {stmt && (
         <div className="border-t border-slate-200 dark:border-slate-800 pt-2 space-y-2 text-xs" data-testid="plan-request-section">
           <details data-testid="plan-request-toggle">
-            <summary className="cursor-pointer select-none font-semibold">{stmt.plan ? "申请调整套餐" : "申请套餐"}</summary>
+            <summary className="cursor-pointer select-none font-semibold">{stmt.plan ? "申请追加套餐额度" : "申请套餐"}</summary>
             <form onSubmit={submitRequest} className="pt-2 space-y-2">
               <div className="flex gap-1 flex-wrap items-center">
                 <span className="text-slate-500">建议档：</span>
