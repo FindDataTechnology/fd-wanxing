@@ -238,6 +238,41 @@ test("2.1 mint: both anonymous gates must be open; no secret fails closed; mint 
   } finally { await tight.close(); }
 });
 
+// ── 2.1.1 fix-anon-visitor-mint-allowance-bypass: repeated mint from same origin|ip shares the anon daily bucket ───────────────────
+
+test("2.1.1 anon mint: repeated mint from same origin|ip shares daily bucket (no vid reset)", async () => {
+  const h = embedHarness({ embed: { anonDailyMinutes: 3 } });
+  anonEnabledStore(h.store);
+  try {
+    // Mint 3 tokens from the same origin|ip — before the fix each would get a fresh vid
+    // and thus a fresh 3-minute bucket, allowing 9 minutes total. After the fix they
+    // all share one bucket keyed by sha256(origin|ip), so only 3 minutes total.
+    const token1 = await mintToken(h);
+    const token2 = await mintToken(h);
+    const token3 = await mintToken(h);
+
+    // Use each token once; after 3 turns the anon bucket should be exhausted.
+    const r1 = await h.call(CHAT_URL, send("turn1", { token: token1, idem: "d1" }));
+    assert.equal(r1.status, 200);
+    await waitFor(() => h.store.usagePending().length === 0);
+
+    const r2 = await h.call(CHAT_URL, send("turn2", { token: token2, idem: "d2" }));
+    assert.equal(r2.status, 200);
+    await waitFor(() => h.store.usagePending().length === 0);
+
+    const r3 = await h.call(CHAT_URL, send("turn3", { token: token3, idem: "d3" }));
+    assert.equal(r3.status, 200);
+    await waitFor(() => h.store.usagePending().length === 0);
+
+    // 4th turn with a fresh mint from same origin|ip must be 402 (bucket exhausted)
+    const token4 = await mintToken(h);
+    const r4 = await h.call(CHAT_URL, send("turn4", { token: token4, idem: "d4" }));
+    assert.equal(r4.status, 402);
+    assert.equal(r4.body.error.code, "ANON_ALLOWANCE_EXHAUSTED");
+    assert.equal(r4.body.error.loginUpgrade, true);
+  } finally { await h.close(); }
+});
+
 // ── 2.2 anonymous admission: double gate, own bucket, never host, scope ──────
 
 test("2.2 anon turn: admitted under both gates, tier-stamped, platform key settles; cross-slug token refuses", async () => {
@@ -251,7 +286,9 @@ test("2.2 anon turn: admitted under both gates, tier-stamped, platform key settl
     assert.ok(row, "anon ledger row landed");
     assert.ok(h.sub.adjustCalls.some((a) => a.operation === "subtract"), "platform subsidy key deducted for the anon turn");
     // Tier marker on the raw row: re-derive via the anon bucket.
-    assert.equal(h.store.chatSubsidyUsed(`anon:${verifyEphemeral(token, SECRET).vid}`, 0, Date.now() + 1000, "anon"), 1);
+    const anonPayload = verifyEphemeral(token, SECRET);
+    const anchor = typeof anonPayload.anchor === "string" ? anonPayload.anchor : anonPayload.vid;
+    assert.equal(h.store.chatSubsidyUsed(`anon:${anchor}`, 0, Date.now() + 1000, "anon"), 1);
 
     // Cross-agent replay: a token signed for another slug never opens this lane.
     const foreign = signEphemeral({ vid: "v-foreign", slug: "packs-p9-other", iat: Date.now(), exp: Date.now() + 60_000 }, SECRET);

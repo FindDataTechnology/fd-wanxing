@@ -312,7 +312,11 @@ export function createChatFace({
       } catch { /* allowlist diagnostics never apply on this call shape */ }
     }
     const anon = verifyEphemeral(bearer, cfg.embedSecret);
-    if (anon) return { email: "", sub: `anon:${anon.vid}`, tier: "anon", slug: anon.slug };
+    if (anon) {
+      // Prefer anchor (sha256(origin|ip)) for daily bucket; fallback to vid for pre-fix tokens.
+      const anchor = typeof anon.anchor === "string" ? anon.anchor : anon.vid;
+      return { email: "", sub: `anon:${anchor}`, tier: "anon", slug: anon.slug };
+    }
     return null;
   }
 
@@ -562,8 +566,9 @@ export function createChatFace({
         return res.status(429).json({ error: { code: "RATE_LIMITED", message: "visitor credential mint rate limit exceeded" } });
       }
       const vid = randomBytes(16).toString("hex");
+      const anchor = sha256(`${origin}|${ip}`);
       const exp = Date.now() + cfg.embedTtlMs;
-      const token = signEphemeral({ vid, slug, iat: Date.now(), exp }, cfg.embedSecret);
+      const token = signEphemeral({ vid, slug, iat: Date.now(), exp, anchor }, cfg.embedSecret);
       note("minted", slug, { origin, tier: "anon" });
       res.status(201).json({ token, tier: "anon", expiresAt: exp, anonymousDailyMinutes: cfg.anonDailyMinutes });
     });
