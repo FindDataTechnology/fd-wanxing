@@ -919,3 +919,27 @@ test("wizard reset restores mode/target to the initial clean state (not only the
   assert.ok(resetBody.includes("setTarget(INITIAL_DEPLOY.target)"), "reset 必须清空部署目标");
 });
 
+// ── fix-fleet-earnings-format-pagination ────────────────────────────────────
+// 缺字段不装零、不拼 $undefined/NaN：金额/百分比/笔数统一走 fmt*，缺省 —。
+test("earnings formatters render missing as — instead of $undefined/NaN", async () => {
+  const { fmtUsd, fmtPct, fmtCount } = await import("../src/views/console/FleetView.jsx");
+  assert.equal(fmtUsd(undefined), "—");
+  assert.equal(fmtUsd(null), "—");
+  assert.equal(fmtUsd(NaN), "—");
+  assert.equal(fmtPct(undefined), "—");
+  assert.equal(fmtPct(NaN), "—");
+  assert.equal(fmtCount(undefined), "—");
+  // 正常数值不变（正例）
+  assert.equal(fmtUsd(1.23456), "$1.2346");
+  assert.equal(fmtPct(0.12), "12%");
+  assert.equal(fmtCount(3), "3");
+});
+
+test("earnings summary never turns unknown totals into zero, and discloses row/total mismatch", async () => {
+  const { rowCountNotice, fmtCount } = await import("../src/views/console/FleetView.jsx");
+  assert.equal(fmtCount(undefined), "—", "totals 缺 turns 时是未知而非 0");
+  assert.equal(rowCountNotice(2, undefined), "显示 2 条 / 共 — 笔", "总数未知也要如实说");
+  assert.equal(rowCountNotice(2, 5), "显示 2 条 / 共 5 笔", "行数与总数不一致要有提示");
+  assert.equal(rowCountNotice(5, 5), null, "一致时不啰嗦");
+});
+

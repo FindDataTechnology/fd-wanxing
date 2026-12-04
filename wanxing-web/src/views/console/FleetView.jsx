@@ -23,6 +23,17 @@ import { factOf, badgeFor } from "../../status-facts.js";
 // serving/idle means. When NEITHER source knows anything yet (summary not
 // landed and the health section unavailable) this answers null and the card
 // shows no status marker at all, rather than flashing a confident "状态未知".
+// Missing is not zero: an absent figure reads as "—", never "$undefined"/NaN
+// or a pretend 0 that makes a read failure look like a real empty balance.
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+export const fmtUsd = (v) => (isNum(v) ? `$${v.toFixed(4)}` : "—");
+export const fmtPct = (v) => (isNum(v) ? `${(v * 100).toFixed(0)}%` : "—");
+export const fmtCount = (v) => (isNum(v) ? String(v) : "—");
+// The shown rows and the recorded total are two different numbers; say so
+// rather than letting the header imply the list is complete.
+export const rowCountNotice = (shown, total) =>
+  isNum(total) && total === shown ? null : `显示 ${shown} 条 / 共 ${fmtCount(total)} 笔`;
+
 export function fleetFactOf({ paused, sig, summaryLanded, health, healthSectionUp }) {
   const status =
     paused === true
@@ -426,6 +437,7 @@ export function FleetView({ focusSlug } = {}) {
     ({ config: loadConfig, callers: loadCallers, usage: loadUsage, allowance: loadAllowance, embed: loadEmbed })[kind](slug);
   };
 
+  const earnRows = earn?.rows ?? [];
   return (
     <div className="space-y-5">
       <div className="space-y-3">
@@ -874,20 +886,23 @@ export function FleetView({ focusSlug } = {}) {
           {earn && (
             <div className="space-y-1" data-testid="earnings-body">
               <div>
-                已入账 <b className="text-emerald-600 dark:text-emerald-400">${(earn.totals?.settledUsd ?? 0).toFixed(4)}</b>
-                {" · "}待入账 <b>${(earn.totals?.pendingUsd ?? 0).toFixed(4)}</b>
-                {" · "}共 {earn.totals?.turns ?? 0} 笔（外部真金回合的分成，入账即抵扣平台消耗，暂不支持提现）
+                已入账 <b className="text-emerald-600 dark:text-emerald-400">{fmtUsd(earn.totals?.settledUsd)}</b>
+                {" · "}待入账 <b>{fmtUsd(earn.totals?.pendingUsd)}</b>
+                {" · "}共 {fmtCount(earn.totals?.turns)} 笔（外部真金回合的分成，入账即抵扣平台消耗，暂不支持提现）
               </div>
-              {(earn.rows ?? []).length === 0 && <div className="text-slate-500">暂无分成记录——外部调用者经 API 车道付费调用你的 agent 时产生。</div>}
-              {(earn.rows ?? []).length > 0 && (
+              {rowCountNotice(earnRows.length, earn.totals?.turns) && (
+                <div className="text-xs text-slate-500" data-testid="earnings-count-notice">{rowCountNotice(earnRows.length, earn.totals?.turns)}</div>
+              )}
+              {earnRows.length === 0 && <div className="text-slate-500">暂无分成记录——外部调用者经 API 车道付费调用你的 agent 时产生。</div>}
+              {earnRows.length > 0 && (
                 <div className="space-y-0.5" data-testid="earnings-rows">
-                  {(earn.rows ?? []).map((r) => (
+                  {earnRows.map((r) => (
                     <div key={r.usageId} className="flex gap-2 items-center flex-wrap">
                       <span className={`px-1.5 py-0.5 rounded font-mono ${r.status === "settled" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"}`}>{r.status === "settled" ? "已入账" : "待入账"}</span>
                       <span className="font-mono">{r.agentSlug}</span>
-                      <span>回合收入 ${r.revenueUsd?.toFixed(4)} → 分成 <b>${r.amountUsd?.toFixed(4)}</b>{r.serviceRevenueUsd != null && r.tokenCostUsd != null
-                        ? `（服务费 $${r.serviceRevenueUsd.toFixed(4)} 抽成 ${(r.commission * 100).toFixed(0)}% · token 全额转付 $${r.tokenCostUsd.toFixed(4)}）`
-                        : `（服务费抽成 ${(r.commission * 100).toFixed(0)}%；token 全额转付）`}</span>
+                      <span>回合收入 {fmtUsd(r.revenueUsd)} → 分成 <b>{fmtUsd(r.amountUsd)}</b>{r.serviceRevenueUsd != null && r.tokenCostUsd != null
+                        ? `（服务费 ${fmtUsd(r.serviceRevenueUsd)} 抽成 ${fmtPct(r.commission)} · token 全额转付 ${fmtUsd(r.tokenCostUsd)}）`
+                        : `（服务费抽成 ${fmtPct(r.commission)}；token 全额转付）`}</span>
                     </div>
                   ))}
                 </div>
