@@ -61,6 +61,56 @@ test("sub2api key lookup: a single-user upstream that ignores the filter is refu
   assert.equal(await client.findUserByKey("sk-live-ATTACKER"), null);
 });
 
+test("sub2api key lookup: an account with >100 keys is listed across pages", async () => {
+  // sub2api clamps page_size to 1000 and answers {items,total,page,pages}; the
+  // client must walk the pages, or a key past the first page cannot be found
+  // (or attributed) at all.
+  const keys = Array.from({ length: 150 }, (_, i) => ({ id: i + 1, key: `sk-${i + 1}` }));
+  const target = keys[149]; // second page at the default size
+  const pages = [];
+  const client = createSub2apiClient({
+    baseUrl: "http://sub2api.test",
+    adminKey: "admin-secret",
+    fetchImpl: async (path) => {
+      if (!/\/api-keys(\?|$)/.test(path)) {
+        return new Response(JSON.stringify({ code: 0, data: { items: [{ id: 7, email: "big@finddata.tech" }] } }), { status: 200 });
+      }
+      const params = new URL(path, "http://sub2api.test").searchParams;
+      const page = Number(params.get("page"));
+      const size = Number(params.get("page_size"));
+      pages.push(page);
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { items: keys.slice((page - 1) * size, page * size), total: keys.length, page, page_size: size, pages: Math.ceil(keys.length / size) },
+      }), { status: 200 });
+    },
+  });
+  const listed = await client.listUserApiKeys(7);
+  assert.equal(listed.length, 150);
+  assert.deepEqual(pages, [1, 2]);
+  assert.deepEqual(await client.findUserByKey(target.key), { userId: 7, email: "big@finddata.tech" }, "an owner key on page 2 is provable");
+});
+
+test("sub2api key lookup: a later page failing fails the lookup closed", async () => {
+  // A partial list cannot prove absence; the read must throw (caller nulls).
+  const client = createSub2apiClient({
+    baseUrl: "http://sub2api.test",
+    adminKey: "admin-secret",
+    fetchImpl: async (path) => {
+      if (!/\/api-keys(\?|$)/.test(path)) {
+        return new Response(JSON.stringify({ code: 0, data: { items: [{ id: 7, email: "big@finddata.tech" }] } }), { status: 200 });
+      }
+      const page = Number(new URL(path, "http://sub2api.test").searchParams.get("page"));
+      if (page > 1) return new Response("{}", { status: 500 });
+      return new Response(JSON.stringify({
+        code: 0,
+        data: { items: [{ id: 1, key: "sk-first" }], total: 150, page: 1, page_size: 100, pages: 2 },
+      }), { status: 200 });
+    },
+  });
+  assert.equal(await client.findUserByKey("sk-first"), null);
+});
+
 test("sub2api key lookup: an unreadable key list fails closed", async () => {
   const client = createSub2apiClient({
     baseUrl: "http://sub2api.test",

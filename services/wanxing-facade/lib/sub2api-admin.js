@@ -86,12 +86,26 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
   // Uses the scoped mint credential when the deployment provides one
   // (SUB2API_MINT_KEY); the admin key otherwise. The admin list resolves the
   // plaintext key value (used only for the ownership hash below, never
-  // stored), and is bounded to one page — see the shortcut note at its use.
+  // stored). Walks every page: sub2api clamps page_size to 1000 and answers
+  // {items,total,page,pages}; a key past the first page must still be found
+  // (and attributed). A mid-walk failure throws — a partial list cannot prove
+  // absence, so callers fail closed.
   const listUserApiKeys = async (userId, { pageSize = 100 } = {}) => {
-    const out = await call(`/api/v1/admin/users/${Number(userId)}/api-keys?page=1&page_size=${Math.max(1, Math.min(Number(pageSize) || 100, 100))}`, {
-      headers: mintKeyValue ? { "x-api-key": mintKeyValue } : {},
-    });
-    return Array.isArray(out?.items) ? out.items : [];
+    const size = Math.max(1, Math.min(Number(pageSize) || 100, 1000));
+    const headers = mintKeyValue ? { "x-api-key": mintKeyValue } : {};
+    const items = [];
+    for (let page = 1; ; page += 1) {
+      const out = await call(`/api/v1/admin/users/${Number(userId)}/api-keys?page=${page}&page_size=${size}`, { headers });
+      const batch = Array.isArray(out?.items) ? out.items : [];
+      items.push(...batch);
+      const pages = Number(out?.pages);
+      const total = Number(out?.total);
+      const more = Number.isFinite(pages) ? page < pages
+        : Number.isFinite(total) ? items.length < total
+        : batch.length === size; // no counter: a short page is the last
+      if (!more) break;
+    }
+    return items;
   };
 
   return {
@@ -140,8 +154,7 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
       // that ignores both header and search would return its only user for
       // any key, so require the claim to hold locally: one of that user's
       // keys must hash to the request digest. No match (or an unreadable
-      // list) = not provable. shortcut: first 100 keys only; page it if an
-      // account exceeds that.
+      // list) = not provable. listUserApiKeys walks every page.
       let keys;
       try { keys = await listUserApiKeys(items[0].id); } catch { return null; }
       if (!keys.some((k) => typeof k.key === "string" && sha256(k.key) === digest)) return null;
