@@ -381,6 +381,95 @@ test("2.4 settlePending retries what the turn path could not settle", async () =
   assert.equal(store.usagePending().length, 0);
 });
 
+// ── Settlement classification: an error is NEVER "already charged" ──────────
+//
+// sub2api answers a replay with HTTP 200 + X-Idempotency-Replayed; every error
+// code (IN_PROGRESS / KEY_CONFLICT / RETRY_BACKOFF / …) means the deduction
+// did not land. The old code matched /duplicate|idempoten/ on the MESSAGE and
+// settled + credited the deployer — leaving the caller uncharged.
+
+test("settlement: IN_PROGRESS and KEY_CONFLICT leave the row pending with no share", async () => {
+  for (const [code, message] of [
+    ["IDEMPOTENCY_IN_PROGRESS", "idempotent request is still processing"],
+    ["IDEMPOTENCY_KEY_CONFLICT", "idempotency key reused with different payload"],
+  ]) {
+    const sub = stubSub2api();
+    const store = freshStore();
+    const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1 } });
+    const row = core.recordUsage({ caller: CALLER, slug: "a", idemKey: `k-${code}`, startedAt: 0, endedAt: 60_000, outcome: "ok" });
+    sub.adjustBalance = async (args) => {
+      sub.adjustCalls.push(args);
+      throw Object.assign(new Error(message), { code, status: 409 });
+    };
+    assert.equal(await core.trySettle(row), false, `${code} is not a settle`);
+    assert.equal(store.usageGet(row.id).settlement_status, "pending", `${code} leaves the row pending`);
+    assert.equal(store.earningsGet(row.id), null, `${code} must not credit the deployer`);
+    assert.equal(sub.adjustCalls.filter((c) => c.operation === "add").length, 0);
+  }
+});
+
+test("settlement: a retry prices from the frozen row rates, not live config", async () => {
+  const sub = stubSub2api();
+  const store = freshStore();
+  const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, tokenRateUsd: 0.0001 } });
+  const row = core.recordUsage({ caller: CALLER, slug: "a", idemKey: "kf", startedAt: 0, endedAt: 60_000, outcome: "ok", usage: { input_tokens: 1500, output_tokens: 0 } });
+  let first = true;
+  sub.adjustBalance = async (args) => {
+    sub.adjustCalls.push(args);
+    if (first && args.operation === "subtract") {
+      first = false;
+      throw Object.assign(new Error("idempotent request is still processing"), { code: "IDEMPOTENCY_IN_PROGRESS", status: 409 });
+    }
+    return { replayed: false };
+  };
+  assert.equal(await core.trySettle(row), false);
+  core.config.tokenRateUsd = 0.5; // operator changes the rate between attempts
+  assert.equal(await core.trySettle(row), true);
+  const subtract = sub.adjustCalls.filter((c) => c.operation === "subtract").at(-1);
+  assert.equal(subtract.amountUsd, 0.25, "1 min × 0.10 + 1500 tokens × frozen 0.0001");
+});
+
+test("settlement: a 200 replay settles once and never double-credits the share", async () => {
+  const h = shareHarness();
+  const row = h.core.recordUsage({ caller: CALLER, slug: "a", idemKey: "kr", startedAt: 0, endedAt: 60_000, outcome: "ok" });
+  let subtracts = 0;
+  h.sub.adjustBalance = async (args) => {
+    h.sub.adjustCalls.push(args);
+    if (args.operation === "subtract") {
+      subtracts += 1;
+      return { replayed: subtracts > 1 };
+    }
+    return { replayed: false };
+  };
+  assert.equal(await h.core.trySettle(row), true);
+  assert.equal(await h.core.trySettle(row), true, "a replayed 200 is settled, not a failure");
+  assert.equal(subtracts, 2, "both attempts hit the upstream; only one landed");
+  assert.equal(h.sub.adjustCalls.filter((c) => c.operation === "add").length, 1, "one share only");
+  assert.equal(h.store.earningsGet(row.id).status, "settled");
+});
+
+test("settlement: concurrent same-key settles land one charge and one share", async () => {
+  const h = shareHarness();
+  const row = h.core.recordUsage({ caller: CALLER, slug: "a", idemKey: "kc", startedAt: 0, endedAt: 60_000, outcome: "ok" });
+  const seen = new Set();
+  let effectiveSubtracts = 0;
+  let effectiveAdds = 0;
+  h.sub.adjustBalance = async (args) => {
+    h.sub.adjustCalls.push(args);
+    const key = `${args.operation}:${args.idempotencyKey}`;
+    if (seen.has(key)) return { replayed: true };
+    seen.add(key);
+    if (args.operation === "subtract") effectiveSubtracts += 1;
+    else effectiveAdds += 1;
+    return { replayed: false };
+  };
+  await Promise.all([h.core.trySettle(row), h.core.trySettle(row)]);
+  assert.equal(effectiveSubtracts, 1, "upstream idempotency keeps one caller deduction");
+  assert.equal(effectiveAdds, 1, "one deployer share");
+  assert.equal(h.store.usageGet(row.id).settlement_status, "settled");
+  assert.equal(h.store.earningsGet(row.id).status, "settled");
+});
+
 test("5.1 the usage board aggregates by caller and by agent", async () => {
   const sub = stubSub2api();
   const store = freshStore();
@@ -1627,19 +1716,19 @@ test("share 2.3 crediting is idempotent across retries and races", async () => {
   };
   await h.core.trySettle(row);
   assert.equal(h.store.earningsGet(row.id).status, "pending");
-  // Crash-between-credit-and-mark replay: the retry's add is refused upstream
-  // as a duplicate — that refusal IS the settled state.
+  // Crash-between-credit-and-mark replay: upstream answers the retry with
+  // 200 + X-Idempotency-Replayed (replayed:true) — a success, not an error.
   h.sub.adjustBalance = async (args) => {
     h.sub.adjustCalls.push(args);
-    if (args.operation === "add") throw new Error("duplicate idempotency key refused");
-    return { ok: true };
+    if (args.operation === "add") return { replayed: true };
+    return { replayed: false };
   };
-  assert.equal(await h.core.creditShare(row), true, "duplicate refusal IS the settled state");
+  assert.equal(await h.core.creditShare(row), true, "a replayed 200 IS the settled state");
   assert.equal(h.store.earningsGet(row.id).status, "settled");
   // A later racing creditShare (inline vs sweep) is a pure no-op.
   assert.equal(await h.core.creditShare(row), true);
   const adds = h.sub.adjustCalls.filter((c) => c.operation === "add");
-  assert.equal(adds.length, 2, "one failed add + one refused replay — no third call");
+  assert.equal(adds.length, 2, "one failed add + one replayed success — no third call");
   assert.equal(h.store.earningsTotals(DEPLOYER_ID).settledUsd, 0.07, "totals count the share once");
 });
 
@@ -2796,6 +2885,41 @@ test("D6 mirror client: request body matches the contract; duplicate is surfaced
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("settle client: errors carry the machine code; replay is a 200 + header, not an error", async () => {
+  const { createSub2apiClient } = await import("../services/wanxing-facade/lib/sub2api-admin.js");
+  const fake = (status, body, headers = {}) => async () =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
+  const opts = { userId: 7, amountUsd: 0.25, operation: "subtract", idempotencyKey: "wu_x" };
+
+  const conflict = createSub2apiClient({
+    baseUrl: "http://sub2api.test", adminKey: "k",
+    fetchImpl: fake(409, { code: "IDEMPOTENCY_KEY_CONFLICT", message: "idempotency key reused with different payload" }),
+  });
+  await assert.rejects(() => conflict.adjustBalance(opts), (e) => {
+    assert.equal(e.code, "IDEMPOTENCY_KEY_CONFLICT");
+    assert.equal(e.status, 409);
+    return true;
+  });
+
+  const inProgress = createSub2apiClient({
+    baseUrl: "http://sub2api.test", adminKey: "k",
+    fetchImpl: fake(409, { code: "IDEMPOTENCY_IN_PROGRESS", message: "idempotent request is still processing" }),
+  });
+  await assert.rejects(() => inProgress.adjustBalance(opts), (e) => e.code === "IDEMPOTENCY_IN_PROGRESS");
+
+  const replay = createSub2apiClient({
+    baseUrl: "http://sub2api.test", adminKey: "k",
+    fetchImpl: fake(200, { code: 0, data: { id: 7 } }, { "X-Idempotency-Replayed": "true" }),
+  });
+  assert.deepEqual(await replay.adjustBalance(opts), { replayed: true });
+
+  const fresh = createSub2apiClient({
+    baseUrl: "http://sub2api.test", adminKey: "k",
+    fetchImpl: fake(200, { code: 0, data: { id: 7 } }),
+  });
+  assert.deepEqual(await fresh.adjustBalance(opts), { replayed: false });
 });
 
 test("resource charges: insert-before-charge is idempotent; pending rows sweep", () => {

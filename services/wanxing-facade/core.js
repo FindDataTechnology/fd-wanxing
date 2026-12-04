@@ -20,6 +20,23 @@ const numOrNull = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Numb
 // uses; cache counters are informational and never double-counted here).
 const tokenCountOf = (row) => (numOrNull(row.tokensIn ?? row.tokens_in) ?? 0) + (numOrNull(row.tokensOut ?? row.tokens_out) ?? 0);
 const cpuSecondsOf = (row) => (numOrNull(row.cpuMs ?? row.cpu_ms) ?? 0) / 1000;
+// Settlement inputs are frozen on the usage row at record time. A retry MUST
+// price from them, not live config: changing a rate between attempts changes
+// the upstream idempotency payload (=> KEY_CONFLICT) and the amount. Rows from
+// before the freeze have NULL and fall back to config (the only available
+// price); that legacy window ends at the migration.
+const frozenRate = (row, camel, snake, fallback) => {
+  const v = row[camel] ?? row[snake];
+  return v == null || !Number.isFinite(Number(v)) ? fallback : Number(v);
+};
+// Upstream codes that mean "not decided yet" (the first attempt is still
+// processing / in backoff / the store blipped): retry later, do not walk the
+// caller toward suspension. Every other error is a real refusal.
+const TRANSIENT_SETTLE_CODES = new Set([
+  "IDEMPOTENCY_IN_PROGRESS",
+  "IDEMPOTENCY_RETRY_BACKOFF",
+  "IDEMPOTENCY_STORE_UNAVAILABLE",
+]);
 
 export function maskKey(key) {
   const s = String(key || "");
@@ -310,6 +327,10 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       outcome,
       minutesBilled,
       rateUsd: cfg.ratePerMin,
+      // Frozen settlement inputs (see frozenRate): retries price from these.
+      tokenRateUsd: cfg.tokenRateUsd,
+      cpuRateUsd: cfg.cpuRateUsd,
+      shareCommission: cfg.shareCommission,
       settlementStatus: billable ? "pending" : "waived",
       // Chat-lane dimensions (add-agent-chat-lane D3); api rows keep nulls.
       // visitor_tier (add-embed-copilot-lane D2): 'anon' for embed-lane
@@ -394,31 +415,31 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       if (!deployer) return false;
       if (deployer.userId === Number(row.callerId)) return false; // self-call: no share
       const serviceRevenue = Number((row.minutesBilled * row.rateUsd).toFixed(4));
+      const tokenRate = frozenRate(row, "tokenRateUsd", "token_rate_usd", cfg.tokenRateUsd);
+      const cpuRate = frozenRate(row, "cpuRateUsd", "cpu_rate_usd", cfg.cpuRateUsd);
+      const commission = frozenRate(row, "shareCommission", "share_commission", cfg.shareCommission);
       // Model pass-through goes back to the deployer in full (their key paid
       // the provider); the commission applies only to the service fee.
-      const tokenCost = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(10));
-      const cpuCost = Number((cpuSecondsOf(row) * cfg.cpuRateUsd).toFixed(10));
+      const tokenCost = Number((tokenCountOf(row) * tokenRate).toFixed(10));
+      const cpuCost = Number((cpuSecondsOf(row) * cpuRate).toFixed(10));
       const revenue = Number((serviceRevenue + tokenCost + cpuCost).toFixed(4));
       // Deployer gets the model pass-through back; compute (cpu) is platform
       // cost and stays with the platform. Commission applies to service only.
-      const amount = Number((tokenCost + serviceRevenue * (1 - cfg.shareCommission)).toFixed(8));
+      const amount = Number((tokenCost + serviceRevenue * (1 - commission)).toFixed(8));
       if (!(amount > 0)) return false;
       store.earningsInsertOrIgnore({
         usageId: row.id, deployerUserId: deployer.userId, deployerEmail: deployer.email,
-        agentSlug: row.agentSlug, revenueUsd: revenue, amountUsd: amount, commission: cfg.shareCommission,
+        agentSlug: row.agentSlug, revenueUsd: revenue, amountUsd: amount, commission,
       });
-      try {
-        await sub2api.adjustBalance({
-          userId: deployer.userId,
-          amountUsd: amount,
-          operation: "add",
-          idempotencyKey: `share:${row.id}`,
-        });
-      } catch (e) {
-        // A duplicate refusal means the credit already landed (crash between
-        // upstream success and the local mark) — that IS the settled state.
-        if (!/duplicate|idempoten/i.test(String(e?.message || ""))) throw e;
-      }
+      // A fresh 200 landed now; a replayed 200 landed on the earlier attempt.
+      // Any error (IN_PROGRESS/CONFLICT/…) is NOT landed — the outer catch
+      // leaves the earnings row pending for the sweep.
+      await sub2api.adjustBalance({
+        userId: deployer.userId,
+        amountUsd: amount,
+        operation: "add",
+        idempotencyKey: `share:${row.id}`,
+      });
       store.earningsMarkSettled(row.id);
       return true;
     } catch (e) {
@@ -533,10 +554,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     // deployer's key already paid the provider, so creditShare hands this
     // component straight back — the platform earns on minutes, not tokens.
     // 0 rate = the pre-resource-billing amount, unchanged.
-    const tokenUsd = Number((tokenCountOf(row) * cfg.tokenRateUsd).toFixed(10));
+    const tokenRate = frozenRate(row, "tokenRateUsd", "token_rate_usd", cfg.tokenRateUsd);
+    const cpuRate = frozenRate(row, "cpuRateUsd", "cpu_rate_usd", cfg.cpuRateUsd);
+    const tokenUsd = Number((tokenCountOf(row) * tokenRate).toFixed(10));
     // Actual compute (cloud-style): CPU-seconds the turn ran, at the core-second
     // rate. Waiting on the model is not charged — this is the fairness fix.
-    const cpuUsd = Number((cpuSecondsOf(row) * cfg.cpuRateUsd).toFixed(10));
+    const cpuUsd = Number((cpuSecondsOf(row) * cpuRate).toFixed(10));
     const amount = Number((serviceUsd + tokenUsd + cpuUsd).toFixed(8));
     // Zero-amount resource billing: with no minute fee, a turn whose usage was
     // never reported (no tokens, no CPU) computes to $0. Asking the billing
@@ -561,15 +584,16 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       await creditShare(row); // ADR-0022: same-turn deployer share, best-effort
       return true;
     } catch (e) {
-      // A retry whose deduction already landed (crash between the upstream
-      // success and the local mark) comes back as a duplicate refusal — that
-      // IS the settled state, not a new failure.
-      if (/duplicate|idempoten/i.test(String(e?.message || ""))) {
-        store.usageMarkSettled(row.id);
-        store.clearCaller(row.callerId);
-        await creditShare(row); // the original landing credits its share here
-        return true;
+      // A replay is never an error: sub2api answers a replay with 200 +
+      // X-Idempotency-Replayed. IN_PROGRESS / RETRY_BACKOFF / KEY_CONFLICT /
+      // KEY_INVALID / any other error means the deduction did NOT land —
+      // settle and share NOTHING; leave the row pending.
+      const code = e?.code ?? null;
+      if (TRANSIENT_SETTLE_CODES.has(code)) {
+        console.warn(`[wanxing:settle] ${code} for ${row.id}; still pending, will retry`);
+        return false;
       }
+      console.warn(`[wanxing:settle] deduction failed for ${row.id} (status ${e?.status ?? "n/a"}, code ${code ?? "n/a"}): ${e?.message || e}`);
       const failures = store.recordSettlementFailure(row.callerId, e?.message || "settlement failed");
       if (failures >= cfg.suspendAfterFailures) {
         store.suspendCaller(row.callerId, `settlement failed ${failures}× (${e?.message || e})`);
@@ -579,9 +603,9 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
   }
 
   // Boot/timer sweep: retry everything still pending. The row id's
-  // Idempotency-Key makes retries safe — a deduction that already landed is
-  // refused upstream as a duplicate, which adjustBalance surfaces as an
-  // error; treat idempotent-duplicate replies as settled. Chat-lane pending
+  // Idempotency-Key makes retries safe — a deduction that already landed
+  // replays as 200 + X-Idempotency-Replayed (a normal success, not an error);
+  // an error reply means it did not land and the row stays pending. Chat-lane pending
   // rows (channel=chat) settle against their settler, not the caller's key:
   // onChatRow owns them (add-agent-chat-lane 3.2); without the hook they
   // stay pending for a later sweep that has one.

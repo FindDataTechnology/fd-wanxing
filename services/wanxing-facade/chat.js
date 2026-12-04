@@ -180,13 +180,16 @@ export function createChatFace({
     return new Set([...perAgent.map((o) => String(o).toLowerCase()), ...cfg.embedOrigins]);
   };
 
-  const chatable = (state) =>
+  // Servability is the gate every lane shares: the agent exists, is public,
+  // and is neither paused nor registry-disabled.
+  const servable = (state) =>
     Boolean(state?.exists) && state.visibility !== "private" && !state.paused &&
     // A disabled entry is not servable (same rule as the API lane's admit).
     // Without this the /status probe answered chatAble:true for an agent the
     // registry had switched off (measured 2026-11-24).
-    !state.disabled &&
-    (subsidyOpen() || hostRemaining(state.slug) > 0);
+    !state.disabled;
+
+  const chatable = (state) => servable(state) && (subsidyOpen() || hostRemaining(state.slug) > 0);
 
   // The waterfall (D4): subsidy first, host allowance second; a chat turn
   // must resolve a settler BEFORE it starts or it is refused with the
@@ -226,9 +229,9 @@ export function createChatFace({
   // ── Chat settlement (3.2) ──────────────────────────────────────────────────
   // host rows: the packs internal contract, idempotent by the row id (D5).
   // subsidy rows: deduct the platform settlement key's holder, same shape as
-  // the API lane's trySettle (duplicate refusal = settled). Failures leave
-  // the row pending — the sweep retries; visitors are never suspended for a
-  // settlement that is not theirs.
+  // the API lane's trySettle. Only a success (fresh or 200 replay) is settled;
+  // failures leave the row pending — the sweep retries; visitors are never
+  // suspended for a settlement that is not theirs.
   let subsidyHolderCache = null; // { at, userId }
   // Accepts both row shapes: the inline path (finish) passes the camelCase
   // row from recordUsage, the sweep passes raw snake_case ledger rows.
@@ -278,22 +281,17 @@ export function createChatFace({
         }
         userId = subsidyHolderCache.userId;
       }
-      try {
-        await sub2api.adjustBalance({
-          userId,
-          amountUsd: amount,
-          operation: "subtract",
-          idempotencyKey: row.id,
-        });
-        store.usageMarkSettled(row.id);
-        return true;
-      } catch (e) {
-        if (/duplicate|idempoten/i.test(String(e?.message || ""))) {
-          store.usageMarkSettled(row.id);
-          return true;
-        }
-        throw e;
-      }
+      // A replay is 200 + X-Idempotency-Replayed (a normal success). Any
+      // thrown error means the deduction did not land — leave the row pending
+      // for the sweep; never treat an error code as "already charged".
+      await sub2api.adjustBalance({
+        userId,
+        amountUsd: amount,
+        operation: "subtract",
+        idempotencyKey: row.id,
+      });
+      store.usageMarkSettled(row.id);
+      return true;
     }
     return false;
   }
@@ -357,8 +355,11 @@ export function createChatFace({
     if (!st?.exists) return { state: "closed", reason: "agent_missing" };
     if (st.visibility === "private") return { state: "closed", reason: "agent_private" };
     if (st.paused) return { state: "closed", reason: "agent_paused" };
-    const anonymousOpen = anonOpenFor(binding.agentSlug);
     const tenantPossible = chatable(st);
+    // An anonymous lane is only "open" when the agent is servable at all —
+    // the same disabled/paused/private gate the tenant lane passes (its own
+    // allowance is checked by anonOpenFor, not the tenant subsidy).
+    const anonymousOpen = anonOpenFor(binding.agentSlug) && servable(st);
     if (!anonymousOpen && !tenantPossible) return { state: "closed", reason: "chat_not_open" };
     return {
       state: "ready",
@@ -468,7 +469,9 @@ export function createChatFace({
       res.json({
         chatAble: chatable(state),
         reason: state.paused ? "agent_paused" : (!subsidyOpen() && hostRemaining(state.slug) <= 0 ? "chat_not_open" : null),
-        anonymous: anonOpenFor(state.slug),
+        // Anonymous is open only if the agent is servable: a disabled or
+        // paused agent never claims an anonymous lane.
+        anonymous: anonOpenFor(state.slug) && servable(state),
         agent: { name: state.entry?.name ?? state.slug, description: state.entry?.description ?? "" },
         theme: {},
         // The lane relays in-flight asks and answers them on the side route
@@ -533,6 +536,9 @@ export function createChatFace({
       if (state.paused) {
         return res.status(423).json({ error: { code: "AGENT_PAUSED", message: "this agent is paused" } });
       }
+      if (state.disabled) {
+        return res.status(403).json({ error: { code: "AGENT_DISABLED", message: "this agent is disabled in the registry" } });
+      }
       // The widget passes its attested embedding origin in the body; a
       // FOREIGN browser-set Origin header (a cross-origin direct call)
       // always wins over the claim. But browsers set Origin on EVERY POST —
@@ -551,7 +557,9 @@ export function createChatFace({
         note("refused", slug, { stage: "mint", code: "EMBED_ORIGIN_NOT_ALLOWED", origin: origin || "(none)" });
         return res.status(403).json({ error: { code: "EMBED_ORIGIN_NOT_ALLOWED", message: "this origin is not allowed to embed that agent" } });
       }
-      if (!anonOpenFor(slug)) {
+      // Same servability gate as the tenant lane: anonymous is not a way
+      // around a disabled/paused/private agent.
+      if (!anonOpenFor(slug) || !servable(state)) {
         note("refused", slug, { stage: "mint", code: "ANON_NOT_OPEN", origin });
         return res.status(403).json({
           error: { code: "ANON_NOT_OPEN", message: "anonymous conversations are not enabled for this agent", hint: "login to continue", loginUpgrade: true },
@@ -623,7 +631,14 @@ export function createChatFace({
       // Tenant visitors keep the chatability gate and waterfall unchanged.
       let settler = null;
       if (visitor.tier === "anon") {
-        if (!anonOpenFor(slug)) {
+        // Anonymous admission passes the SAME servability gate as the tenant
+        // lane: an agent the registry disabled must not serve anonymous turns
+        // (or bill the platform subsidy) just because anonOpenFor is true.
+        if (state.disabled) {
+          note("refused", slug, { stage: "admission", code: "AGENT_DISABLED", channel: "chat", tier: "anon" });
+          return res.status(403).json({ error: { code: "AGENT_DISABLED", message: "this agent is disabled in the registry" } });
+        }
+        if (!anonOpenFor(slug) || !servable(state)) {
           note("refused", slug, { stage: "admission", code: "ANON_NOT_OPEN", channel: "chat", tier: "anon" });
           return res.status(403).json({
             error: {

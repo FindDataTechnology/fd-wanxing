@@ -88,9 +88,10 @@ function embedHarness({
   embed = {},
   subsidyUserId = 7,
   upstream = () => jsonReply(),
+  entry: entryOverride = {},
 } = {}) {
   const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 1000 } });
-  const entry = { name: "Copilot", description: "embedded", version: "1", visibility: "public", capabilities: { streaming: true }, skills: [], tags: [], metadata: {} };
+  const entry = { name: "Copilot", description: "embedded", version: "1", visibility: "public", capabilities: { streaming: true }, skills: [], tags: [], metadata: {}, ...entryOverride };
   const logtoStub = {
     configured: true,
     async verifyIdToken(token, { allowlist } = {}) {
@@ -296,6 +297,55 @@ test("2.2 tenant regression: the logged-in waterfall is unchanged beside the ano
     assert.equal(r2.body.error.code, "CHAT_ALLOWANCE_EXHAUSTED");
     // No credential at all still refuses the classic way.
     assert.equal((await h.call(CHAT_URL, send("hi"))).status, 401);
+  } finally { await h.close(); }
+});
+
+// ── 2.2b a registry-disabled/paused agent is not an anonymous lane ──────────
+//
+// anonOpenFor only describes the deployer's anonymous switch. A registry
+// disable must still refuse the anonymous lane — otherwise a disabled agent
+// keeps serving anonymous turns and charging the platform subsidy.
+
+test("2.2b disabled agent: mint and anon turn refuse; no usage, no subsidy charge; embed-config honest", async () => {
+  const h = embedHarness({ chat: { subsidyEnabled: true }, entry: { is_enabled: false } });
+  anonEnabledStore(h.store);
+  try {
+    const minted = await h.call(`${CHAT_URL}/visitor-token`, mint("https://lex.example"));
+    assert.equal(minted.status, 403, JSON.stringify(minted.body));
+    assert.equal(minted.body.error.code, "AGENT_DISABLED");
+
+    const cfg = await h.call(`${CHAT_URL}/embed-config`);
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.body.chatAble, false);
+    assert.equal(cfg.body.anonymous, false, "a disabled agent must not advertise an anonymous lane");
+
+    // A token minted before the disable (or signed out of band) still refuses
+    // at the turn surface — and nothing is recorded or billed.
+    const stale = signEphemeral({ vid: "v-stale", slug: SLUG, iat: Date.now(), exp: Date.now() + 60_000 }, SECRET);
+    const r = await h.call(CHAT_URL, send("hi", { token: stale, idem: "disabled-1" }));
+    assert.equal(r.status, 403, JSON.stringify(r.body));
+    assert.equal(r.body.error.code, "AGENT_DISABLED");
+    assert.equal(h.store.usageByCaller(SLUG, 0).length, 0, "no usage row for a refused anon turn");
+    assert.equal(h.sub.adjustCalls.filter((a) => a.operation === "subtract").length, 0, "no subsidy deduction");
+  } finally { await h.close(); }
+});
+
+test("2.2b paused agent: mint refuses and embed-config anonymous is false", async () => {
+  const h = embedHarness({ chat: { subsidyEnabled: true }, entry: { metadata: { paused: true } } });
+  anonEnabledStore(h.store);
+  try {
+    assert.equal((await h.call(`${CHAT_URL}/visitor-token`, mint("https://lex.example"))).status, 423);
+    assert.equal((await h.call(`${CHAT_URL}/embed-config`)).body.anonymous, false);
+  } finally { await h.close(); }
+});
+
+test("2.2b positive: an enabled agent with anonOpen still admits the anonymous lane", async () => {
+  const h = embedHarness({ chat: { subsidyEnabled: true } });
+  anonEnabledStore(h.store);
+  try {
+    const token = await mintToken(h);
+    assert.equal((await h.call(CHAT_URL, send("hi", { token, idem: "enabled-1" }))).status, 200);
+    assert.equal((await h.call(`${CHAT_URL}/embed-config`)).body.anonymous, true);
   } finally { await h.close(); }
 });
 

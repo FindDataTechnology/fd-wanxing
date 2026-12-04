@@ -41,7 +41,13 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
   const doFetch = fetchImpl ?? ((path, init = {}) => fetchWithTimeout(base + path, { ...init, timeoutMs: effectiveTimeout }));
   const degraded = () => !key;
 
-  async function call(path, { method = "GET", body, headers = {} } = {}) {
+  // Structured result for callers that must classify idempotency outcomes.
+  // `replayed` is upstream's ONLY "already landed" signal: sub2api returns
+  // HTTP 200 + X-Idempotency-Replayed on a replay; every error code
+  // (IDEMPOTENCY_IN_PROGRESS / _KEY_CONFLICT / _RETRY_BACKOFF / …) means the
+  // request did NOT land. Error objects carry the machine code too, so no
+  // caller has to match agent-facing message text.
+  async function callRaw(path, { method = "GET", body, headers = {} } = {}) {
     const res = await doFetch(path, {
       method,
       headers: {
@@ -57,9 +63,20 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     } catch { /* non-JSON error body */ }
     if (!res.ok || (doc && typeof doc.code === "number" && doc.code !== 0)) {
       const message = doc?.message || `sub2api ${method} ${path} failed (${res.status})`;
-      throw Object.assign(new Error(message), { status: res.ok ? 502 : res.status, body: doc });
+      throw Object.assign(new Error(message), {
+        status: res.ok ? 502 : res.status,
+        code: doc?.code ?? null,
+        body: doc,
+      });
     }
-    return doc?.data ?? doc;
+    return {
+      data: doc?.data ?? doc,
+      replayed: res.headers?.get?.("x-idempotency-replayed") === "true",
+    };
+  }
+
+  async function call(path, opts) {
+    return (await callRaw(path, opts)).data;
   }
 
   return {
@@ -133,11 +150,14 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     // body is UpdateBalanceRequest {balance, operation} (probed 2026-10-02:
     // both fields required; operation "add" credits the amount).
     async adjustBalance({ userId, amountUsd, operation = "add", idempotencyKey }) {
-      return call(`/api/v1/admin/users/${userId}/balance`, {
+      const { replayed } = await callRaw(`/api/v1/admin/users/${userId}/balance`, {
         method: "POST",
         headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
         body: { balance: Number(amountUsd), operation },
       });
+      // A fresh 200 means this call moved the money; a replayed 200 means the
+      // earlier attempt did. Both are landed — errors (thrown above) are not.
+      return { replayed };
     },
 
     // Virtual usage mirror (add-serving-plans D6): makes a plan-settled turn

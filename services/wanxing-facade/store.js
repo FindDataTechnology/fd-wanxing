@@ -34,8 +34,13 @@ export function settledUsdFor(row, rates = {}) {
   if (row.settlement_status === "settled" && row.revenue_usd != null) {
     return Number(row.revenue_usd);
   }
-  const tRate = rates.tokenRateUsd === null ? null : Number(rates.tokenRateUsd ?? 0);
-  const cRate = rates.cpuRateUsd === null ? null : Number(rates.cpuRateUsd ?? 0);
+  // Pending rows price from the rates FROZEN on the row (what settlement will
+  // actually charge); only pre-change rows without frozen rates fall back to
+  // the live rates argument.
+  const tRate = row.token_rate_usd != null ? Number(row.token_rate_usd)
+    : rates.tokenRateUsd === null ? null : Number(rates.tokenRateUsd ?? 0);
+  const cRate = row.cpu_rate_usd != null ? Number(row.cpu_rate_usd)
+    : rates.cpuRateUsd === null ? null : Number(rates.cpuRateUsd ?? 0);
   if (tRate == null || cRate == null) return null; // rate unknown ⇒ can't price
   const rate = Number(row.rate_usd);
   if (!Number.isFinite(rate)) return null;
@@ -206,6 +211,14 @@ export function createWanxingStore({ file }) {
   // MB-ms, measured by the runner. NULL = unmeasured, never zero.
   if (!usageCols.has("cpu_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cpu_ms INTEGER`);
   if (!usageCols.has("mem_mb_ms")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN mem_mb_ms REAL`);
+  // Frozen settlement inputs (fix-wanxing-settlement-idempotency-classification):
+  // the rates and commission in force when the row was recorded. Settlement
+  // retries MUST price from these, never live config — otherwise an operator
+  // rate change between attempts changes the upstream idempotency payload
+  // (KEY_CONFLICT) and the amount. NULL = pre-change row (legacy fallback).
+  if (!usageCols.has("token_rate_usd")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN token_rate_usd REAL`);
+  if (!usageCols.has("cpu_rate_usd")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cpu_rate_usd REAL`);
+  if (!usageCols.has("share_commission")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN share_commission REAL`);
 
   // Deployer resource charges (add-residency-resource-billing): one row per
   // deployer per day, idempotent by (deployer_id, day). The row is written
@@ -575,9 +588,9 @@ export function createWanxingStore({ file }) {
     },
     // ── Usage ledger ────────────────────────────────────────────────────────
     usageInsert(row) {
-      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, context_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.contextId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null);
+      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, context_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms, token_rate_usd, cpu_rate_usd, share_commission)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.contextId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null, row.tokenRateUsd ?? null, row.cpuRateUsd ?? null, row.shareCommission ?? null);
     },
     // Turn-lineage read (reconcile-turn-economics): recent settled/waived rows
     // in a time window, newest first, for the reconciliation probe. Read-only;
@@ -647,6 +660,7 @@ export function createWanxingStore({ file }) {
       const rows = db
         .prepare(`SELECT u.agent_slug AS slug, u.started_at, u.settlement_status,
             u.minutes_billed, u.rate_usd, u.tokens_in, u.tokens_out, u.cpu_ms,
+            u.token_rate_usd, u.cpu_rate_usd,
             e.revenue_usd
           FROM wanxing_usage u
           LEFT JOIN wanxing_deployer_earnings e ON e.usage_id = u.id
@@ -674,7 +688,7 @@ export function createWanxingStore({ file }) {
     usageBoard(rates = {}) {
       const rows = db.prepare(`SELECT u.caller_id, u.caller_email, u.agent_slug,
           u.minutes_billed, u.settlement_status, u.rate_usd, u.tokens_in,
-          u.tokens_out, u.cpu_ms, e.revenue_usd
+          u.tokens_out, u.cpu_ms, u.token_rate_usd, u.cpu_rate_usd, e.revenue_usd
         FROM wanxing_usage u
         LEFT JOIN wanxing_deployer_earnings e ON e.usage_id = u.id`).all();
       const byCaller = new Map();
