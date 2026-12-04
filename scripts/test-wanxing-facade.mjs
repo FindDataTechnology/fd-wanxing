@@ -804,6 +804,53 @@ test("3.1 stream: SSE frames pass through and the ledger closes on stream end", 
   await h.close();
 });
 
+test("3.1 stream: an error event split across chunks still marks the turn failed", async () => {
+  const full = `event: error\ndata: {"message":"runner exploded"}\n\n`;
+  const cut = full.indexOf("error") + 3; // inside the event name: "event: err" | "or..."
+  const pieces = [full.slice(0, cut), full.slice(cut)];
+  const stream = new ReadableStream({
+    start(c) {
+      for (const p of pieces) c.enqueue(new TextEncoder().encode(p));
+      c.close();
+    },
+  });
+  const h = faceHarness({ upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }) });
+  const r = await fetch(h.base + "/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(r.status, 200);
+  await r.text();
+  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+  assert.equal(row.outcome, "error", "a split error event must not bill as ok");
+  await h.close();
+});
+
+test("3.1 stream: a usage event split across chunks still records tokens", async () => {
+  const full = `event: message\ndata: {"parts":[{"text":"done"}],"metadata":{"usage":{"input_tokens":11,"output_tokens":7,"cpu_ms":250}}}\n\n`;
+  const cut = full.indexOf("message") + 3; // inside the event name: "event: mess" | "age..."
+  const pieces = [full.slice(0, cut), full.slice(cut)];
+  const stream = new ReadableStream({
+    start(c) {
+      for (const p of pieces) c.enqueue(new TextEncoder().encode(p));
+      c.close();
+    },
+  });
+  const h = faceHarness({ upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }) });
+  const r = await fetch(h.base + "/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(r.status, 200);
+  await r.text();
+  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+  assert.equal(row.tokens_in, 11, "usage from a split event must not be lost");
+  assert.equal(row.tokens_out, 7);
+  await h.close();
+});
+
 test("2.5/D2 slug derivation is stable and collision-shaped like the runner key", () => {
   assert.equal(slugFor("/packs/AbC.x/Heal.y"), "packs-abc.x-heal.y");
 });

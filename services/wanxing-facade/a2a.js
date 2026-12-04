@@ -1750,24 +1750,44 @@ export function createA2aFace({
           res.status(200).set("Content-Type", "text/event-stream").set("Cache-Control", "no-cache");
           let outcome = "ok";
           let streamUsage = null;
+          // Parse COMPLETE SSE events, not chunks: TCP may split an event
+          // anywhere, and a frame judged half-seen loses the error flag (a
+          // failed turn billed as ok) or the usage echo (tokens NULL).
+          let eventBuffer = "";
+          const handleEvent = (event) => {
+            if (/^event:\s*error\s*$/m.test(event)) outcome = "error";
+            if (/^event:\s*message\s*$/m.test(event)) {
+              const data = event.split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).replace(/^ /, ""))
+                .join("\n");
+              if (data) {
+                try { streamUsage = JSON.parse(data)?.metadata?.usage ?? streamUsage; } catch { /* keep last good */ }
+              }
+            }
+          };
           try {
             const reader = upstream.body.getReader();
             const decoder = new TextDecoder();
             for (;;) {
               const { done, value } = await reader.read();
               if (done) break;
-              // Decode ONCE — the decoder is stateful across chunks; an error
-              // event in the frame flips the turn unbillable.
+              // Decode ONCE — the decoder is stateful across chunks; frames
+              // are forwarded immediately, parsing waits for a full event.
               const frame = decoder.decode(value, { stream: true });
               res.write(frame);
-              if (/event:\s*error/.test(frame)) outcome = "error";
-              // The final `message` frame carries the runner's usage echo
-              // (wanxing resource billing) — same shape the send path reads.
-              const m = frame.match(/event:\s*message\s*\ndata:\s*(\{.*\})/s);
-              if (m) {
-                try { streamUsage = JSON.parse(m[1])?.metadata?.usage ?? streamUsage; } catch { /* keep last good */ }
+              eventBuffer += frame;
+              let boundary;
+              while ((boundary = eventBuffer.match(/\r?\n\r?\n/))) {
+                const event = eventBuffer.slice(0, boundary.index);
+                eventBuffer = eventBuffer.slice(boundary.index + boundary[0].length);
+                if (event.trim()) handleEvent(event);
               }
             }
+            eventBuffer += decoder.decode();
+            // A final event without the spec's blank-line terminator still
+            // carries the runner's last word — do not drop it.
+            if (eventBuffer.trim()) handleEvent(eventBuffer);
           } catch {
             outcome = "error";
           } finally {
