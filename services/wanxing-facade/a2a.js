@@ -58,14 +58,28 @@ export function a2aTaskState(state) {
   return A2A_STATE[state] ?? "unknown";
 }
 
-/** Add camelCase `messageId`/`contextId` beside the runner's snake fields. */
-function withA2aMessageFields(response) {
+/**
+ * Add camelCase `messageId`/`contextId` beside the runner's snake fields.
+ * Covers BOTH reply shapes: the direct message (`result.message_id`) and the
+ * nested `result.message.message_id` the cluster face emits. Idempotent — an
+ * already-camelCase field wins. Exported so every A2A exit (a2a + cluster)
+ * maps in one place (fix-a2a-wire-shape 1.3).
+ */
+export function withA2aMessageFields(response) {
   const r = response?.result;
   if (!r || typeof r !== "object" || Array.isArray(r)) return response;
-  const add = {};
-  if (r.messageId == null && r.message_id) add.messageId = r.message_id;
-  if (r.contextId == null && r.context_id) add.contextId = r.context_id;
-  return Object.keys(add).length ? { ...response, result: { ...r, ...add } } : response;
+  const fill = (obj) => {
+    if (!obj || typeof obj !== "object") return obj;
+    const add = {};
+    if (obj.messageId == null && obj.message_id) add.messageId = obj.message_id;
+    if (obj.contextId == null && obj.context_id) add.contextId = obj.context_id;
+    return Object.keys(add).length ? { ...obj, ...add } : obj;
+  };
+  const top = fill(r);
+  const hasNested = r.message && typeof r.message === "object";
+  const nested = hasNested ? fill(r.message) : r.message;
+  if (top === r && nested === r.message) return response;
+  return { ...response, result: hasNested ? { ...top, message: nested } : top };
 }
 
 const EXTERNAL_CONTEXT_PREFIX = "wx:"; // the runner's reap pass keys on this (design D10)
@@ -1654,7 +1668,13 @@ export function createA2aFace({
       // finish = THIS request's turn ended (slot-holder only): ledger row +
       // fire-and-forget settlement (the pending sweep retries, idempotently).
       // exitReadonly = a replay/join leaves without recording anything.
-      const finish = (outcome, usage = null) => finishTurn({ caller, slug, idemKey, startedAt, outcome, ...(usage ? { usage } : {}) });
+      // A request that never took the slot must NOT release it — finishTurn
+      // releases unconditionally, so guard here (a stream/join releasing a slot
+      // it does not own would let a second turn run concurrently).
+      const finish = (outcome, usage = null) => {
+        if (!holdsSlot) return exitReadonly();
+        return finishTurn({ caller, slug, idemKey, startedAt, outcome, ...(usage ? { usage } : {}) });
+      };
       const exitReadonly = () => {
         if (holdsSlot) core.releaseSlot(caller.userId, slug);
       };
@@ -1701,11 +1721,25 @@ export function createA2aFace({
           });
           // Raw SSE passthrough: frames flow unmodified; the ledger closes
           // when the upstream stream ends (done or error).
-          const upstream = await upstreamFetch(config.agentUrlFor(state.agentPath), {
-            method: "POST",
-            headers: { ...forwardHeaders(), "Content-Type": "application/json", ...(taskId ? { "x-task-id": taskId } : {}) },
-            body: rpcBody("message/stream"),
-          });
+          //
+          // The forward itself is INSIDE a guard: a transport failure here
+          // (refused connection, timeout before headers) throws, and without
+          // this the row taskStart just created would stay `running` forever —
+          // `tasks/get` would read `working` and `tasks/cancel` `not-running`
+          // for a turn that never reached the runner (fix-a2a-task-address-
+          // lifecycle). Settle the row as error before answering 502.
+          let upstream;
+          try {
+            upstream = await upstreamFetch(config.agentUrlFor(state.agentPath), {
+              method: "POST",
+              headers: { ...forwardHeaders(), "Content-Type": "application/json", ...(taskId ? { "x-task-id": taskId } : {}) },
+              body: rpcBody("message/stream"),
+            });
+          } catch (e) {
+            settleStream("error");
+            finish("error");
+            return res.status(502).json({ error: { code: "UPSTREAM_FAILED", message: `agent route unreachable: ${String(e?.message || e).slice(0, 200)}` } });
+          }
           const ctype = upstream.headers.get("content-type") || "";
           if (!upstream.ok || !ctype.includes("text/event-stream")) {
             const body = await upstream.text().catch(() => "");

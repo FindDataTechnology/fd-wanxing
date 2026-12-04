@@ -84,6 +84,7 @@ export function shDayWindow(t = Date.now()) {
 }
 
 import { createMemorySeam } from "./memory.js";
+import { callerContextTag } from "./a2a.js";
 
 export function createChatFace({
   core,
@@ -687,11 +688,19 @@ export function createChatFace({
 
       // Conversation continuity: the browser supplies the conversation's
       // context_id; a first message without one derives it from the idem key
-      // (stable across replays), same as the API lane.
+      // (stable across replays), same as the API lane. The id is a real runner
+      // session name, so it MUST be scoped by visitor — the chat lane is the
+      // other external context producer beside the A2A lane, and an unscoped
+      // supplied id would let one visitor enter another's session
+      // (fix-a2a-context-caller-scoping). Same visitor still continues.
+      const visitorTag = callerContextTag(caller.userId);
+      const ownScoped = (s) => String(s).replace(/^wx:/, "").replace(/^\d{1,6}x-/, "").replace(/^chat-/, "").startsWith(`${visitorTag}-`);
       const supplied = message?.context_id ?? message?.contextId ?? null;
       const contextId = supplied
-        ? String(supplied)
-        : `wx:chat-${idemKey ? sha256(idemKey).slice(0, 16) : oneShotTail()}`;
+        ? ownScoped(supplied)
+          ? String(supplied)
+          : `wx:chat-${visitorTag}-${sha256(`${slug}|${supplied}`).slice(0, 16)}`
+        : `wx:chat-${visitorTag}-${idemKey ? sha256(`${slug}|${idemKey}`).slice(0, 16) : oneShotTail()}`;
       const startedAt = Date.now();
       if (prior !== "done") note("admitted", slug, { caller: visitor.email || visitor.sub, idem_key: idemKey || "", transport: method, channel: "chat", settler, ...(visitor.tier === "anon" ? { tier: "anon" } : {}) });
 

@@ -110,7 +110,7 @@ function embedHarness({
     registryFetch: async () => new Response(JSON.stringify(entry), { headers: { "Content-Type": "application/json" } }),
     chatability: (state) => (chatFaceRef.current ? chatFaceRef.current.chatable(state) : false),
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
-    upstreamFetch: async () => upstream(),
+    upstreamFetch: async (url, init) => upstream(init),
   });
   const chatFace = createChatFace({
     core,
@@ -125,7 +125,7 @@ function embedHarness({
     subsidyUserId,
     chat: { rpmMax: 100, ...chat, embed: { anonEnabled: true, anonDailyMinutes: 1, embedSecret: SECRET, embedOrigins: ["https://lex.example"], embedTtlMs: 60_000, mintRpmMax: 50, ...embed } },
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
-    upstreamFetch: async () => upstream(),
+    upstreamFetch: async (url, init) => upstream(init),
   });
   chatFaceRef.current = chatFace;
   const app = express();
@@ -452,4 +452,48 @@ test("5.5 fail-closed: a listed origin still needs the per-agent anonymous switc
     assert.equal(r.status, 403);
     assert.equal(r.body.error.code, "ANON_NOT_OPEN");
   } finally { await h.close(); }
+});
+
+// ── fix-a2a-context-caller-scoping: the chat lane is also a context producer ─
+test("FIX #1 chat: two visitors sending the SAME Idempotency-Key forward DIFFERENT context_id", async () => {
+  const seen = [];
+  const h = embedHarness({ chat: { subsidyEnabled: true, subsidyDailyMinutes: 1 }, upstream: (init) => { seen.push(init); return jsonReply(); } });
+  anonEnabledStore(h.store);
+  try {
+    const a = await h.call(CHAT_URL, send("hi", { token: "tok-alice", idem: "shared-key" }));
+    const b = await h.call(CHAT_URL, send("hi", { token: "tok-bob", idem: "shared-key" }));
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(b.status, 200, JSON.stringify(b.body));
+    const ctx = seen.map((init) => JSON.parse(init.body).params.message.context_id);
+    assert.equal(ctx.length, 2);
+    assert.notEqual(ctx[0], ctx[1], "one Idempotency-Key must not collapse two visitors into one session");
+    assert.match(ctx[0], /^wx:chat-[0-9a-f]{16}-[0-9a-f]{16}$/);
+    assert.match(ctx[1], /^wx:chat-[0-9a-f]{16}-[0-9a-f]{16}$/);
+  } finally {
+    await h.close();
+  }
+});
+
+test("FIX #1 chat: a visitor supplying ANOTHER visitor's context_id does not enter it", async () => {
+  const seen = [];
+  const h = embedHarness({ chat: { subsidyEnabled: true, subsidyDailyMinutes: 1 }, upstream: (init) => { seen.push(init); return jsonReply(); } });
+  anonEnabledStore(h.store);
+  try {
+    // Alice's own derived context.
+    await h.call(CHAT_URL, send("hi", { token: "tok-alice", idem: "k1" }));
+    const aliceCtx = JSON.parse(seen[0].body).params.message.context_id;
+    // Bob replays Alice's context id: must be re-scoped into Bob's namespace.
+    seen.length = 0;
+    const bobBody = {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer tok-bob", "Idempotency-Key": "k3" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/send", params: { message: { role: "user", parts: [{ kind: "text", text: "x" }], context_id: aliceCtx } } }),
+    };
+    await h.call(CHAT_URL, bobBody);
+    const bobCtx = JSON.parse(seen[0].body).params.message.context_id;
+    assert.notEqual(bobCtx, aliceCtx, "a foreign context_id is never passed through");
+    assert.match(bobCtx, /^wx:chat-[0-9a-f]{16}-[0-9a-f]{16}$/);
+  } finally {
+    await h.close();
+  }
 });

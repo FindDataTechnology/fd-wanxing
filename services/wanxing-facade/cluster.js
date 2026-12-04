@@ -17,7 +17,7 @@
 import express from "express";
 import { randomBytes } from "node:crypto";
 import { slugFor } from "./core.js";
-import { contextIdFor } from "./a2a.js";
+import { contextIdFor, withA2aMessageFields } from "./a2a.js";
 
 const textOf = (message) => {
   const parts = Array.isArray(message?.parts) ? message.parts : [];
@@ -473,7 +473,7 @@ export function createClusterFace({
           outcome: out.response?.error ? "error" : "ok",
           members: out.response?.result?.message?.metadata?.cluster?.members ?? out.response?.error?.data?.cluster?.members ?? [],
         }, clusterTurnId);
-        res.status(200).json(out.response);
+        res.status(200).json(withA2aMessageFields(out.response));
       } catch (e) {
         if (holdsSlot) core.releaseSlot(caller.userId, unitSlug);
         note("cluster", unitSlug, { cluster_id: unit.id, aggregation, outcome: "error", error: String(e?.message || e) }, clusterTurnId);

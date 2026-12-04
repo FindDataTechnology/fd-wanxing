@@ -760,3 +760,21 @@ test("member turns carry a task id through runMemberTurn (no free-variable Refer
     await h.close();
   }
 });
+
+// ── fix-a2a-wire-shape: the cluster A2A reply carries standard camelCase ────
+test("FIX #3 cluster send reply exposes messageId/contextId and a caller-scoped contextId", async () => {
+  const h = clusterHarness();
+  try {
+    const r = await h.send("分析下");
+    assert.equal(r.status, 200);
+    const msg = r.body.result?.message;
+    assert.ok(msg, JSON.stringify(r.body));
+    assert.ok(msg.messageId, "standard messageId beside the snake message_id");
+    assert.ok(msg.contextId, "standard contextId beside the snake context_id");
+    assert.equal(msg.messageId, msg.message_id);
+    assert.equal(msg.contextId, msg.context_id);
+    assert.match(msg.contextId, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/, "the cluster context is caller-scoped");
+  } finally {
+    await h.close();
+  }
+});

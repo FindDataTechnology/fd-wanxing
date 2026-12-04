@@ -2966,3 +2966,23 @@ test("FIX #1 sandbox: two callers sending the SAME Idempotency-Key forward DIFFE
   await hA.close();
   await hB.close();
 });
+
+test("FIX #2 stream transport failure settles the task as error (red before: stuck working)", async () => {
+  const h = faceHarness({
+    entry: { visibility: "public", capabilities: { streaming: true } },
+    upstream: () => { throw new Error("ECONNREFUSED"); },
+    store: ownStore(),
+  });
+  const r = await h.callText("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("idem-stream-fail"), body: JSON.stringify({ ...sendBody("x"), method: "message/stream" }),
+  });
+  assert.equal(r.status, 502, "an unreachable upstream is a 502");
+  const { createHash } = await import("node:crypto");
+  const taskId = "t-" + createHash("sha256").update("task|7|packs-p1-heal|idem-stream-fail").digest("hex").slice(0, 24);
+  const got = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", taskId)),
+  });
+  assert.equal(got.body.result.state, "error", "a stream that never started must not read as running");
+  assert.equal(got.body.result.status.state, "failed");
+  await h.close();
+});

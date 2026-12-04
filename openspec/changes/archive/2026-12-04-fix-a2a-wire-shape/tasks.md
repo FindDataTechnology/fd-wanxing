@@ -3,7 +3,7 @@
 ## 1. 出站 shape 映射
 
 - [x] 1.1 `tasks/get|resubscribe|cancel` 出口：映射为 A2A 标准 `{ kind:"task", id, contextId?, status:{ state } }`，state 用 `completed|canceled|failed|working|unknown`；内部扁平字段（`task_id`/`state`/`opened_at`/`closed_at`/`result`）保留为扩展。验证："FIX #3 tasks/get emits A2A…"。
-- [x] 1.2 message 回包出口：`messageId`/`contextId`（camelCase）随回复返回；执行侧 snake 字段保留不变。验证：同上用例断言 `messageId/contextId`。
+- [x] 1.2 message 回包出口：`messageId`/`contextId`（camelCase）随回复返回；执行侧 snake 字段保留不变。helper 同时覆盖顶层 `result.message_id` 与 cluster 的嵌套 `result.message.message_id`，cluster 出口复用同一 helper。验证："FIX #3 tasks/get emits A2A…" 与 "FIX #3 cluster send reply…"（后者 pre-fix 红：`messageId` undefined）。
 - [x] 1.3 映射集中在门面一层（`a2a.js` 的 `a2aTaskState`/`withA2aMessageFields`），入站兼容不动。
 
 ## 2. 契约与文档
