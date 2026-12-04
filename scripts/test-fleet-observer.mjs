@@ -1013,3 +1013,31 @@ test("unify-wanxing-cost-truth: a stale facade aggregate is labeled, never passe
     obs.close(); srv.close();
   }
 });
+test("board-spend: rollup excludes pending settlement from usd/minutes (board-spend-excludes-pending)", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const t0 = now();
+    await post(base, { events: [
+      ev({ agent: "packs-a-deployments-agent", kind: "settled", ts: t0 - 300, payload: { minutes_billed: 1, usd: 0.5, settlement_status: "settled" } }),
+      ev({ agent: "packs-a-deployments-agent", kind: "settled", ts: t0 - 200, payload: { minutes_billed: 3, usd: 0.9, settlement_status: "pending" } }),
+      ev({ agent: "packs-a-deployments-agent", kind: "settled", ts: t0 - 100, payload: { minutes_billed: 0, usd: 0, settlement_status: "waived" } }),
+    ] });
+    obs.rollupPass(48);
+    const key = new Date(t0).toISOString().slice(0, 13) + ":00";
+    const r = obs.store.rollupRows([key]).find((x) => x.agent === "packs-a-deployments-agent");
+    assert.ok(r, "rollup row exists");
+    // settled only counted in usd/minutes
+    assert.equal(r.usd, 0.5, `usd counts only settled (${r.usd})`);
+    assert.equal(r.minutes_billed, 1, `minutes counts only settled (${r.minutes_billed})`);
+    // pending is a separate bucket
+    assert.equal(r.pending_usd, 0.9, `pending_usd=${r.pending_usd}`);
+    assert.equal(r.pending_minutes, 3, `pending_minutes=${r.pending_minutes}`);
+    // board usd never includes the pending 0.9; it shows up as settled_pending instead
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.usd, 0.5, `board usd=${board.usd}`);
+    assert.equal(board.settled_pending.count, 1);
+    assert.equal(board.settled_pending.usd, 0.9);
+  } finally {
+    obs.close(); srv.close();
+  }
+});

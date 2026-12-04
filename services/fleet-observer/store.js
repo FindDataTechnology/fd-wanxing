@@ -185,6 +185,13 @@ export function createEventStore({ file }) {
     paused_minutes REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (hour, agent)
   )`);
+  // board-spend-excludes-pending: rows written before this change lack the
+  // pending buckets — same idempotent ALTER pattern as residency cpu_ms.
+  for (const col of ["pending_usd", "pending_minutes"]) {
+    if (!db.prepare(`PRAGMA table_info(rollup_agent_hour)`).all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE rollup_agent_hour ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
+    }
+  }
 
   // Rollup progress (wanxing-storage-longevity 1.1): the last fully computed
   // hour bucket. Lives HERE (same db as rollup_agent_hour) so the progress
@@ -268,17 +275,28 @@ export function createEventStore({ file }) {
       // registering their identities here would leak them into the board's
       // resident agents_total.
       if (r.kind === "cell_stats" || r.kind === "channel_usage") continue;
-      const a = acc.get(r.agent) ?? { turns: 0, errors: 0, minutes: 0, usd: 0, kills: 0, pausedMs: 0 };
+      const a = acc.get(r.agent) ?? { turns: 0, errors: 0, minutes: 0, usd: 0, pending_usd: 0, pending_minutes: 0, kills: 0, pausedMs: 0 };
       const p = JSON.parse(r.payload || "{}");
       switch (r.kind) {
         case "turn_ended":
           a.turns += 1;
           if (p.outcome === "error") a.errors += 1;
           break;
-        case "settled":
-          a.minutes += Number(p.minutes_billed) || 0;
-          a.usd += Number(p.usd) || 0;
+        case "settled": {
+          // board-spend-excludes-pending: only money that was really
+          // collected counts as spent. A pending settlement (settlement
+          // failed / deferred to the sweeper) is not collected money — it
+          // lives in pending_usd/pending_minutes so the board shows it in
+          // "未结算" instead of inflating 花费. Waived bills are 0 anyway.
+          if (String(p.settlement_status ?? "").toLowerCase() === "pending") {
+            a.pending_usd += Number(p.usd) || 0;
+            a.pending_minutes += Number(p.minutes_billed) || 0;
+          } else {
+            a.usd += Number(p.usd) || 0;
+            a.minutes += Number(p.minutes_billed) || 0;
+          }
           break;
+        }
         case "turn_started":
           if (Number.isFinite(Number(p.wake_ms))) {
             (wake.get(r.agent) ?? wake.set(r.agent, []).get(r.agent)).push(Number(p.wake_ms));
@@ -309,15 +327,16 @@ export function createEventStore({ file }) {
       return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]);
     };
     const put = db.prepare(`INSERT OR REPLACE INTO rollup_agent_hour
-      (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes, pending_usd, pending_minutes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     const metaSet = progress
       ? db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       : null;
     const tx = db.transaction(() => {
       for (const [agent, a] of acc) {
         put.run(hourKey, agent, a.turns, a.errors, a.minutes, a.usd,
-          pct(wake.get(agent)), pct95(wake.get(agent)), a.kills, a.pausedMs / 60_000);
+          pct(wake.get(agent)), pct95(wake.get(agent)), a.kills, a.pausedMs / 60_000,
+          a.pending_usd, a.pending_minutes);
       }
       // Hours with prior rollup rows but no raw events left (retention
       // cleaned them, or the recompute window shifted) keep their values —
