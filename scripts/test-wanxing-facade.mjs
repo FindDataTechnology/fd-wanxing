@@ -1640,6 +1640,7 @@ test("resource billing: the token pass-through charges the caller and credits th
   assert.equal(await h.core.trySettle(row), true);
   assert.equal(h.sub.adjustCalls[0].operation, "subtract");
   assert.equal(h.sub.adjustCalls[0].amountUsd, 0.25, "1 min × 0.10 + 1500 tokens × 0.0001");
+  assert.equal(h.store.usageGet(row.id).charged_usd, 0.25, "the actual deduction is recorded for the cockpit");
   const earn = h.store.earningsGet(row.id);
   assert.equal(earn.revenueUsd, 0.25);
   assert.equal(earn.amountUsd, 0.22, "tokens 0.15 back + service 0.10 × 0.70");

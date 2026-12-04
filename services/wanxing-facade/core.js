@@ -580,6 +580,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
         idempotencyKey: row.id,
       });
       store.usageMarkSettled(row.id);
+      store.usageSetCharged(row.id, amount); // actual deduction (incl. resources)
       store.clearCaller(row.callerId);
       await creditShare(row); // ADR-0022: same-turn deployer share, best-effort
       return true;

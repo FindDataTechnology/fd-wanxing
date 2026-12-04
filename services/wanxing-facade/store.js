@@ -34,9 +34,13 @@ export function settledUsdFor(row, rates = {}) {
   if (row.settlement_status === "settled" && row.revenue_usd != null) {
     return Number(row.revenue_usd);
   }
-  // Pending rows price from the rates FROZEN on the row (what settlement will
-  // actually charge); only pre-change rows without frozen rates fall back to
-  // the live rates argument.
+  return pricedUsdFor(row, rates);
+}
+
+// The turn's list price: minutes×rate + resources at the row's frozen rates.
+// Unlike settledUsdFor this never substitutes the deployer-share revenue, so
+// it is the honest "what this turn costs at list" used by chargedUsd fallback.
+export function pricedUsdFor(row, rates = {}) {
   const tRate = row.token_rate_usd != null ? Number(row.token_rate_usd)
     : rates.tokenRateUsd === null ? null : Number(rates.tokenRateUsd ?? 0);
   const cRate = row.cpu_rate_usd != null ? Number(row.cpu_rate_usd)
@@ -54,6 +58,21 @@ export function settledUsdFor(row, rates = {}) {
     usd += (Number(row.cpu_ms) || 0) / 1000 * cRate;
   }
   return Number(usd.toFixed(8));
+}
+
+// Amount actually charged to a paying party (fix-wanxing-cockpit-usd-semantics):
+// plan/mission/host rows move no customer money and count as 0; waived = 0;
+// an API-lane turn falls back to its list price only when the frozen
+// charged_usd column is absent (pre-change rows). Chat subsidy rows write
+// charged_usd at settlement, like the API lane.
+export function chargedUsdFor(row, rates = {}) {
+  if (row.settlement_status === "waived") return 0;
+  if (row.charged_usd != null) return Number(row.charged_usd) || 0;
+  if (row.channel === "api" && !row.settler) {
+    const v = pricedUsdFor(row, rates);
+    return v == null ? 0 : v;
+  }
+  return 0;
 }
 
 export function createWanxingStore({ file }) {
@@ -219,6 +238,10 @@ export function createWanxingStore({ file }) {
   if (!usageCols.has("token_rate_usd")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN token_rate_usd REAL`);
   if (!usageCols.has("cpu_rate_usd")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN cpu_rate_usd REAL`);
   if (!usageCols.has("share_commission")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN share_commission REAL`);
+  // Actual charged amount (fix-wanxing-cockpit-usd-semantics): written when a
+  // settlement deduction succeeds, including resource fees. NULL = nothing was
+  // moved (waived/plan/mission/host) or a pre-change row.
+  if (!usageCols.has("charged_usd")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN charged_usd REAL`);
 
   // Deployer resource charges (add-residency-resource-billing): one row per
   // deployer per day, idempotent by (deployer_id, day). The row is written
@@ -607,6 +630,10 @@ export function createWanxingStore({ file }) {
     usageMarkSettled(id) {
       db.prepare(`UPDATE wanxing_usage SET settlement_status = 'settled', settled_at = ? WHERE id = ?`).run(now(), id);
     },
+    // Record the amount actually deducted (fix-wanxing-cockpit-usd-semantics).
+    usageSetCharged(id, usd) {
+      db.prepare(`UPDATE wanxing_usage SET charged_usd = ? WHERE id = ?`).run(Number(usd) || 0, id);
+    },
     usagePending() {
       return db.prepare(`SELECT * FROM wanxing_usage WHERE settlement_status = 'pending' ORDER BY started_at`).all();
     },
@@ -659,6 +686,7 @@ export function createWanxingStore({ file }) {
       const since30 = Math.max(0, nowMs - 30 * 24 * 3600_000);
       const rows = db
         .prepare(`SELECT u.agent_slug AS slug, u.started_at, u.settlement_status,
+            u.channel, u.settler, u.charged_usd,
             u.minutes_billed, u.rate_usd, u.tokens_in, u.tokens_out, u.cpu_ms,
             u.token_rate_usd, u.cpu_rate_usd,
             e.revenue_usd
@@ -668,17 +696,30 @@ export function createWanxingStore({ file }) {
         .all(since30);
       const out = new Map();
       for (const r of rows) {
-        const a = out.get(r.slug) ?? { turns7d: 0, minutes30d: 0, usd30d: 0, unpriced30d: 0 };
+        const a = out.get(r.slug) ?? { turns7d: 0, minutes30d: 0, usd30d: 0, listValueUsd: 0, chargedUsd: 0, unpriced30d: 0 };
         if (r.started_at >= since7) a.turns7d += 1;
         a.minutes30d += Number(r.minutes_billed) || 0;
         if (r.settlement_status !== "waived") {
-          const usd = settledUsdFor(r, rates);
-          if (usd == null) a.unpriced30d += 1;
-          else a.usd30d += usd;
+          // Three calibers (fix-wanxing-cockpit-usd-semantics): `usd30d` keeps
+          // its historical settled-value semantic for existing readers (now
+          // flagged deprecated); `listValueUsd` is minutes×rate+resources at
+          // list; `chargedUsd` is what actually moved, so plan/host minutes
+          // never read as income and resource fees are included.
+          const settled = settledUsdFor(r, rates);
+          if (settled == null) a.unpriced30d += 1;
+          else a.usd30d += settled;
+          const list = pricedUsdFor(r, rates);
+          if (list != null) a.listValueUsd += list;
+          a.chargedUsd += chargedUsdFor(r, rates);
         }
         out.set(r.slug, a);
       }
-      for (const a of out.values()) a.usd30d = Number(a.usd30d.toFixed(8));
+      for (const a of out.values()) {
+        a.usd30d = Number(a.usd30d.toFixed(8));
+        a.listValueUsd = Number(a.listValueUsd.toFixed(8));
+        a.chargedUsd = Number(a.chargedUsd.toFixed(8));
+        a.usd30dDeprecated = true; // minutes×rate is list value, not income
+      }
       return out;
     },
     hostAllowanceList() {
@@ -687,7 +728,8 @@ export function createWanxingStore({ file }) {
     },
     usageBoard(rates = {}) {
       const rows = db.prepare(`SELECT u.caller_id, u.caller_email, u.agent_slug,
-          u.minutes_billed, u.settlement_status, u.rate_usd, u.tokens_in,
+          u.minutes_billed, u.settlement_status, u.channel, u.settler, u.charged_usd,
+          u.rate_usd, u.tokens_in,
           u.tokens_out, u.cpu_ms, u.token_rate_usd, u.cpu_rate_usd, e.revenue_usd
         FROM wanxing_usage u
         LEFT JOIN wanxing_deployer_earnings e ON e.usage_id = u.id`).all();
@@ -699,18 +741,26 @@ export function createWanxingStore({ file }) {
         a.minutes += Number(r.minutes_billed) || 0;
         if (r.settlement_status === "pending") a.pending += 1;
         if (r.settlement_status !== "waived") {
-          const usd = settledUsdFor(r, rates);
-          if (usd == null) a.unpriced += 1;
-          else a.usd += usd;
+          const settled = settledUsdFor(r, rates);
+          if (settled == null) a.unpriced += 1;
+          else a.usd += settled;
+          const list = pricedUsdFor(r, rates);
+          if (list != null) a.listValueUsd += list;
+          a.chargedUsd += chargedUsdFor(r, rates);
         }
         map.set(key, a);
       };
       for (const r of rows) {
-        bump(byCaller, r.caller_id, r, () => ({ callerId: r.caller_id, email: r.caller_email, turns: 0, minutes: 0, usd: 0, pending: 0, unpriced: 0 }));
-        bump(byAgent, r.agent_slug, r, () => ({ agent: r.agent_slug, turns: 0, minutes: 0, usd: 0, pending: 0, unpriced: 0 }));
+        bump(byCaller, r.caller_id, r, () => ({ callerId: r.caller_id, email: r.caller_email, turns: 0, minutes: 0, usd: 0, listValueUsd: 0, chargedUsd: 0, pending: 0, unpriced: 0 }));
+        bump(byAgent, r.agent_slug, r, () => ({ agent: r.agent_slug, turns: 0, minutes: 0, usd: 0, listValueUsd: 0, chargedUsd: 0, pending: 0, unpriced: 0 }));
       }
       const fin = (arr) => {
-        for (const a of arr) a.usd = Number(a.usd.toFixed(8));
+        for (const a of arr) {
+          a.usd = Number(a.usd.toFixed(8));
+          a.listValueUsd = Number(a.listValueUsd.toFixed(8));
+          a.chargedUsd = Number(a.chargedUsd.toFixed(8));
+          a.usdDeprecated = true; // minutes×rate is list value, not income
+        }
         return arr.sort((x, y) => y.usd - x.usd);
       };
       return { byCaller: fin([...byCaller.values()]), byAgent: fin([...byAgent.values()]) };
