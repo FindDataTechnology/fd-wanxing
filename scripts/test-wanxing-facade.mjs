@@ -925,6 +925,53 @@ test("3.1 stream: an unterminated stream is cut at the byte cap and billed as er
   await h.close();
 });
 
+test("2.6 stream + Idempotency-Key is refused (409) and never forwards or bills", async (t) => {
+  const stream = new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode(`event: done\ndata: {}\n\n`)); c.close(); },
+  });
+  const h = faceHarness({ upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }) });
+  t.after(() => h.close());
+  const keyed = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good", "Idempotency-Key": "stream-k1" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(keyed.status, 409, JSON.stringify(keyed.body));
+  assert.equal(keyed.body.error.code, "STREAM_NOT_IDEMPOTENT");
+  assert.equal(h.upstreamCalls.length, 0, "a keyed stream must not reach the upstream");
+  assert.equal(h.store.usageBoard().byCaller.length, 0, "no usage row for a refused keyed stream");
+  // No key keeps the existing behaviour: one forward, one billed turn.
+  const plain = await h.callText("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 10, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(plain.status, 200);
+});
+
+test("2.6 chat stream + Idempotency-Key is refused (409), no forward, no billing row", async () => {
+  const stream = new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode(`event: done\ndata: {}\n\n`)); c.close(); },
+  });
+  const h = chatHarness({
+    chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 5, rpmMax: 50 },
+    upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+  });
+  try {
+    const r = await h.call(CHAT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer tok-alice", "Idempotency-Key": "chat-stream-k1" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+    });
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.error.code, "STREAM_NOT_IDEMPOTENT");
+    assert.equal(h.upstreamCalls.length, 0, "no forward for a refused keyed stream");
+    assert.equal(chatRows(h.store).length, 0, "no chat ledger row for a refused keyed stream");
+  } finally {
+    await h.close();
+  }
+});
+
 test("2.5/D2 slug derivation is stable and collision-shaped like the runner key", () => {
   assert.equal(slugFor("/packs/AbC.x/Heal.y"), "packs-abc.x-heal.y");
 });

@@ -1629,6 +1629,19 @@ export function createA2aFace({
         const h = req.headers["idempotency-key"];
         return typeof h === "string" && h.trim() ? h.trim().slice(0, 200) : null;
       })();
+      // Streams are NOT replayed through the idempotency ledger (SSE cannot be
+      // replayed; the turn bills on completion). A keyed stream was silently
+      // treated as `new`, so a retry re-forwarded and double-charged. Refuse
+      // explicitly instead of pretending it is safe.
+      if (method === "message/stream" && idemKey) {
+        note("refused", slug, { stage: "idempotency", code: "STREAM_NOT_IDEMPOTENT", caller: caller.email || caller.userId });
+        return res.status(409).json({
+          error: {
+            code: "STREAM_NOT_IDEMPOTENT",
+            message: "message/stream does not support idempotent replay; resend without an Idempotency-Key, or use message/send to retry safely",
+          },
+        });
+      }
       // The fingerprint binds the key to its request body (unify-wanxing-a2a-
       // face 2.1 — paas fix-agent-serving-stability D2): method + params only
       // — the JSON-RPC `id` is transport (a network retry regenerates it) and

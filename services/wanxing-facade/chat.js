@@ -692,7 +692,9 @@ export function createChatFace({
           return res.status(402).json({
             error: {
               code: "ANON_ALLOWANCE_EXHAUSTED",
-              message: "the anonymous daily allowance for this agent is used up",
+              // Honest scope: the bucket keys on origin+IP(+UA) for the day, so
+              // re-minting cannot reset it — say "this network, today".
+              message: "the anonymous daily allowance from this network is used up for today",
               hint: "login to continue with a full allowance",
               loginUpgrade: true,
             },
@@ -712,6 +714,19 @@ export function createChatFace({
         const h = req.headers["idempotency-key"];
         return typeof h === "string" && h.trim() ? h.trim().slice(0, 200) : null;
       })();
+      // Streams are NOT replayed through the idempotency ledger (the SSE body
+      // cannot be replayed and the turn bills on completion). A keyed stream
+      // used to be silently treated as `new`, so a retry re-forwarded and
+      // double-charged. Refuse explicitly instead of pretending it is safe.
+      if (method === "message/stream" && idemKey) {
+        note("refused", slug, { stage: "idempotency", code: "STREAM_NOT_IDEMPOTENT", channel: "chat", caller: visitor.email || visitor.sub });
+        return res.status(409).json({
+          error: {
+            code: "STREAM_NOT_IDEMPOTENT",
+            message: "message/stream does not support idempotent replay; resend without an Idempotency-Key, or use message/send to retry safely",
+          },
+        });
+      }
       const prior = method === "message/send" ? core.idempotencyState({ callerId: caller.userId, slug, idemKey }) : "new";
       let holdsSlot = false;
       if (prior === "new") {
