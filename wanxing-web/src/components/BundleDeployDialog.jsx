@@ -72,7 +72,8 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
             <button
               type="button"
               onClick={() => setBillingMode("manual")}
-              className={`px-2 py-1 rounded-md border text-xs ${billingMode === "manual" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
+              disabled={entries > 1}
+              className={`px-2 py-1 rounded-md border text-xs ${billingMode === "manual" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"} disabled:opacity-40`}
               data-testid="bundle-billing-manual"
             >
               使用自有键
@@ -85,7 +86,9 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
           <span className="block text-[11px] text-slate-400">
             {billingMode === "auto"
               ? "部署时经词元自动为每个 agent 铸一把调用键（一 agent 一键，成本可归因），无需粘贴。"
-              : <>在 <a href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer" className="underline">计费面板</a> 自铸 sk-…；套装内每个条目的回合按分钟实扣此键。多 agent 条目不能共用一个键——按 agent 拆条目，或改回自动配置。</>}
+              : entries > 1
+                ? "套装有多个条目（一 agent 一键）——一个键只能绑一个 agent，请改用自动配置，或按 agent 拆成单条目套装。"
+                : <>在 <a href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer" className="underline">计费面板</a> 自铸 sk-…；只绑定本条目部署的这一个 agent。</>}
           </span>
         </label>
         <label className="space-y-1">

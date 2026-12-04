@@ -211,7 +211,14 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     assert.equal(badKey.status, 400);
     assert.match(String(badKey.body?.error || ""), /sk-/);
 
-    const out = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-good", notifyChannel: "fd-ops" } });
+    // A keyed multi-entry bundle is refused at the bundle gate (cross-entry);
+    // an empty key auto-mints per agent, so the per-entry verdicts still run.
+    const keyedMulti = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-good", notifyChannel: "fd-ops" } });
+    assert.equal(keyedMulti.status, 400);
+    assert.equal(keyedMulti.body?.code, "BILLING_KEY_CROSS_ENTRY");
+    assert.equal(facet.seen.length, 0, "no keyed forward reached the facet");
+
+    const out = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { notifyChannel: "fd-ops" } });
     assert.equal(out.status, 200);
     const byPack = Object.fromEntries(out.body.results.map((r) => [r.packId, r]));
     assert.equal(byPack.own1.verdict, "deployed");
@@ -230,19 +237,19 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     // foreign1 never forwarded (skipped before the core's forward); refused1 did.
     assert.equal(facet.seen.filter((x) => x.packId === "foreign1").length, 0);
     assert.equal(facet.seen.filter((x) => x.packId === "refused1").length, 1);
-    // refused1 has no agentId → deploys its one serving agent under the key.
+    // refused1 has no agentId → deploys its one serving agent; auto mints.
     const fwdRefused = facet.seen.find((x) => x.packId === "refused1");
     assert.equal(fwdRefused.body.agents, undefined);
-    assert.deepEqual(Object.keys(fwdRefused.body.billingKeys), ["a1"]);
+    assert.equal(fwdRefused.body.billingKeys, undefined);
 
     // Bob (a different verified identity) may deploy Alice's PUBLIC bundle.
-    const bobOut = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { token: BOB_TOKEN, method: "POST", body: { billingKey: "sk-bob" } });
+    const bobOut = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { token: BOB_TOKEN, method: "POST", body: {} });
     assert.equal(bobOut.status, 200);
     const bobFwd = facet.seen.filter((x) => x.packId === "own1").at(-1);
-    assert.equal(bobFwd.body.billingKeys.a2, "sk-bob");
+    assert.equal(bobFwd.body.billingKeys, undefined, "auto path forwards no key");
     // own1 is Alice's pack — foreign to Bob, and the harness's static
     // snapshot never grows, so it reads greenfield to him: the bridge rides
-    // (creators group on the forward), his key pays.
+    // (creators group on the forward).
     const bobOwn = bobOut.body.results.find((r) => r.packId === "own1");
     assert.equal(bobOwn.verdict, "deployed");
     const bobFwdIdent = JSON.parse(Buffer.from(facet.seen.filter((x) => x.packId === "own1").at(-1).user, "base64url").toString());
@@ -281,6 +288,54 @@ test("bundle deploy: multi-agent pack — provided single key refuses with an ac
     assert.deepEqual(auto.body.deployedSlugs.sort(), ["packs-multi-a1", "packs-multi-a2"]);
     const fwd = facet.seen.filter((x) => x.packId === "multi").at(-1);
     assert.equal(fwd.body.billingKeys, undefined, "auto path mints upstream, no pasted key");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+// fix-bundle-deploy-cross-entry-billing-key: per-entry selection is 1 agent,
+// so the single-pack guard never fires — but the bundle forwards the same key
+// to every entry, silently backing N agents with one key.
+test("bundle deploy: one pasted key across entries is refused (cross-entry, not per-entry)", async () => {
+  const facet = await stubFacet({ packs: [pack("p1")] }); // agentId pins one agent per entry
+  const h = await harness({ facet });
+  try {
+    const created = await h.call("/api/wanxing/v1/console/collections", { method: "POST", body: { name: "双条目套装", visibility: "public" } });
+    const id = created.body.collection.id;
+    await h.call(`/api/wanxing/v1/console/collections/${id}/entries`, {
+      method: "PUT",
+      body: { entries: [{ packId: "p1", agentId: "a1" }, { packId: "p1", agentId: "a2" }] },
+    });
+
+    const keyed = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-one" } });
+    assert.equal(keyed.status, 400);
+    assert.equal(keyed.body?.code, "BILLING_KEY_CROSS_ENTRY");
+    assert.match(String(keyed.body?.error), /自动配置|自动铸|拆/);
+    assert.equal(facet.seen.length, 0, "no shared-key forward reached the facet");
+
+    // Empty key = auto, each agent gets its own minted key.
+    const auto = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: {} });
+    assert.equal(auto.status, 200);
+    assert.deepEqual(auto.body.deployedSlugs.sort(), ["packs-p1-a1", "packs-p1-a2"]);
+    assert.ok(facet.seen.every((x) => x.body.billingKeys === undefined), "auto mints upstream, no pasted key");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("bundle deploy: a single-entry bundle still accepts one key (ordinary path unchanged)", async () => {
+  const facet = await stubFacet({ packs: [pack("p1")] });
+  const h = await harness({ facet });
+  try {
+    const created = await h.call("/api/wanxing/v1/console/collections", { method: "POST", body: { name: "单条目套装", visibility: "public" } });
+    const id = created.body.collection.id;
+    await h.call(`/api/wanxing/v1/console/collections/${id}/entries`, { method: "PUT", body: { entries: [{ packId: "p1", agentId: "a1" }] } });
+    const out = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-one" } });
+    assert.equal(out.status, 200);
+    const fwd = facet.seen.at(-1);
+    assert.deepEqual(fwd.body.billingKeys, { a1: "sk-one" });
   } finally {
     await h.close();
     await facet.close();

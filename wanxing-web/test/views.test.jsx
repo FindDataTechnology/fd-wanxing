@@ -861,6 +861,13 @@ test("BundleDeployDialog defaults to auto billing (submit enabled with no key)",
   assert.ok(submitTag, "submit button renders");
   // The class name carries `disabled:opacity-40`; match the ATTRIBUTE only.
   assert.ok(!/\sdisabled(?![:\w-])/.test(submitTag), "empty key no longer blocks submit");
+  // fix-bundle-deploy-cross-entry-billing-key: a multi-entry bundle can never
+  // take one manual key (N agents), so the manual mode is not offered.
+  const manualTag = html.match(/<button[^>]*data-testid="bundle-billing-manual"[^>]*>/)?.[0] ?? "";
+  assert.ok(/\sdisabled(?![:\w-])/.test(manualTag), "multi-entry bundle: manual key mode disabled");
+  const single = renderOk(<BundleDeployDialog collectionId="c1" entries={1} />, "bundle deploy dialog single");
+  const singleManualTag = single.match(/<button[^>]*data-testid="bundle-billing-manual"[^>]*>/)?.[0] ?? "";
+  assert.ok(!/\sdisabled(?![:\w-])/.test(singleManualTag), "single-entry bundle keeps the ordinary manual path");
 });
 
 // fix-collection-source-unavailable-and-deploy-gate: a non-allowlisted

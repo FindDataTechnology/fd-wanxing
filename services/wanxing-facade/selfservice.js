@@ -691,6 +691,17 @@ export function createSelfServiceFace({
       if (billingKey && !/^sk-/.test(billingKey)) {
         return res.status(400).json({ error: "billingKey must be a sub2api key (sk-…) when provided — leave it empty to auto-mint" });
       }
+      // fix-bundle-deploy-cross-entry-billing-key: each entry's own selection is
+      // one agent, so the single-pack guard never sees the siblings — but this
+      // loop forwards the same key to every entry. More than one entry means
+      // more than one agent: refuse the shared key here, same verdict as the
+      // single-pack guard (auto mints one per agent).
+      if (billingKey && c.entries.length > 1) {
+        return res.status(400).json({
+          error: `套装含 ${c.entries.length} 个条目，会部署不止一个 agent，但一个计费键只能绑一个 agent——留空计费键走自动配置（每个 agent 自动铸一把键），或按 agent 拆成每次只部署一个`,
+          code: "BILLING_KEY_CROSS_ENTRY",
+        });
+      }
       const notifyChannel = typeof req.body?.notifyChannel === "string" && req.body.notifyChannel.trim() ? req.body.notifyChannel.trim() : null;
 
       const results = [];
