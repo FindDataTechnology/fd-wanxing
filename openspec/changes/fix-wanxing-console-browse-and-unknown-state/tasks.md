@@ -14,3 +14,5 @@
 
 - [x] 3.1 单测：上述四文件红转绿；`test-wanxing-selfservice.mjs` 22、`test-wanxing-collections.mjs` 15、`test-wanxing-console.mjs` 10、web 167 全绿；回归 `test-wanxing-facade.mjs`+`test-wanxing-missions.mjs` 152 通过。
 - [~] 3.2 线上集群（155 包 / 模拟 registry 不可达）未验：本轮明确不 build/不出片。进程级真 HTTP face + 真 SQLite 已覆盖；线上 155 场景需上集群后复跑同一 `/my/packs` 与断网探针。
+
+实现提交：`af267b278ad3813e1057199f3d4891f32b238568`（origin/main）。

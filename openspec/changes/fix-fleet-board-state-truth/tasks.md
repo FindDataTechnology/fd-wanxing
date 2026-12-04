@@ -14,3 +14,5 @@
 
 - [x] 3.1 单测红绿对照：上述两条失败用例先红后绿；`node --test scripts/test-fleet-observer.mjs` 31 tests / 30 pass / 1 skipped。
 - [~] 3.2 集群真机未做：本轮明确不 build/不出片。进程级真 observer 路由 + 真 SQLite 已覆盖（上述 test 走真 HTTP `/api/fleet/v1/board` 与真存储），paused 口径与 health pass 同源（同一 pause 账本）。上集群后按此脚本复验。
+
+实现提交：`af267b278ad3813e1057199f3d4891f32b238568`（origin/main）。
