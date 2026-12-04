@@ -276,6 +276,59 @@ test("add-mission-board: mission transitions ingest and synthesize onto the boar
   }
 });
 
+test("fix-fleet-board-state-truth: a paused agent with a stuck open turn stays paused", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const t0 = now();
+    const agent = "packs-paused-deployments-agent";
+    await post(base, { events: [
+      ev({ agent, kind: "state_changed", ts: t0 - 900, payload: { from: "warm", to: "paused" } }),
+      // Stuck turn: started, never ended. Under the old dist this forced serving.
+      ev({ agent, kind: "turn_started", ts: t0 - 500, payload: { wake_ms: 300 } }),
+      // A genuinely serving agent for contrast.
+      ev({ agent: "packs-live-deployments-agent", kind: "turn_started", ts: t0 - 400 }),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.states.paused, 1, "paused must be counted honestly, not masked by an open turn");
+    assert.equal(board.states.serving, 1, "only the un-paused open-turn agent serves");
+    assert.equal(board.pausedWithOpenTurn, 1, "the paused+open-turn fact stays visible without stealing the serving bucket");
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
+test("fix-fleet-board-state-truth: mission trailByTime preserves real transition order", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const t0 = now();
+    const m = (kind, at) => ev({ kind, ts: t0 - at, payload: { mission: "msn_time", owner: "o@x.y" } });
+    // planning → awaiting_approval → planning (manual approval overridden by the
+    // planner) → auto_approved → scheduled. Rank sorting collapses the second
+    // planning; the time-ordered trail must keep it.
+    await post(base, { events: [
+      m("mission.planning", 5000),
+      m("mission.awaiting_approval", 4000),
+      m("mission.planning", 3000),
+      m("mission.auto_approved", 2000),
+      m("mission.scheduled", 1000),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    const mission = board.missions.find((x) => x.id === "msn_time");
+    assert.ok(mission, "mission missing from board");
+    assert.deepEqual(
+      mission.trailByTime.map((p) => p.to),
+      ["planning", "awaiting_approval", "planning", "auto_approved", "scheduled"],
+      "trailByTime must keep real time order (incl. the manual-approval round trip)",
+    );
+    // timestamps are ordered and carry the event time
+    const ats = mission.trailByTime.map((p) => p.at);
+    assert.deepEqual(ats, [...ats].sort((a, b) => a - b));
+    assert.equal(ats[0], t0 - 5000);
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
 test("add-mission-board: an empty window keeps the missions segment present", async () => {
   const { obs, srv, base } = await harness();
   try {

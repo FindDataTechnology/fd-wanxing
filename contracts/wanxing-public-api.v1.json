@@ -417,6 +417,10 @@
             ]
           }
         },
+        "pausedWithOpenTurn": {
+          "type": "number",
+          "description": "Paused agents whose last turn has not ended. Counted here so the stuck turn stays visible WITHOUT masking states.paused."
+        },
         "runners": {
           "type": "object",
           "additionalProperties": {
@@ -748,6 +752,28 @@
               },
               "trail": {
                 "type": "array"
+              },
+              "trailByTime": {
+                "type": "array",
+                "description": "Transitions in real time order as {to, at} — unlike `trail` (rank-deduped), a planning → awaiting_approval → planning round trip stays visible.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "to",
+                    "at"
+                  ],
+                  "properties": {
+                    "to": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                }
               },
               "spent": {
                 "type": [

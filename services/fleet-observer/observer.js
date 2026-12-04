@@ -664,17 +664,40 @@ export function createObserver({
       if (!id) continue;
       const to = e.kind.slice("mission.".length);
       let m = missionsById.get(id);
-      if (!m) { m = { id, owner: e.payload?.owner ?? null, status: null, trail: [], spent: null, at: e.ts, _rank: -1 }; missionsById.set(id, m); }
+      if (!m) { m = { id, owner: e.payload?.owner ?? null, status: null, trail: [], spent: null, at: e.ts, _rank: -1, _trailByTime: [] }; missionsById.set(id, m); }
       if (!m.trail.includes(to)) m.trail.push(to);
+      m._trailByTime.push({ to, at: e.ts });
       const r = rank(to);
       if (e.ts > m.at || (e.ts === m.at && r >= m._rank)) { m.status = to; m.at = e.ts; m._rank = r; }
       if (Number.isFinite(Number(e.payload?.spent))) m.spent = Number(e.payload.spent);
     }
     const missions = [...missionsById.values()]
-      .map(({ _rank, ...m }) => ({ ...m, trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)) }))
+      .map(({ _rank, _trailByTime, ...m }) => ({
+        ...m,
+        trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)),
+        // Time-ordered transitions, deduped only when the SAME state repeats at
+        // the SAME timestamp. The rank-shaped `trail` collapses a real round
+        // trip (planning → awaiting_approval → planning) into one planning, so
+        // an audit cannot tell a manual approval was overridden. This field can.
+        trailByTime: _trailByTime
+          .slice()
+          .sort((x, y) => x.at - y.at || rank(x.to) - rank(y.to))
+          .filter((p, i, arr) => i === 0 || p.to !== arr[i - 1].to || p.at !== arr[i - 1].at),
+      }))
       .sort((a, b) => b.at - a.at).slice(0, 100);
     const dist = { serving: 0, resident: 0, paused: 0, starting: 0, draining: 0, warm: 0, unknown: 0 };
+    let pausedWithOpenTurn = 0;
     for (const a of agents) {
+      // Pause is a KNOWN administrative state and outranks a stale sample — the
+      // same precedence as facade statusFor. A stuck turn (started, never ended)
+      // must not silently re-label a paused agent as serving, which is how
+      // "how many are paused" got masked on the board while the console said
+      // paused. Its open turn stays visible via pausedWithOpenTurn instead.
+      if (states[a] === "paused") {
+        if (turnOpen.has(a)) pausedWithOpenTurn += 1;
+        dist.paused += 1;
+        continue;
+      }
       let s = states[a];
       if (!s) s = turnOpen.has(a) ? "serving" : "unknown";
       else if (turnOpen.has(a)) s = "serving"; // a live turn outranks a stale sample
@@ -723,6 +746,9 @@ export function createObserver({
       states_window: "2h",
       agents_total: agents.size,
       states: dist,
+      // A paused agent whose last turn never ended: kept visible without
+      // stealing it from `states.paused`.
+      pausedWithOpenTurn,
       runners: runnerStats,
       // Explicit liveness beside the 30-minute snapshot: the snapshot answers
       // "what did it last say", this answers "is it still there".
