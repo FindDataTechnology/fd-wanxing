@@ -31,7 +31,7 @@ export function DocsView() {
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/send</code>同步 /
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/stream</code>SSE。
           鉴权用你在计费面板自铸的调用键（Bearer），按分钟计费、分钟向上取整
-          {rate ? <>（当前生效费率 <span className="font-mono font-semibold" data-testid="billing-rate">{rate.text}</span>）</> : "（费率读数暂不可用，见计费面板）"}。
+          {rate?.text ? <>（当前生效费率 <span className="font-mono font-semibold" data-testid="billing-rate">{rate.text}</span>）</> : "（费率读数暂不可用，见计费面板）"}。
         </p>
         <div className="mt-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs">
           <span className="font-semibold">服务地址</span>：<code className="font-mono">{WANXING_BASE}</code>
@@ -116,7 +116,7 @@ export function DocsView() {
           <li><b>模型 token</b>：{token ? (token.included ? "已含在分钟价内，不另计——分钟单价即你为算力与模型消耗支付的全部。" : <>{token.text}，按该回合实际 token 用量穿透结算；该部分全额回收给部署者，平台不在 token 上加价。</>) : "读数暂不可用，以计费面板为准。"}</li>
           <li><b>计算资源（CPU）</b>：{cpu ? `${cpu.text}，按回合实际 CPU 秒计费。` : "读数暂不可用。"}等待模型的时间不消耗 CPU，因此不产生这笔费用——这是对短、轻回合更公平的地方。常驻内存与存储另按资源计，见部署者账单。</li>
           <li><b>对话 / 嵌入车道</b>：访客免费——平台补贴基线内不计费，超出后用主人池或自带调用键。</li>
-          <li><b>失败回合</b>：不计费（仍记账，对账可查）。费率取自结算面自身的生效单价（当前{rate ? ` ${rate.text}` : "读数暂不可用"}），以
+          <li><b>失败回合</b>：不计费（仍记账，对账可查）。费率取自结算面自身的生效单价（当前{rate?.text ? ` ${rate.text}` : "读数暂不可用"}），以
             <a className="underline" href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer">计费面板</a>
             的实际结算为准。</li>
         </ul>

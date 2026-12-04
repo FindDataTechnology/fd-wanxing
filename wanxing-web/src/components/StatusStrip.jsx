@@ -62,10 +62,11 @@ export function rateCaliber(data) {
   const r = data?.rate;
   if (!r || r.stale || !Number.isFinite(r.per_min_usd)) return null;
   // 0 = no flat per-minute fee (pure resource billing) — a real answer, shown
-  // as "no flat fee" rather than "$0.00/min".
+  // as an explicit "free" line rather than an empty string. A null text here
+  // used to be truthy to `rate ?` callers and rendered blank parentheses.
   return r.per_min_usd > 0
     ? { perMinUsd: r.per_min_usd, text: `$${r.per_min_usd.toFixed(2)} / 分钟` }
-    : { perMinUsd: 0, text: null };
+    : { perMinUsd: 0, text: "0（分钟费全免）" };
 }
 
 /**

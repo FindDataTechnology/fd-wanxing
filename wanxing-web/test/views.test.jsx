@@ -783,8 +783,17 @@ test("rateCaliber: 公布费率，缺读数时诚实为空而不是编数字", a
   assert.equal(rateCaliber({ rate: { per_min_usd: 0.1, stale: true } }), null);
   assert.equal(rateCaliber({}), null);
   assert.equal(rateCaliber(null), null);
-  // 0 = no flat minute fee (pure resource billing): a real answer, text null.
-  assert.deepEqual(rateCaliber({ rate: { per_min_usd: 0, stale: false } }), { perMinUsd: 0, text: null });
+  // 0 = no flat minute fee (pure resource billing): an explicit answer, never
+  // a truthy object with null text (that rendered blank parentheses).
+  assert.deepEqual(rateCaliber({ rate: { per_min_usd: 0, stale: false } }), { perMinUsd: 0, text: "0（分钟费全免）" });
+  assert.equal(rateCaliber({ rate: { per_min_usd: 0.05, stale: false } }).text, "$0.05 / 分钟");
+});
+
+test("DocsView: the rate bracket is keyed on text, so a blank rate never renders empty parens", async () => {
+  const src = await import("node:fs").then((fs) =>
+    fs.readFileSync(new URL("../src/views/DocsView.jsx", import.meta.url), "utf8"));
+  assert.ok(!/\{rate\s*\?(?!\.)/.test(src), "no `rate ?` truthiness test may short-circuit the honest fallback");
+  assert.ok(/\{rate\?\.text\s*\?/.test(src), "the rate bracket must key on rate?.text");
 });
 
 test("tokenCaliber: 0 费率=已含在分钟价内，正费率按 1k tokens 展示，缺读数=null", async () => {
