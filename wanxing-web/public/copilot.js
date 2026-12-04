@@ -113,9 +113,10 @@
   //
   // Detection is by known selectors, not "anything fixed in the corner" — a
   // random fixed element (a cookie bar, a chat from a third party) must not
-  // push the dock around. The list is one entry today; adding a vendor means
-  // adding its selector here, deliberately.
-  var OTHER_DOCK_SELECTORS = [".woot-widget-bubble", "#chatwoot_live_chat_widget"];
+  // push the dock around. The official site no longer runs a Chatwoot bubble
+  // (the copilot IS the conversation entry), so this list is empty; adding a
+  // vendor means adding its selector here, deliberately.
+  var OTHER_DOCK_SELECTORS = [];
 
   function otherDockWidth() {
     var gap = 0;
@@ -123,10 +124,14 @@
       var el = document.querySelector(OTHER_DOCK_SELECTORS[i]);
       if (!el) continue;
       var r = el.getBoundingClientRect();
-      // Only counts if it is actually rendered and sitting in the bottom-right
-      // band this dock would occupy. A hidden or elsewhere-positioned widget
-      // does not move us.
+      // Only counts if it is actually rendered AND a compact corner launcher,
+      // not a full-viewport overlay. Live finding 2026-12-05: Chatwoot's
+      // #chatwoot_live_chat_widget is a 390x844 full-screen iframe on mobile —
+      // the old "rendered + near corner" test accepted it, set gap=390, and
+      // shoved this 420px dock entirely off-screen (right:-16). Cap the width
+      // to a launcher-sized band and require it to be a small box.
       if (r.width <= 0 || r.height <= 0) continue;
+      if (r.width > 120 || r.height > 120) continue; // a launcher, not an overlay
       if (window.innerWidth - r.right > 120) continue;
       if (window.innerHeight - r.bottom > 160) continue;
       if (r.width > gap) gap = r.width;
@@ -141,7 +146,11 @@
   function applyCoexistenceOffset() {
     if (!frame) return;
     var gap = otherDockWidth();
-    frame.style.right = gap ? gap + 16 + "px" : "0px";
+    // Clamp: the shift must never push the dock off the left edge. On a narrow
+    // viewport even a plausible launcher width could exceed the room available.
+    var maxShift = Math.max(0, window.innerWidth - frame.offsetWidth);
+    var shift = gap ? Math.min(gap + 16, maxShift) : 0;
+    frame.style.right = shift + "px";
   }
   function watchOtherDocks() {
     if (offsetObserver || typeof MutationObserver !== "function") return;
@@ -166,7 +175,7 @@
     // The widget draws its own launcher inside a transparent document, so the
     // iframe covers the dock area and floats over the host page.
     frame.style.cssText = [
-      "position:fixed", "bottom:0", "right:" + (otherDockWidth() ? otherDockWidth() + 16 : 0) + "px", "width:420px",
+      "position:fixed", "bottom:0", "right:0px", "width:420px",
       "height:" + (OPEN ? "640px" : "80px"),
       "max-width:100vw", "max-height:100vh", "border:0", "background:transparent",
       "z-index:2147483000", "color-scheme:normal", "transition:height .2s ease",
