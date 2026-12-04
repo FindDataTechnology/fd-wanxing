@@ -32,7 +32,7 @@ const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.j
 
 // A stub facet: browse/detail/deploy over the forwarded identity, recording
 // the x-facet-user header so the tests prove identity forwarding.
-function stubFacet({ packs = [], deployReply = null, detailFail = new Set(), pageCap = null } = {}) {
+function stubFacet({ packs = [], deployReply = null, deployExtra = {}, detailFail = new Set(), pageCap = null } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
@@ -54,7 +54,7 @@ function stubFacet({ packs = [], deployReply = null, detailFail = new Set(), pag
   app.post("/api/packs/:id/versions/:v/deploy", (req, res) => {
     seen.push({ path: "/deploy", body: req.body, user: req.headers["x-facet-user"], ops: req.headers["x-wanxing-ops"] ?? null });
     if (deployReply) return res.status(deployReply.status).json(deployReply.body);
-    res.json({ deployed: [{ agentId: "chat-agent", agentPath: `/packs/${req.params.id}/chat-agent` }] });
+    res.json({ deployed: [{ agentId: "chat-agent", agentPath: `/packs/${req.params.id}/chat-agent` }], ...deployExtra });
   });
   const server = http.createServer(app).listen(0);
   return {
@@ -227,29 +227,60 @@ test("2.1 deploy: billing key required, foreign pack 404, facet refusals pass th
   }
 });
 
-test("2.1 auto-mint: only newly appeared platform keys enter the mint ledger", async () => {
-  const facet = await stubFacet({ packs: [pack()] });
-  const base = [
-    { id: 40, name: "user-own", key: "sk-user-own" },
-  ];
-  const after = [...base, { id: 41, name: "wanxing:p1:chat-agent", key: "sk-fresh-mint" }];
-  const calls = [];
+test("2.1 auto-mint: the facet-reported minted key id is recorded, never a same-named user key", async () => {
+  // The user already owns a key whose name is byte-identical to the mint name
+  // — the collision the name/delta guess got wrong. The server-reported id is
+  // the only record.
+  const facet = await stubFacet({
+    packs: [pack()],
+    deployExtra: { mintedKeyIds: [41] },
+  });
+  let listings = 0;
   const sub2api = {
     degraded: () => false,
     async findUserByEmail(email) { return { userId: 7, email }; },
-    async listUserApiKeys() { calls.push(Date.now()); return calls.length === 1 ? base : after; },
+    async listUserApiKeys() {
+      listings += 1;
+      return [
+        { id: 40, name: "user-own", key: "sk-user-own" },
+        { id: 42, name: "wanxing:p1:chat-agent", key: "sk-user-same-name" },
+      ];
+    },
   };
   const h = await harness({ facet, sub2api });
   try {
     const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
     assert.equal(auto.status, 200, JSON.stringify(auto.body));
-    assert.deepEqual(h.store.mintedKeyIds(7), [41], "the pre-existing user key must not be recorded");
-    assert.equal(calls.length, 2, "snapshot before, re-read after");
+    assert.deepEqual(h.store.mintedKeyIds(7), [41], "only the facet-reported mint id enters the ledger");
+    assert.equal(listings, 0, "attribution must not fall back to listing keys and matching names");
 
-    // A pasted key is BYOK, never a mint: no snapshot, no recording.
+    // A pasted key is BYOK, never a mint: the facet mints nothing, nothing is recorded.
     const byok = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({ billingKey: "sk-good" }) });
     assert.equal(byok.status, 200, JSON.stringify(byok.body));
-    assert.equal(calls.length, 2);
+    assert.deepEqual(h.store.mintedKeyIds(7), [41]);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("2.1 auto-mint: a deploy response without minted ids records nothing (fail closed)", async () => {
+  const facet = await stubFacet({
+    packs: [pack()],
+    deployExtra: {},
+  });
+  const sub2api = {
+    degraded: () => false,
+    async findUserByEmail(email) { return { userId: 7, email }; },
+    async listUserApiKeys() {
+      return [{ id: 41, name: "wanxing:p1:chat-agent", key: "sk-looks-minted" }];
+    },
+  };
+  const h = await harness({ facet, sub2api });
+  try {
+    const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.deepEqual(h.store.mintedKeyIds(7), [], "no server-reported id means no mint record");
   } finally {
     await h.close();
     await facet.close();
