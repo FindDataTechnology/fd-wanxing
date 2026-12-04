@@ -26,11 +26,11 @@ const rows = [{ packId: "Pk1", agentId: "agent", version: 1, agentPath: "/packs/
 const slug = slugFor(rows[0].agentPath);
 const registryWrites = [];
 
-function harness() {
+function harness({ deploymentRows = rows, registryFails = false } = {}) {
   const packsApp = express();
   packsApp.get("/api/packs/internal/deployments", (req, res) => {
     if (req.headers.authorization !== "Bearer svc") return res.status(401).json({});
-    res.json({ deployments: rows });
+    res.json({ deployments: deploymentRows });
   });
   const packsSrv = http.createServer(packsApp).listen(0);
   return new Promise((resolve) => packsSrv.once("listening", () => {
@@ -44,6 +44,7 @@ function harness() {
     const entry = { name: "S", visibility: "public", metadata: {} };
     const fetchImpl = async (url, init = {}) => {
       if (url.startsWith("http://127.0.0.1:")) return fetch(url, init);
+      if (registryFails && url.startsWith("https://reg.internal")) return new Response("{}", { status: 503 });
       if (url.startsWith("https://reg.internal/api/agents/packs/Pk1")) {
         if (init.method === "PUT") registryWrites.push(JSON.parse(init.body));
         return new Response(JSON.stringify(entry), { headers: { "Content-Type": "application/json" } });
@@ -133,6 +134,26 @@ test("console: gate, deployments list, pause/resume upsert, allowlist flow", asy
     assert.equal(del.status, 200);
     const after = await (await fetch(`${base}/api/wanxing/v1/console/deployments/${slug}/callers`, { headers: H })).json();
     assert.equal(after.callers.length, 0);
+  } finally {
+    wired.close();
+    await new Promise((r) => srv.close(r));
+    await new Promise((r) => packsSrv.close(r));
+  }
+});
+
+// ── fix-wanxing-console-browse: no silent truncation, unknown stays unknown ──
+test("deployments: no 200-row cut; an unreachable registry reads unknown, never public/running", async () => {
+  const many = Array.from({ length: 205 }, (_, i) => ({
+    packId: `Pk${i + 1}`, agentId: "agent", version: 1, agentPath: `/packs/Pk${i + 1}/deployments/agent`,
+  }));
+  const { wired, srv, base, packsSrv } = await harness({ deploymentRows: many, registryFails: true });
+  try {
+    const list = await (await fetch(`${base}/api/wanxing/v1/console/deployments`, { headers: H })).json();
+    assert.equal(list.deployments.length, 205, "every deployment is listed — no slice(0,200)");
+    for (const d of list.deployments) {
+      assert.equal(d.visibility, null, "unreachable registry must not read as public");
+      assert.equal(d.paused, null, "unreachable registry must not read as running");
+    }
   } finally {
     wired.close();
     await new Promise((r) => srv.close(r));

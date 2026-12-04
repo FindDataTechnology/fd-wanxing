@@ -663,6 +663,14 @@ export function createObserver({
       agents.add(e.agent);
       if (!(e.agent in states)) states[e.agent] = e.payload?.to ?? null;
     }
+    // Explicit pause ledger (newest wins, same facts the health pass judges on).
+    // A live turn must not paper over a pause: a paused agent with a stuck turn
+    // is paused, not serving — otherwise the board hides "how many are paused".
+    const pausedByAgent = new Map();
+    for (const e of store.kindSince(["paused", "resumed", "billing_parked", "billing_unparked"], since24)) {
+      pausedByAgent.set(e.agent, e.kind === "paused" || e.kind === "billing_parked");
+      agents.add(e.agent);
+    }
     const settledRows = store.kindSince(["settled"], since24);
     const settledPending = { count: 0, usd: 0 };
     for (const e of settledRows) {
@@ -685,17 +693,37 @@ export function createObserver({
       if (!id) continue;
       const to = e.kind.slice("mission.".length);
       let m = missionsById.get(id);
-      if (!m) { m = { id, owner: e.payload?.owner ?? null, status: null, trail: [], spent: null, at: e.ts, _rank: -1 }; missionsById.set(id, m); }
+      if (!m) { m = { id, owner: e.payload?.owner ?? null, status: null, trail: [], trailByTime: [], spent: null, at: e.ts, _rank: -1 }; missionsById.set(id, m); }
       if (!m.trail.includes(to)) m.trail.push(to);
+      m.trailByTime.push({ to, at: e.ts });
       const r = rank(to);
       if (e.ts > m.at || (e.ts === m.at && r >= m._rank)) { m.status = to; m.at = e.ts; m._rank = r; }
       if (Number.isFinite(Number(e.payload?.spent))) m.spent = Number(e.payload.spent);
     }
     const missions = [...missionsById.values()]
-      .map(({ _rank, ...m }) => ({ ...m, trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)) }))
+      .map(({ _rank, ...m }) => ({
+        ...m,
+        // Legacy rank-ordered (deduped) trail stays for existing readers.
+        trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)),
+        // Real event order: repeated states (planner overwriting a human
+        // approval) survive; only same-instant same-state rows collapse.
+        trailByTime: m.trailByTime
+          .slice()
+          .sort((a, b) => a.at - b.at)
+          .filter((x, i, arr) => i === 0 || x.at !== arr[i - 1].at || x.to !== arr[i - 1].to),
+      }))
       .sort((a, b) => b.at - a.at).slice(0, 100);
     const dist = { serving: 0, resident: 0, paused: 0, starting: 0, draining: 0, warm: 0, unknown: 0 };
+    let pausedWithOpenTurn = 0;
     for (const a of agents) {
+      // Pause is a positive fact (explicit ledger, else the live state sample);
+      // a stuck turn never outranks it.
+      const paused = pausedByAgent.has(a) ? pausedByAgent.get(a) : states[a] === "paused";
+      if (paused) {
+        if (turnOpen.has(a)) pausedWithOpenTurn += 1;
+        dist.paused += 1;
+        continue;
+      }
       let s = states[a];
       if (!s) s = turnOpen.has(a) ? "serving" : "unknown";
       else if (turnOpen.has(a)) s = "serving"; // a live turn outranks a stale sample
@@ -744,6 +772,9 @@ export function createObserver({
       states_window: "2h",
       agents_total: agents.size,
       states: dist,
+      // A paused agent whose turn is stuck open: counted in `paused` above,
+      // surfaced here so the stuck turn is visible without hiding the pause.
+      pausedWithOpenTurn,
       runners: runnerStats,
       // Explicit liveness beside the 30-minute snapshot: the snapshot answers
       // "what did it last say", this answers "is it still there".

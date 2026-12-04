@@ -380,8 +380,21 @@ test("3.1 观测面段可用但本 agent 缺席 -> 状态未知", async () => {
   assert.equal(fleetFactOf({ paused: false, sig: { turns7d: 2 }, summaryLanded: true, health: null, healthSectionUp: true }), "unknown");
 });
 
-test("3.4 操作分层：静态渲染停在空态（列表来自 effect），分层本身由生产走查 6.3 逐个点开", async () => {
+test("3.4 操作分层：静态渲染停在空态（列表来自 effect），分层本身由生产走查 6.3 逐个点开", () => {
   renderOk(createElement(FleetView), "FleetView layered actions");
+});
+
+// fix-wanxing-console-browse: unavailable enrichment renders as 未知, never
+// a confident 公开/运行中 (the deployer would trust the wrong exposure/state).
+test("fleet labels: unknown visibility and unknown pause state say so", async () => {
+  const { visibilityLabel, pauseLabel } = await import("../src/views/console/FleetView.jsx");
+  assert.equal(visibilityLabel("private"), "私有");
+  assert.equal(visibilityLabel("public"), "公开");
+  assert.equal(visibilityLabel(null), "未知");
+  assert.equal(visibilityLabel(undefined), "未知");
+  assert.equal(pauseLabel(true), "恢复");
+  assert.equal(pauseLabel(false), "暂停");
+  assert.equal(pauseLabel(null), "未知");
 });
 
 // ── unify-wanxing-surface-language 4.1: 运维板枚举行是 runner 词汇，不混用 agent 词汇 ──

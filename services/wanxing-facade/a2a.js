@@ -326,6 +326,9 @@ export async function collectPackPages(fetchPage, { maxPages = 20 } = {}) {
     rows.push(...got);
     const total = Number(doc.total);
     if (got.length === 0 || (Number.isFinite(total) && rows.length >= total)) break;
+    // No total to stop on: the API caps a page at 100, so a short page is the
+    // last one (without this a total-less surface re-read forever).
+    if (!Number.isFinite(total) && got.length < 100) break;
   }
   return rows;
 }

@@ -431,6 +431,10 @@
             ]
           }
         },
+        "pausedWithOpenTurn": {
+          "type": "number",
+          "description": "paused agents whose turn is still open — already counted in states.paused, surfaced so a stuck turn is visible without masking the pause."
+        },
         "runners": {
           "type": "object",
           "additionalProperties": {

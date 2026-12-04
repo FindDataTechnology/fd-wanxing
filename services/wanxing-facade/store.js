@@ -1201,10 +1201,11 @@ export function createWanxingStore({ file }) {
     },
     // 公开套装发现面（public-collection-discovery D1/D2）：只回摘要、只列
     // public、不带 owner。条目内容留给分享面解析，列表不付 join 成本。
-    collectionListPublic(limit = 50) {
-      const n = Math.max(1, Math.min(Number(limit) || 50, 50));
+    collectionListPublic() {
+      // No row limit: a silent cap made public collections past the first 50
+      // invisible with no pagination seam to reach them.
       return db.prepare(`SELECT id, name, description, entries, updated_at FROM wanxing_collections
-        WHERE visibility = 'public' ORDER BY updated_at DESC LIMIT ?`).all(n)
+        WHERE visibility = 'public' ORDER BY updated_at DESC`).all()
         .map((r) => {
           let entries = [];
           try { entries = JSON.parse(r.entries) ?? []; } catch { /* corrupt list reads 0 */ }

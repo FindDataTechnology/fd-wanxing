@@ -359,8 +359,11 @@ export function registerConsoleRoutes(app, {
     // (tests) or cannot be loaded on a cold cache.
     let byPath = null;
     try { byPath = snapshotEntries ? await snapshotEntries() : null; } catch { byPath = null; }
-    for (const d of scoped.slice(0, 200)) {
-      let name = null, visibility = null, paused = false, harness = null;
+    // No silent row cap: every scoped deployment is returned. `paused` starts
+    // null so a missing snapshot row + failed registry read stays unknown —
+    // never the false "running" a default `false` would claim.
+    for (const d of scoped) {
+      let name = null, visibility = null, paused = null, harness = null;
       const row = byPath?.get(d.agentPath);
       if (row) {
         const e = enumerationEntry(row);

@@ -2,15 +2,15 @@
 
 ## 1. 状态分布尊重 paused
 
-- [ ] 1.1 `services/fleet-observer/observer.js:676-681` 的 `dist` 统计：不再让 `turnOpen.has(a)` 无条件把状态置 `serving`。以 `pausedByAgent`（最近 `state_changed.to==='paused'` 且无 `resumed`，已在 `:119-146` 计算）为准——paused agent 计入 `dist.paused`；`serving` 仅计「无 paused 且有 open turn」或「样本 serving」。验证：构造 paused agent + 卡住 turn，`dist.paused` 计入该 agent，`dist.serving` 不计它。
-- [ ] 1.2 若需要保留「有 open turn 的 paused」可见性：另出 `pausedWithOpenTurn` 计数，但不得把它算进 `serving` 来掩盖 paused。验证：board 响应含 `pausedWithOpenTurn`，且 `paused` 计数包含它。
+- [x] 1.1 `services/fleet-observer/observer.js` 的 `dist` 统计：paused（显式 pause 账本，否则最新 `state_changed.to==='paused'`）优先于 open turn——paused agent 计入 `dist.paused`，不再被 `turnOpen` 改写成 `serving`。验证：红——`scripts/test-fleet-observer.mjs`「a paused agent with an open turn stays paused」`0 !== 1`；绿——同一 test 通过（`paused=1, serving=1`，其中 serving 来自另一个真在役 agent）。
+- [x] 1.2 另出 `pausedWithOpenTurn` 计数并登入 `contracts/wanxing-public-api.v1.json`；`paused` 计数包含它。验证：红——`pausedWithOpenTurn` 未定义；绿——同一 test 断言 `pausedWithOpenTurn === 1`；`test-board-contract-shape.mjs` 通过。
 
 ## 2. trail 保留时间序
 
-- [ ] 2.1 `services/fleet-observer/observer.js:667-674` 的 mission trail：改为保存 `[{to, at}]`，按 `at` 排序输出；去重只在同 `at` 窗口内合并同态。验证：构造 `planning@t1 → awaiting_approval@t2 → planning@t3 → auto_approved@t4 → scheduled@t5`，输出顺序按时间，能还原人工批准环节。
-- [ ] 2.2 兼容：若消费方仍要秩序，可同时输出 `trailRank`（旧行为）与 `trailByTime`（新）。验证：旧字段不破坏既有读者；新字段含时间。
+- [x] 2.1 mission trail 新增 `trailByTime: [{to, at}]`，按 `at` 排序，仅合并同 `at` 同态。验证：红——`trailByTime` 未定义（`undefined.map`）；绿——`scripts/test-fleet-observer.mjs`「trailByTime preserves real order」断言顺序 `submitted, planning, awaiting_approval, planning, auto_approved, scheduled`（人工批准与重规划都在）。
+- [x] 2.2 兼容：保留原 `trail`（生命周期秩序去重），新增 `trailByTime`。验证：同一 test 断言旧 `trail` 不变，既有读者不破坏。
 
 ## 3. 验收
 
-- [ ] 3.1 单测红绿对照：先写「paused+open turn 被判 serving」「trail 排序丢时间序」的失败用例，再修到绿。
-- [ ] 3.2 真机：board `dist` 的 paused 计数与 console/facade 的 paused 数一致；某 mission 的 trail 能显示真实时间顺序（含被覆盖的审批环节）。附证据。
+- [x] 3.1 单测红绿对照：上述两条失败用例先红后绿；`node --test scripts/test-fleet-observer.mjs` 31 tests / 30 pass / 1 skipped。
+- [~] 3.2 集群真机未做：本轮明确不 build/不出片。进程级真 observer 路由 + 真 SQLite 已覆盖（上述 test 走真 HTTP `/api/fleet/v1/board` 与真存储），paused 口径与 health pass 同源（同一 pause 账本）。上集群后按此脚本复验。

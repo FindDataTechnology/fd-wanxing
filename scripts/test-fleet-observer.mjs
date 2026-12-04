@@ -889,3 +889,52 @@ test("4.2 e2e: hosted workspace disk + agent root flow runner→observer→resou
   // No content leaked, no third bucket, exactly two deployers.
   assert.equal(byDep.size, 2, "exactly two deployers — workspace + agent, no phantom bucket");
 });
+
+// ── fix-fleet-board-state-truth: the board must not paint paused as serving ──
+test("board: a paused agent with an open turn stays paused (open turn never outranks pause)", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const t0 = now();
+    await post(base, { events: [
+      ev({ agent: "packs-p-deployments-a", kind: "state_changed", ts: t0 - 600, payload: { from: "serving", to: "paused" } }),
+      ev({ agent: "packs-p-deployments-a", kind: "turn_started", ts: t0 - 400 }),
+      ev({ agent: "packs-s-deployments-a", kind: "state_changed", ts: t0 - 600, payload: { from: "warm", to: "serving" } }),
+      ev({ agent: "packs-s-deployments-a", kind: "turn_started", ts: t0 - 400 }),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.states.paused, 1, "the paused agent counts as paused even with an open turn");
+    assert.equal(board.states.serving, 1, "only the genuinely serving agent counts as serving");
+    assert.equal(board.pausedWithOpenTurn, 1, "the paused-with-stuck-turn case is surfaced, not hidden");
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
+// ── fix-fleet-board-state-truth: the mission trail keeps real time order ────
+test("mission board: trailByTime preserves real order (a human approval overwritten by the planner)", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const t0 = now();
+    const msn = (kind, ts) => ev({ kind, ts, payload: { mission: "msn_order", owner: "o@x.y" } });
+    await post(base, { events: [
+      msn("mission.submitted", t0 - 600),
+      msn("mission.planning", t0 - 500),
+      msn("mission.awaiting_approval", t0 - 400),
+      msn("mission.planning", t0 - 300), // planner re-plan overwrites the waiting state
+      msn("mission.auto_approved", t0 - 200),
+      msn("mission.scheduled", t0 - 100),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    const m = board.missions[0];
+    assert.deepEqual(
+      m.trailByTime.map((x) => x.to),
+      ["submitted", "planning", "awaiting_approval", "planning", "auto_approved", "scheduled"],
+      "the human-approval step and the re-plan are both visible, in time order",
+    );
+    assert.ok(m.trailByTime.every((x, i, a) => i === 0 || a[i - 1].at <= x.at), "timestamps ascend");
+    // Legacy rank-ordered trail stays for existing readers.
+    assert.deepEqual(m.trail, ["submitted", "planning", "awaiting_approval", "auto_approved", "scheduled"]);
+  } finally {
+    obs.close(); srv.close();
+  }
+});

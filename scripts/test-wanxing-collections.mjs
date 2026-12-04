@@ -32,13 +32,17 @@ const BOB = "bob@finddata.tech";
 const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
 
 // Stub facet: browse/detail/deploy, recording forwarded deploys.
-function stubFacet({ packs = [], deployReplyFor = null, browseFail = false } = {}) {
+function stubFacet({ packs = [], deployReplyFor = null, browseFail = false, pageCap = null } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
-  app.get("/api/packs", (_req, res) => {
+  app.get("/api/packs", (req, res) => {
     if (browseFail) return res.status(500).json({ error: "browse down" });
-    res.json({ packs: packs.filter((p) => !p.unlisted) });
+    const listed = packs.filter((p) => !p.unlisted);
+    if (!pageCap) return res.json({ packs: listed });
+    const size = Math.min(Number(req.query.pageSize) || 100, pageCap);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    res.json({ total: listed.length, packs: listed.slice((page - 1) * size, page * size) });
   });
   app.get("/api/packs/:id", (req, res) => {
     const p = packs.find((x) => x.id === req.params.id);
@@ -598,4 +602,29 @@ test("settlement read: waived is excluded; a missing rate is unpriced, not folde
   assert.equal(pending.usd, 0);
   assert.equal(pending.unpriced, 1);
   store.close();
+});
+
+// ── fix-wanxing-console-browse: the share face resolves every browse page ───
+test("collection share: entries past the first browse page still resolve", async () => {
+  const packs = Array.from({ length: 7 }, (_, i) => pack(`p${i + 1}`));
+  const facet = await stubFacet({ packs, pageCap: 3 });
+  const h = await harness({ facet });
+  try {
+    const created = await h.call("/api/wanxing/v1/console/collections", { method: "POST", body: { name: "全量套装", visibility: "public" } });
+    const id = created.body.collection.id;
+    const put = await h.call(`/api/wanxing/v1/console/collections/${id}/entries`, {
+      method: "PUT",
+      body: { entries: packs.map((p) => ({ packId: p.id })) },
+    });
+    assert.equal(put.status, 200);
+    // Anonymous share read (no token): the same browse a visitor gets.
+    const share = await h.call(`/api/wanxing/v1/collections/${id}`, { token: null });
+    assert.equal(share.status, 200);
+    assert.equal(share.body.collection.entries.length, 7, "all seven entries resolved");
+    const last = share.body.collection.entries.find((e) => e.packId === "p7");
+    assert.equal(last.packName, "pack p7", "the page-3 pack resolves its name, not null");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
 });

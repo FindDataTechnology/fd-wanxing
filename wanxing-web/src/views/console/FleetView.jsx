@@ -33,6 +33,10 @@ export const fmtCount = (v) => (isNum(v) ? String(v) : "—");
 // rather than letting the header imply the list is complete.
 export const rowCountNotice = (shown, total) =>
   isNum(total) && total === shown ? null : `显示 ${shown} 条 / 共 ${fmtCount(total)} 笔`;
+// Exposure and pause state are three-valued: an unavailable registry must read
+// 未知, not the confident 公开/运行中 a two-valued default would claim.
+export const visibilityLabel = (v) => (v === "private" ? "私有" : v === "public" ? "公开" : "未知");
+export const pauseLabel = (p) => (p === true ? "恢复" : p === false ? "暂停" : "未知");
 
 export function fleetFactOf({ paused, sig, summaryLanded, health, healthSectionUp }) {
   const status =
@@ -483,6 +487,7 @@ export function FleetView({ focusSlug } = {}) {
               // still carries exactly one status marker.
               const useHealthChip = Boolean(hh) && ["failing", "degraded", "stalled"].includes(fact);
               const conclusion = fleetConclusion({ fact, sig, health: hh, summaryLanded: summary !== null });
+              const pauseUnknown = d.paused == null;
               // 整组全零 = 新部署/没人用，而不是「坏了」；单格为 0 仍照常显示。
               const allZero =
                 !unknown &&
@@ -501,7 +506,7 @@ export function FleetView({ focusSlug } = {}) {
                       </span>
                     ) : null}
                     <span className="font-semibold text-sm">{d.name ?? d.slug}</span>
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">{d.visibility === "private" ? "私有" : "公开"}</span>
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">{visibilityLabel(d.visibility)}</span>
                     {d.harness ? (
                       <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-mono" data-testid={`fleet-harness-${d.slug}`}>
                         {d.harness}{d.harness !== "dsh" && !d.harnessVerified ? " · 尚未验证" : ""}
@@ -565,11 +570,11 @@ export function FleetView({ focusSlug } = {}) {
                       </summary>
                       <div className="flex gap-2 flex-wrap mt-1.5">
                         <button
-                          disabled={busy === `${d.slug}:${d.paused ? "resume" : "pause"}`}
-                          onClick={() => manage(d.slug, d.paused ? "resume" : "pause")}
+                          disabled={pauseUnknown || busy === `${d.slug}:${d.paused ? "resume" : "pause"}`}
+                          onClick={() => { if (!pauseUnknown) manage(d.slug, d.paused ? "resume" : "pause"); }}
                           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-40"
                         >
-                          {busy === `${d.slug}:${d.paused ? "resume" : "pause"}` ? "…" : d.paused ? "恢复" : "暂停"}
+                          {busy === `${d.slug}:${d.paused ? "resume" : "pause"}` ? "…" : pauseLabel(d.paused)}
                         </button>
                         {memoryLaneAvailable && <button onClick={() => openPanel("memory", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">记忆</button>}
                         <button onClick={() => openPanel("allowance", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">额度</button>

@@ -12,6 +12,7 @@ import { createHmac } from "node:crypto";
 import express from "express";
 import { slugFor } from "./identity.js";
 import { resolve, resolveBase } from "./env.js";
+import { collectPackPages } from "./a2a.js";
 
 export function createSelfServiceFace({
   store,
@@ -352,16 +353,20 @@ export function createSelfServiceFace({
   // outage, not "every pack vanished" (fix-collection-source-unavailable):
   // the read faces answer 503 instead of rendering null names as delisted.
   const resolveEntries = async (identity, entries) => {
-    let browse = null;
+    // Read every browse page: pageSize is capped at 100, so a single read
+    // silently dropped entries past the first 100 packs.
+    let browsePacks = null;
     let groupUnavailable = false;
     try {
-      const r = await facetCall(identity, "/api/packs?pageSize=100");
-      if (r.ok) browse = await r.json();
-      else groupUnavailable = true;
+      browsePacks = await collectPackPages(async (page) => {
+        const r = await facetCall(identity, `/api/packs?pageSize=100&page=${page}`);
+        if (!r.ok) throw new Error(`facet browse ${r.status}`);
+        return r.json();
+      });
     } catch {
       groupUnavailable = true;
     }
-    const byId = new Map((browse?.packs ?? []).map((p) => [p.id, p]));
+    const byId = new Map((browsePacks ?? []).map((p) => [p.id, p]));
     let inServiceIds = new Set();
     try {
       if (listDeployments) inServiceIds = new Set((await listDeployments()).map((d) => d.packId));
@@ -402,15 +407,18 @@ export function createSelfServiceFace({
       if (who.ops) return res.status(403).json({ error: "the ops token carries no identity — my/packs is for a verified deployer" });
       if (needChannel(res)) return;
 
-      let browse;
+      let packs;
       try {
-        const r = await facetCall(who.identity, "/api/packs?includeUnlisted=1&pageSize=100");
-        if (!r.ok) throw Object.assign(new Error(`facet browse ${r.status}`), { status: 502 });
-        browse = await r.json();
+        // Every page: an author's own pack past row 100 must still be here.
+        packs = await collectPackPages(async (page) => {
+          const r = await facetCall(who.identity, `/api/packs?includeUnlisted=1&pageSize=100&page=${page}`);
+          if (!r.ok) throw Object.assign(new Error(`facet browse ${r.status}`), { status: 502 });
+          return r.json();
+        });
       } catch (e) {
         return res.status(Number.isInteger(e?.status) ? e.status : 502).json({ error: `packs surface unreachable: ${e?.message || e}` });
       }
-      const mine = (browse?.packs ?? []).filter((p) => String(p.authorEmail || "").toLowerCase() === who.email);
+      const mine = packs.filter((p) => String(p.authorEmail || "").toLowerCase() === who.email);
 
       // Serving-agent summary needs each pack's manifest (agents[].serving);
       // the cluster declaration rides off the same read.
@@ -452,16 +460,18 @@ export function createSelfServiceFace({
       if (needChannel(res)) return;
       if (!listDeployments) return res.status(503).json({ error: "deployment snapshot not wired on this deployment" });
 
-      let browse;
+      let packs;
       try {
-        const r = await facetCall(who.identity, "/api/packs?pageSize=100");
-        if (!r.ok) throw Object.assign(new Error(`facet browse ${r.status}`), { status: 502 });
-        browse = await r.json();
+        packs = await collectPackPages(async (page) => {
+          const r = await facetCall(who.identity, `/api/packs?pageSize=100&page=${page}`);
+          if (!r.ok) throw Object.assign(new Error(`facet browse ${r.status}`), { status: 502 });
+          return r.json();
+        });
       } catch (e) {
         return res.status(Number.isInteger(e?.status) ? e.status : 502).json({ error: `packs surface unreachable: ${e?.message || e}` });
       }
-      const packs = browse?.packs ?? [];
-      if (packs.length >= 100) log(`selfservice: directory browse hit the 100-pack page cap (${packs.length} listed)`);
+      // collectPackPages stops at 20 pages; say so if that bound was reached.
+      if (packs.length >= 2000) log(`selfservice: directory browse reached the 20-page bound (${packs.length} listed)`);
       let rows;
       try {
         rows = await listDeployments();
@@ -748,7 +758,7 @@ export function createSelfServiceFace({
     app.get("/api/wanxing/v1/collections", async (req, res) => {
       if (needChannel(res)) return;
       try {
-        res.json({ collections: store.collectionListPublic(50) });
+        res.json({ collections: store.collectionListPublic() });
       } catch (e) {
         res.status(500).json({ error: `collection store read failed: ${e?.message || e}` });
       }

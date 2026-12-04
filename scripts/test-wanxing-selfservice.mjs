@@ -32,13 +32,18 @@ const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.j
 
 // A stub facet: browse/detail/deploy over the forwarded identity, recording
 // the x-facet-user header so the tests prove identity forwarding.
-function stubFacet({ packs = [], deployReply = null, detailFail = new Set() } = {}) {
+function stubFacet({ packs = [], deployReply = null, detailFail = new Set(), pageCap = null } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
   app.get("/api/packs", (req, res) => {
-    seen.push({ path: "/api/packs", user: req.headers["x-facet-user"], token: req.headers["x-facet-token"] ? "present" : "absent" });
-    res.json({ packs: packs.filter((p) => req.query.includeUnlisted || !p.unlisted) });
+    seen.push({ path: "/api/packs", user: req.headers["x-facet-user"], token: req.headers["x-facet-token"] ? "present" : "absent", page: req.query.page ?? "1" });
+    const listed = packs.filter((p) => req.query.includeUnlisted || !p.unlisted);
+    if (!pageCap) return res.json({ packs: listed });
+    // Mirror the real surfaces' page-size cap: ignore a bigger ask, honor page.
+    const size = Math.min(Number(req.query.pageSize) || 100, pageCap);
+    const page = Math.max(1, Number(req.query.page) || 1);
+    res.json({ total: listed.length, packs: listed.slice((page - 1) * size, page * size) });
   });
   app.get("/api/packs/:id", (req, res) => {
     if (detailFail.has(req.params.id)) return res.status(503).json({ error: "facet detail unavailable" });
@@ -763,6 +768,30 @@ test("detail failure: a 5xx detail read is flagged detailUnavailable, not 'no co
     const hrow = healed.body.packs.find((p) => p.id === "p1");
     assert.equal(hrow.detailUnavailable, undefined, "a recovered read clears the flag");
     assert.equal(hrow.deployable, true, "the pack is deployable again after retry");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+// ── fix-wanxing-console-browse: the console reads every browse page ─────────
+test("browse: my/packs and catalog/packs see packs past the first page", async () => {
+  // Seven authored packs, a surface that caps every page at 3 rows. A single
+  // page read (the bug) returns only p1..p3; the last pack is invisible.
+  const packs = Array.from({ length: 7 }, (_, i) => pack({ id: `p${i + 1}`, name: `包${i + 1}` }));
+  const facet = await stubFacet({ packs, pageCap: 3 });
+  const h = await harness({ facet });
+  try {
+    const mine = await h.asDeployer("/api/wanxing/v1/console/my/packs");
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.packs.length, 7, "all authored packs, not just the first page");
+    assert.ok(mine.body.packs.some((p) => p.id === "p7"), "the 7th pack (page 3) is reachable");
+
+    const cat = await h.asDeployer("/api/wanxing/v1/console/catalog/packs");
+    assert.equal(cat.status, 200);
+    assert.equal(cat.body.packs.length, 7, "the directory is not cut at page one either");
+    assert.ok(cat.body.packs.some((p) => p.id === "p7"));
+    assert.ok(facet.seen.some((s) => Number(s.page) > 1), "the facade actually requested a later page");
   } finally {
     await h.close();
     await facet.close();
