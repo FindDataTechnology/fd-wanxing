@@ -132,13 +132,27 @@ export function createObserver({
     // holds each registry entry, so this costs no extra request. An absent or
     // not-yet-polled bookkeeper simply means "nobody declares a rhythm" — the
     // distinction degrades to today's plain `silent`, never to a false alarm.
+    //
+    // fix-fleet-observer-silent-agents: the registry is also the POPULATION. An
+    // agent that never fires writes zero rollup rows, so a rollup-only pass can
+    // never judge it — exactly the silent/dead agent the board exists to flag.
+    // Known agents missing from the rollup get a synthesized zero row, and their
+    // registry pause flag is a positive fact (not "unread", which would skip).
     const rhythmMsByAgent = new Map();
     let known = null;
     try { known = bookkeeper?.knownSet?.() ?? null; } catch { known = null; }
     if (known && typeof known.forEach === "function") {
-      known.forEach(({ entry }, agentPath) => {
+      const present = new Set(agentRows.map((r) => r.agent));
+      known.forEach(({ entry, paused }, agentPath) => {
+        const slug = slugFromPath(agentPath);
+        if (!slug || slug.startsWith("cell:")) return;
         const ms = parseRhythmMs(entry?.metadata?.effective_rhythm);
-        if (ms != null) rhythmMsByAgent.set(slugFromPath(agentPath), ms);
+        if (ms != null) rhythmMsByAgent.set(slug, ms);
+        if (!pausedByAgent.has(slug)) pausedByAgent.set(slug, paused === true);
+        if (!present.has(slug)) {
+          agentRows.push({ agent: slug, hour: hourKeys[0], turns: 0, errors: 0, budget_kills: 0 });
+          present.add(slug);
+        }
       });
     }
 
@@ -148,6 +162,10 @@ export function createObserver({
       degradedErrorRate: healthCfg.degradedErrorRate,
       now: t,
       rhythmMsByAgent,
+      // The pass covers the whole window even for agents with a single
+      // synthesized row (or a thin rollup); otherwise daily rhythms would be
+      // read against a one-hour span and never reach the stall threshold.
+      windowMs: healthCfg.windowHours * 3_600_000,
       stallMinExpected: healthCfg.stallMinExpected,
     }).map((h) => ({ ...h, window_hours: healthCfg.windowHours }));
 

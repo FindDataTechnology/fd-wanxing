@@ -174,3 +174,68 @@ test("2.1 slugFromPath matches the rollup identity for real registry paths", asy
   assert.equal(slugFromPath("//a_b/c d"), "a_b-c-d");
   assert.equal(slugFromPath(""), "");
 });
+
+// ── fix-fleet-observer-silent-agents: population = rollup ∪ bookkeeper ───────
+// A deployed agent that never fires writes zero rollup rows, so the rollup-only
+// population could not judge it at all. The registry IS the population.
+
+async function harnessWithRegistry(agents) {
+  const dataRoot = mkdtempSync(path.join(tmp, "reg-"));
+  const clock = { value: BASE };
+  const registry = http.createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ agents }));
+  });
+  await new Promise((r) => registry.listen(0, r));
+  const registryUrl = `http://127.0.0.1:${registry.address().port}`;
+  const observer = createObserver({ dataRoot, ingestToken: TOKEN, now: () => clock.value, log: () => {}, registryUrl, registryToken: "t" });
+  // Baseline the registry (no lifecycle events on the first poll), then judge.
+  await observer.bookkeeper.poll();
+  return {
+    clock, observer,
+    close: async () => { await observer.close(); await new Promise((r) => registry.close(r)); },
+  };
+}
+
+const registryAgent = (path, { daily, paused = false } = {}) => ({
+  path, supported_protocol: "a2a", metadata: {
+    packId: "p1", paused,
+    ...(daily ? { effective_rhythm: [{ daily }] } : {}),
+  },
+});
+
+test("silent agents: a known agent with zero rollup rows is judged, not omitted", async () => {
+  const prev = process.env.FLEET_HEALTH_WINDOW_HOURS;
+  process.env.FLEET_HEALTH_WINDOW_HOURS = "96"; // 4 days ⇒ a daily agent is 4 runs behind
+  const h = await harnessWithRegistry([registryAgent("/packs/p1/daily-agent", { daily: "09:30" })]);
+  try {
+    const items = h.observer.evaluateHealth();
+    const a = items.find((x) => x.agent === "packs-p1-daily-agent");
+    // Old implementation: zero events ⇒ zero rollup rows ⇒ the agent is absent.
+    assert.ok(a, "a bookkeeper-known zero-event agent must appear in the health population");
+    assert.equal(a.health, "silent");
+    assert.equal(a.expected_turns, 4);
+    assert.equal(a.stalled, true);
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_HEALTH_WINDOW_HOURS;
+    else process.env.FLEET_HEALTH_WINDOW_HOURS = prev;
+    await h.close();
+  }
+});
+
+test("silent agents: a paused zero-event agent is paused, never stalled", async () => {
+  const prev = process.env.FLEET_HEALTH_WINDOW_HOURS;
+  process.env.FLEET_HEALTH_WINDOW_HOURS = "96";
+  const h = await harnessWithRegistry([registryAgent("/packs/p1/resting", { daily: "09:30", paused: true })]);
+  try {
+    const items = h.observer.evaluateHealth();
+    const a = items.find((x) => x.agent === "packs-p1-resting");
+    assert.ok(a, "a paused known agent still enters the population");
+    assert.equal(a.health, "paused");
+    assert.equal(a.stalled, undefined, "paused is legal rest, not a missed run");
+  } finally {
+    if (prev === undefined) delete process.env.FLEET_HEALTH_WINDOW_HOURS;
+    else process.env.FLEET_HEALTH_WINDOW_HOURS = prev;
+    await h.close();
+  }
+});
