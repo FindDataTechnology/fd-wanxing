@@ -53,7 +53,7 @@ test("statusFor: the four declared values, pause winning over staleness", () => 
 // ── Harness: a2a face + chat face wired exactly like routes.js ─────────────
 const depSlugOf = (d) => d.slug;
 
-function harness({ deployments, entries, turns = {}, hardStale = false, snapshotAt = null, subsidyEnabled = false, hostLimitMinutes = 0, curation = null }) {
+function harness({ deployments, entries, turns = {}, turnsFail = false, hardStale = false, snapshotAt = null, subsidyEnabled = false, hostLimitMinutes = 0, curation = null }) {
   const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
   // A live (non-degraded) sub2api + a platform subsidy identity make subsidyOpen()
   // true; a host allowance row makes hostRemaining(slug) > 0. Both are the REAL
@@ -85,7 +85,10 @@ function harness({ deployments, entries, turns = {}, hardStale = false, snapshot
       const entry = hit ? entries[hit.slug] : null;
       return new Response(entry ? JSON.stringify(entry) : "{}", { status: entry ? 200 : 404 });
     },
-    usageTurnsByAgent: async () => new Map(Object.entries(turns)),
+    usageTurnsByAgent: async () => {
+      if (turnsFail) throw new Error("usage ledger unavailable");
+      return new Map(Object.entries(turns));
+    },
     ...(curation !== null ? { packsBrowseFetch: async () => curation } : {}),
     chatability: (state) => (chatRef ? chatRef.chatable(state) : true),
     config: { agentUrlFor: (p) => `http://upstream${p}/` },
@@ -181,6 +184,30 @@ test("2.2 catalog: past the hard window the face degrades; it never reports a st
     const doc = await r.json();
     assert.equal(doc.error?.code, "DEPLOYMENT_SOURCE_UNAVAILABLE");
     assert.equal(doc.agents, undefined);
+  } finally {
+    srv.close();
+  }
+});
+
+// ── Honest zero (fix-turns7d-honest-zero): an unreadable ledger is not 0/idle ─
+test("honest zero: ledger failure reads as unknown, never as 0 turns / idle", async () => {
+  const dep1 = mkDep(1), dep2 = mkDep(2);
+  const { srv, base } = await harness({
+    deployments: [dep1, dep2],
+    entries: { [dep1.slug]: mkEntry(), [dep2.slug]: mkEntry() },
+    turnsFail: true,
+    snapshotAt: Date.now(),
+  });
+  try {
+    const r = await fetch(`${base}/api/wanxing/v1/agents`);
+    assert.equal(r.status, 200); // the deployment source itself is fine
+    const doc = await r.json();
+    assert.equal(doc.agents.length, 2);
+    for (const a of doc.agents) {
+      assert.notEqual(a.turns7d, 0, "an unreadable ledger must not publish a zero");
+      assert.equal(a.turns7d ?? null, null);
+      assert.equal(a.status, "unknown");
+    }
   } finally {
     srv.close();
   }

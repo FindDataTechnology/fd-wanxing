@@ -274,9 +274,26 @@ export function registerConsoleRoutes(app, {
           daysWithData: days,
         };
       });
-      const totalUsd = round(agents.reduce((s, a) => s + (a.memUsd || 0) + (a.cpuUsd || 0) + (a.storageUsd || 0), 0));
+      // A missing sample is NOT zero: the total sums only sampled SKUs and
+      // reports its coverage, so "no data" never reads as "cheap".
+      const sumSampled = (key) => agents.reduce((s, a) => (a[key] == null ? s : s + a[key]), 0);
+      const totalUsd = round(sumSampled("memUsd") + sumSampled("cpuUsd") + sumSampled("storageUsd"));
+      const coverage = Object.fromEntries(
+        ["mem", "cpu", "storage"].map((k) => {
+          const key = k === "mem" ? "memUsd" : k === "cpu" ? "cpuUsd" : "storageUsd";
+          return [k, { have: agents.filter((a) => a[key] != null).length, total: agents.length }];
+        }),
+      );
+      // Turn-settlement pending: the SAME ledger the board and facade read
+      // (wanxing_usage.settlement_status='pending'), labeled as unsettled.
+      const pendingRows = store.usagePending();
+      const pending = {
+        count: pendingRows.length,
+        usd: round(pendingRows.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0)),
+        status: "pending",
+      };
       return res.json({
-        from, to, memRate, cpuRate, storageRate, agents, totalUsd,
+        from, to, memRate, cpuRate, storageRate, agents, totalUsd, coverage, pending,
         collectEnabled: String(process.env.WANXING_BILL_COLLECT || "0") === "1",
       });
     });

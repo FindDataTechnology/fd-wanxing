@@ -205,6 +205,16 @@ export function cancelRelayOutcome(doc) {
   return "unknown";
 }
 
+// Mission attribution (fix-mission-cost-cap): the dispatcher opens the
+// planner's turn with `context_id=mission:<id>`, whose runner session is
+// `srv-mission-<id>`. A turn carrying either belongs to that mission's ledger
+// so `missionSpent` grows with execution, not just the dispatch row.
+export function missionIdFromContext(message) {
+  const raw = message?.context_id ?? message?.contextId ?? null;
+  const m = String(raw ?? "").match(/^(?:mission:|srv-mission-)(msn_[A-Za-z0-9]+)$/);
+  return m ? m[1] : null;
+}
+
 // Context derivation (see contextIdFor below for the caller-scoping rule). All
 // external ids carry the `wx:` prefix so the runner reaps them. A caller's
 // reap-window preference (add-caller-preferences) rides IN the derived id as
@@ -794,7 +804,8 @@ export function createA2aFace({
   // 策展优先档 + turns7d 真实外部使用；安装数无回流不采用).
   const turnsCache = createSnapshotCache({
     ttlMs: entryTtlMs,
-    fallback: new Map(),
+    // No fallback: a failed FIRST load must surface as unknown, not as an
+    // empty map that reads as "zero turns" on every entry.
     load: async () => {
       if (!usageTurnsByAgent) return new Map();
       const map = await usageTurnsByAgent(Date.now() - 7 * 24 * 3600_000);
@@ -1020,12 +1031,13 @@ export function createA2aFace({
   // parameters so a cluster member turn (cluster.js) books through the exact
   // same path: slot release, usage row (with the optional composite linkage),
   // the caller's completion callback, settlement and the fleet event.
-  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null, contextId = null, usage = null }) => {
+  const finishTurn = ({ caller, slug, idemKey, startedAt, outcome, clusterTurnId = null, contextId = null, missionId = null, usage = null }) => {
     core.releaseSlot(caller.userId, slug);
     const row = core.recordUsage({
       caller, slug, idemKey, startedAt, endedAt: Date.now(), outcome,
       ...(clusterTurnId ? { clusterTurnId } : {}),
       ...(contextId ? { contextId } : {}),
+      ...(missionId ? { missionId } : {}),
       ...(usage ? { usage } : {}),
     });
     // The caller's turn-completion callback (add-caller-preferences):
@@ -1040,7 +1052,7 @@ export function createA2aFace({
     // Deterministic event id (the usage row id): inline settle and the
     // pending sweep can both report this row — exactly once on the observer.
     if (row.settlementStatus === "waived") {
-      note("settled", slug, { minutes_billed: 0, usd: 0, settlement_status: "waived", outcome }, `facade-${row.id}`);
+      note("settled", slug, { minutes_billed: 0, usd: 0, settlement_status: "waived", outcome, ...(row.missionId ? { mission_id: row.missionId } : {}) }, `facade-${row.id}`);
     } else {
       void core.trySettle(row)
         .then((ok) => note("settled", slug, {
@@ -1048,8 +1060,9 @@ export function createA2aFace({
           usd: Number((row.minutesBilled * row.rateUsd).toFixed(4)),
           settlement_status: ok ? "settled" : "pending",
           outcome,
+          ...(row.missionId ? { mission_id: row.missionId } : {}),
         }, `facade-${row.id}`))
-        .catch(() => note("settled", slug, { minutes_billed: row.minutesBilled, usd: Number((row.minutesBilled * row.rateUsd).toFixed(4)), settlement_status: "pending", outcome }, `facade-${row.id}`));
+        .catch(() => note("settled", slug, { minutes_billed: row.minutesBilled, usd: Number((row.minutesBilled * row.rateUsd).toFixed(4)), settlement_status: "pending", outcome, ...(row.missionId ? { mission_id: row.missionId } : {}) }, `facade-${row.id}`));
     }
     return row;
   };
@@ -1059,7 +1072,7 @@ export function createA2aFace({
   // outcome, and the finish/exit semantics by slot ownership. A flight error
   // is RETURNED as the JSON-RPC error response, never thrown — the route and
   // the cluster face render it identically either way.
-  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, ledgerKey = idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
+  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, ledgerKey = idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, missionId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: rpcId,
@@ -1128,13 +1141,13 @@ export function createA2aFace({
       const answer = out.response?.result;
       const outcome = out.response?.error ? "error" : answer?.state === "cancelled" ? "cancelled" : "ok";
       const usage = answer?.metadata?.usage ?? null;
-      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, usage });
+      const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, missionId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
       // Key reuse is an admission refusal, not a turn outcome: no error row,
       // the route renders it as HTTP 409 (fix-agent-serving-stability D2).
       if (e?.code === "IDEMPOTENCY_KEY_REUSE") throw e;
-      const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId }) : null;
+      const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId, missionId }) : null;
       // A DOMException's legacy `code` is a small integer (TimeoutError is
       // 23) — the timeout check must win over the "integer code passthrough"
       // branch or a timeout masquerades as a protocol error.
@@ -1219,14 +1232,15 @@ export function createA2aFace({
         const byPath = await snapshotEntries().catch(() => new Map());
         if (Array.isArray(deps)) {
           catalog = 0;
-          turns7d = 0;
+          // An unreadable ledger stays null (stale), never a false zero.
+          turns7d = turns == null ? null : 0;
           for (const dep of deps) {
             const entry = byPath.get(dep.agentPath);
             // Disabled entries are not servable, so they are not catalog size
             // either (same rule as the catalog loop below).
             if (!entry || entry.visibility === "private" || entry.is_enabled === false) continue;
             catalog += 1;
-            turns7d += turns?.get(dep.slug) ?? 0;
+            if (turns7d != null) turns7d += turns?.get(dep.slug) ?? 0;
           }
         }
       } catch { /* both aggregates fall through stale */ }
@@ -1271,7 +1285,9 @@ export function createA2aFace({
       // the marker when the cluster is a listed unit (add-cluster-service-unit).
       const [curation, turns, clusters, listed] = await Promise.all([
         curationMap(),
-        turns7dMap(),
+        // An unreadable ledger degrades to `null` (unknown per entry), never to
+        // an empty map that would publish zero turns for every agent.
+        turns7dMap().catch(() => null),
         clusterMap(),
         snapshotClusterUnits(),
       ]);
@@ -1305,7 +1321,8 @@ export function createA2aFace({
         // same flag through agentState) answered "agent_paused" — one fact,
         // two faces, opposite answers.
         const paused = entry?.metadata?.paused === true;
-        const turns7d = turns.get(dep.slug) ?? 0;
+        const turns7dUnavailable = turns == null;
+        const turns7d = turns7dUnavailable ? null : (turns.get(dep.slug) ?? 0);
         const marker = clusterMarkerFor(dep, clusters);
         const unit = marker ? listedUnits.get(marker.id) ?? null : null;
         const cluster = marker
@@ -1346,7 +1363,7 @@ export function createA2aFace({
           // only from facts this process already holds. status_as_of names the
           // snapshot the derivation used, so a consumer can distinguish a fresh
           // "idle" from a frozen "unknown".
-          status: statusFor({ paused, turns7d, hardStale: staleNow }),
+          status: statusFor({ paused, turns7d, hardStale: staleNow, turns7dUnavailable }),
           ...(statusAsOf ? { status_as_of: statusAsOf } : {}),
           // Cluster marker (additive): only declared members of a
           // cluster-declaring pack carry it.
@@ -1648,6 +1665,9 @@ export function createA2aFace({
       // carries no request identity. contextId is derived below from the same
       // inputs, so the fingerprint and the flight body can never disagree.
       const contextId = contextIdFor(message, idemKey, getReapWindow ? getReapWindow(caller, slug) : null, { callerId: caller.userId, slug });
+      // Mission attribution reads the caller's ORIGINAL context (before
+      // caller-scoping rewrites it): `mission:<id>` / `srv-mission-<id>`.
+      const missionId = missionIdFromContext(message);
       // Task handle (a2a-task-handle 4.2/4.3): the address exists at ACCEPT.
       // Derived from the idempotency key when there is one (so a replay keeps
       // it) and minted otherwise. Bound write-once to the ledger row BEFORE the
@@ -1692,7 +1712,7 @@ export function createA2aFace({
       // it does not own would let a second turn run concurrently).
       const finish = (outcome, usage = null) => {
         if (!holdsSlot) return exitReadonly();
-        return finishTurn({ caller, slug, idemKey, startedAt, outcome, ...(usage ? { usage } : {}) });
+        return finishTurn({ caller, slug, idemKey, startedAt, outcome, ...(missionId ? { missionId } : {}), ...(usage ? { usage } : {}) });
       };
       const exitReadonly = () => {
         if (holdsSlot) core.releaseSlot(caller.userId, slug);
@@ -1867,6 +1887,7 @@ export function createA2aFace({
           : null;
         const out = await runSendFlight({
           caller, slug, state, text, contextId, idemKey, ledgerKey, requestHash, startedAt, rpcId: id, holdsSlot, exec: mailboxExec, artifacts,
+          ...(missionId ? { missionId } : {}),
           // A seat mints its own (mailbox ULID) address inside exec, so the
           // ledger row must NOT pre-bind the facade's `t-…`; bind the ULID
           // after the deposit instead.

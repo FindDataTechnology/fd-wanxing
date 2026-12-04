@@ -41,8 +41,11 @@ export function createSnapshotCache({ load, ttlMs, fallback, now = () => Date.no
       if (!snap) {
         try {
           return await refresh();
-        } catch {
-          return fallback;
+        } catch (e) {
+          // No fallback means the caller wants failure to be visible: an
+          // unreadable source is not an empty value.
+          if (fallback !== undefined) return fallback;
+          throw e;
         }
       }
       if (now() - snap.at >= ttlMs) void refresh().catch(() => {});

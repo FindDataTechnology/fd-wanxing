@@ -273,6 +273,10 @@ function ResourceBillCard() {
   if (err) return <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="resource-bill-error">资源账单读取失败：{err}</div>;
   if (!bill) return <div className="text-xs text-slate-400" data-testid="resource-bill-loading">资源账单读取中…</div>;
   const rows = bill.agents ?? [];
+  const coverage = bill.coverage ?? null;
+  const have = coverage ? Object.values(coverage).reduce((s, c) => s + (c.have ?? 0), 0) : 0;
+  const total = coverage ? Object.values(coverage).reduce((s, c) => s + (c.total ?? 0), 0) : 0;
+  const coveragePct = total > 0 ? Math.round((have / total) * 100) : 100;
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2" data-testid="resource-bill">
       <div className="flex items-baseline justify-between">
@@ -281,6 +285,9 @@ function ResourceBillCard() {
       </div>
       <div className="text-[11px] text-slate-400">
         内存 ${bill.memRate}/GB·小时 · 常驻 CPU ${bill.cpuRate}/CPU·小时 · 存储 ${bill.storageRate}/GB·月 · {bill.collectEnabled ? "已开扣款" : "仅展示，未扣款"}
+      </div>
+      <div className="text-[11px] text-slate-400" data-testid="resource-bill-coverage">
+        覆盖率 {coveragePct}%，总额仅含已采样{bill.pending && bill.pending.count > 0 ? ` · 待结算 ${bill.pending.count} 笔 $${Number(bill.pending.usd ?? 0).toFixed(4)}（未结算）` : ""}
       </div>
       {rows.length === 0 ? (
         <div className="text-xs text-slate-400">尚无资源读数。</div>

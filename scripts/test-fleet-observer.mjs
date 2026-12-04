@@ -938,3 +938,30 @@ test("mission board: trailByTime preserves real order (a human approval overwrit
     obs.close(); srv.close();
   }
 });
+
+// ── unify-wanxing-cost-truth: ledger-truth mission spend + live pending ─────
+
+test("unify-wanxing-cost-truth: mission spent follows settled ledger turns, pending is live", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const at = now();
+    const ok = await post(base, { events: [
+      ev({ id: ulid(at), kind: "mission.submitted", agent: "planner", payload: { mission: "msn_c", owner: "o@x.y", spent: 1 } }),
+      ev({ id: ulid(at), kind: "mission.executing", agent: "planner", payload: { mission: "msn_c", owner: "o@x.y", spent: 1 } }),
+      // Dispatch row + two execution turns all settled: ledger total = 1+2+3 = 6.
+      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 1, usd: 0.1, settlement_status: "settled" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 2, usd: 0.2, settlement_status: "settled" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 3, usd: 0.3, settlement_status: "settled" } }),
+      // A LIVE pending aggregate that outlived the event window.
+      ev({ id: ulid(at), kind: "settlement_pending", agent: "facade", payload: { count: 4, usd: 1.5 } }),
+    ] });
+    assert.equal(ok.status, 200, JSON.stringify(await ok.json().catch(() => null)));
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.missions[0].spent, 6);
+    assert.equal(board.settled_pending.count, 4);
+    assert.equal(board.settled_pending.usd, 1.5);
+    assert.equal(board.settled_pending.source, "facade_live");
+  } finally {
+    obs.close(); srv.close();
+  }
+});

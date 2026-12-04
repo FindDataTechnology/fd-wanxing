@@ -530,6 +530,9 @@
             },
             "usd": {
               "type": "number"
+            },
+            "source": {
+              "type": "string"
             }
           }
         },

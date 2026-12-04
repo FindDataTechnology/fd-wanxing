@@ -1068,6 +1068,14 @@ export function createWanxingStore({ file }) {
       const r = db.prepare(`SELECT COALESCE(SUM(minutes_billed), 0) AS m FROM wanxing_usage WHERE mission_id = ?`).get(String(id || ""));
       return r.m;
     },
+    // Watchdog input: live missions whose window has closed. Derived, never a
+    // counter — the same discipline as missionSpent.
+    missionExpirable(nowMs = now()) {
+      return db.prepare(`SELECT id FROM wanxing_missions
+        WHERE status IN ('planning','awaiting_approval','auto_approved','scheduled','executing') AND window_end <= ?
+        ORDER BY window_end`).all(Number(nowMs))
+        .map((r) => this.missionGet(r.id));
+    },
     // Optimistic-concurrency status write (design D2): the UPDATE only lands
     // on the expected from-status — a racing writer loses as an illegal
     // transition, so there is exactly one state-write point in the system.

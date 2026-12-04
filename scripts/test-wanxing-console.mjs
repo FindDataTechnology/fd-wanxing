@@ -729,3 +729,43 @@ test("resource bill: an identity sees its own workspace:<id> storage row (visibl
     store.close();
   }
 });
+
+// ── unify-wanxing-cost-truth: null-safe total, coverage, live pending ───────
+test("resource bill: totalUsd skips unsampled SKUs and reports coverage + pending", async () => {
+  const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
+  const { registerConsoleRoutes } = await import("../services/wanxing-facade/console.js");
+  const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "rb2-")), "wanxing.db") });
+  // One pending turn: 2 minutes at $0.5.
+  store.usageInsert({ id: "wu_pend", callerId: 7, agentSlug: "a1", startedAt: 0, endedAt: 120_000, durationMs: 120_000, outcome: "ok", minutesBilled: 2, rateUsd: 0.5, settlementStatus: "pending" });
+  const app = express();
+  registerConsoleRoutes(app, {
+    requireToken: () => true, // ops view
+    logtoAuth: { configured: false, verifyIdToken: async () => null },
+    bookkeeping: { rows: async () => [], resolve: async () => null },
+    store,
+    sub2api: null,
+    registryFetch: async () => new Response("{}", { headers: { "Content-Type": "application/json" } }),
+    observerFetch: async () => new Response(JSON.stringify({ agents: [
+      { agent: "a1", mem_gb_hours: 10, cpu_hours: 0, storage_gb_days: 0, hours_with_data: 10, days_with_data: 0 },
+      { agent: "a2", mem_gb_hours: 0, cpu_hours: 0, storage_gb_days: 30, hours_with_data: 0, days_with_data: 30 },
+    ] }), { headers: { "Content-Type": "application/json" } }),
+  });
+  const srv = http.createServer(app).listen(0);
+  await new Promise((r) => srv.once("listening", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const saved = ["WANXING_PRICE_MEM_GB_HOUR", "WANXING_PRICE_STORAGE_GB_MONTH", "WANXING_PRICE_RESIDENT_CPU_HOUR"].map((k) => [k, process.env[k]]);
+  for (const [k] of saved) delete process.env[k];
+  try {
+    const b = await (await fetch(`${base}/api/wanxing/v1/console/resource-bill`, { headers: { Authorization: "Bearer ops" } })).json();
+    // a1 mem 10 GB·h × .003 = .03; a2 storage 1 GB·month × .05 = .05; cpu unsampled.
+    assert.equal(b.totalUsd, 0.08);
+    assert.deepEqual(b.coverage.mem, { have: 1, total: 2 });
+    assert.deepEqual(b.coverage.cpu, { have: 1, total: 2 });
+    assert.deepEqual(b.coverage.storage, { have: 1, total: 2 });
+    assert.deepEqual(b.pending, { count: 1, usd: 1, status: "pending" });
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    await new Promise((res) => srv.close(res));
+    store.close();
+  }
+});

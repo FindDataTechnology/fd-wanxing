@@ -551,6 +551,27 @@ export function registerWanxingRoutes(app, {
   // routes. Planner slug is env-driven; unconfigured degrades visibly (the
   // console list answers plannerConfigured:false, submit refuses 503).
   const publicBase = () => (env.WANXING_PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+  // Terminal-mission notification (the "morning report"): one webhook, inert
+  // when unset, fired beside the transition (never blocking it). The planner
+  // does not have to bind a channel of its own.
+  const missionNotifyUrl = String(env.WANXING_MISSION_NOTIFY_URL || "").trim();
+  const notifyMission = missionNotifyUrl
+    ? (mission, { status, note }) => {
+        const doFetch = fetchImpl ?? fetch;
+        const summary = mission.report?.summary ?? note ?? "";
+        void doFetch(missionNotifyUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(env.WANXING_MISSION_NOTIFY_TOKEN ? { Authorization: `Bearer ${env.WANXING_MISSION_NOTIFY_TOKEN}` } : {}),
+          },
+          body: JSON.stringify({
+            text: `mission ${mission.id} ${status}: ${String(summary).slice(0, 500)} (spent ${store.missionSpent(mission.id)} min)`,
+            mission: { id: mission.id, owner: mission.ownerEmail, status, summary, spentMinutes: store.missionSpent(mission.id) },
+          }),
+        }).catch(() => {});
+      }
+    : null;
   const missionsFace = createMissionsFace({
     store,
     core,
@@ -561,6 +582,7 @@ export function registerWanxingRoutes(app, {
       writebackUrlFor: (missionId) => `${publicBase()}/api/wanxing/v1/missions/${missionId}/writeback`,
     },
     report: (ev) => fleetReporter.report(ev),
+    notify: notifyMission,
     env,
     ...(fetchImpl ? { upstreamFetch: fetchImpl } : {}),
     log: (m) => console.log(`[wanxing:missions] ${m}`),
@@ -573,6 +595,11 @@ export function registerWanxingRoutes(app, {
     logtoAuth,
     sub2api,
   });
+  // Window watchdog (design D5): a live mission past its windowEnd is failed by
+  // the system, so it never waits on a planner that may not wake again.
+  missionsFace.sweepExpired();
+  const missionWatchdog = setInterval(() => missionsFace.sweepExpired(), 5 * 60_000);
+  missionWatchdog.unref?.();
 
   // Deployer self-service (add-deployer-self-service, M3 ①): the console's
   // "deploy my agent" flow — facet packs surface under the verified identity,
@@ -690,11 +717,22 @@ export function registerWanxingRoutes(app, {
           usd: Number((row.minutes_billed * row.rate_usd).toFixed(4)),
           settlement_status: "settled",
           swept: true,
+          ...(row.mission_id ? { mission_id: row.mission_id } : {}),
           ...(row.channel === "chat" ? { channel: "chat", settler: row.settler } : {}),
         },
         id: `facade-${row.id}`,
       });
     }
+    // Pending settlement is a LIVE fact, not a 24h event window: report the
+    // whole ledger's pending aggregate every pass so the observer never drops
+    // a row that merely outlived the board's event window.
+    const pending = store.usagePending();
+    fleetReporter.report({
+      kind: "settlement_pending",
+      agent: "facade",
+      payload: { count: pending.length, usd: Number(pending.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0).toFixed(4)) },
+      id: `pending-${Math.floor(Date.now() / 60_000)}`,
+    });
   };
   const sweep = setInterval(() => void sweepOnce().catch(() => {}), 60_000);
   sweep.unref?.();
@@ -796,6 +834,7 @@ export function registerWanxingRoutes(app, {
     diffDeployments,
     close() {
       clearInterval(sweep);
+      clearInterval(missionWatchdog);
       fleetReporter.stop();
       if (!storeOpt) store.close();
     },

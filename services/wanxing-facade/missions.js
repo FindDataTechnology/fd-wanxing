@@ -24,6 +24,20 @@ import { randomBytes } from "node:crypto";
 // optimistic-concurrency UPDATE is the single state-write point.
 
 export const MISSION_TERMINAL = new Set(["reported", "failed", "aborted"]);
+const LIVE_PRE_EXECUTING = new Set(["planning", "awaiting_approval", "auto_approved", "scheduled"]);
+
+// Night window: `START-END` = UTC hours, wrapping across midnight (`22-6`).
+// Returns null for unset/invalid windows so a typo never gates every mission.
+export function parseNightWindow(raw) {
+  const m = String(raw ?? "").trim().match(/^(\d{1,2})-(\d{1,2})$/);
+  if (!m) return null;
+  const start = Number(m[1]), end = Number(m[2]);
+  if (start < 0 || start > 23 || end < 0 || end > 23 || start === end) return null;
+  return { start, end };
+}
+export function inNightWindow(hour, { start, end }) {
+  return start < end ? hour >= start && hour < end : hour >= start || hour < end;
+}
 
 const RULES = [
   { from: "draft", to: "submitted", roles: ["owner", "ops"] },
@@ -37,6 +51,11 @@ const RULES = [
   { from: "awaiting_approval", to: "scheduled", roles: ["owner", "ops"] },
   { from: "auto_approved", to: "scheduled", roles: ["planner"] },
   { from: "scheduled", to: "executing", roles: ["planner"] },
+  // A planner that sends its FIRST step as `done`/`failed` (never `running`)
+  // used to strand the mission in scheduled, where `report` can only 409.
+  // A completed step outranks the missing running marker.
+  ...["planning", "awaiting_approval", "auto_approved", "scheduled"]
+    .map((from) => ({ from, to: "executing", roles: ["planner"] })),
   { from: "executing", to: "reported", roles: ["planner"] },
   // The planner may give up from any live post-dispatch state; the system
   // fails a mission whose dispatch could not be delivered — including before
@@ -55,6 +74,7 @@ export function createMissionsFace({
   forwardHeaders,
   config, // { agentUrlFor(agentPath), writebackUrlFor(missionId) }
   report = null, // ({kind, agent, payload}) → fleet observer
+  notify = null, // (mission) → delivery channel (Mattermost/webhook); inert when absent
   env = process.env,
   upstreamFetch = fetch,
   log = () => {},
@@ -89,6 +109,12 @@ export function createMissionsFace({
       return { ok: false, code: "ILLEGAL_TRANSITION", message: `mission ${mission.id}: concurrent state change — ${mission.status} → ${to} lost the race` };
     }
     noteEvent(next, to, by);
+    // Morning-report discipline: every terminal move reaches the delivery
+    // channel, never relying on the planner to bind one. Inert when no
+    // channel is configured; a delivery failure never blocks the transition.
+    if (MISSION_TERMINAL.has(to) && notify) {
+      try { void notify(next, { status: to, note: String(noteStr || "") }); } catch { /* delivery never blocks */ }
+    }
     return { ok: true, mission: next };
   }
 
@@ -114,8 +140,18 @@ export function createMissionsFace({
     if (!plannerSlug()) {
       return { ok: false, status: 503, code: "MISSING_PLANNER", message: "no planner agent is configured (MISSION_PLANNER_SLUG) — the mission stays a draft" };
     }
+    if (Date.now() < mission.windowStart) {
+      return { ok: false, status: 409, code: "MISSION_WINDOW_NOT_OPEN", message: "the mission's time window has not opened — dispatch refused" };
+    }
     if (Date.now() > mission.windowEnd) {
       return { ok: false, status: 409, code: "MISSION_WINDOW_EXPIRED", message: "the mission's time window has ended — dispatch refused" };
+    }
+    // Night lane (M2 scenario A): an optional off-peak gate. Format is
+    // `START-END` in UTC hours, wrapping across midnight (e.g. `22-6`).
+    // Unset = no gate, so ordinary missions are unaffected.
+    const night = parseNightWindow(env.MISSION_NIGHT_WINDOW);
+    if (night && !inNightWindow(new Date().getUTCHours(), night)) {
+      return { ok: false, status: 409, code: "MISSION_OUTSIDE_NIGHT_WINDOW", message: `dispatch only runs in the night window ${night.start}-${night.end} UTC` };
     }
     if (store.missionSpent(mission.id) >= mission.costCapMinutes) {
       return { ok: false, status: 402, code: "MISSION_EXHAUSTED", message: "the mission's cost cap is exhausted — dispatch refused" };
@@ -237,6 +273,13 @@ export function createMissionsFace({
         // A lost race here (abort won) is the illegal move, surfaced as-is.
         return { ok: false, status: 409, code: t.code, message: t.message };
       }
+      // Terminal-step fallback: a planner may report a step's END without ever
+      // emitting `running`. Move the mission out of its pre-executing state on
+      // any step write so the later `report` is not stranded on a 409.
+      if (LIVE_PRE_EXECUTING.has(mission.status)) {
+        const t = applyTransition(mission, "executing", "planner", "planner", `step ${stepId} ${target.status}`);
+        if (t.ok) return { ok: true, status: t.mission.status };
+      }
       return { ok: true, status: mission.status };
     }
     if (kind === "report") {
@@ -252,6 +295,29 @@ export function createMissionsFace({
       return t.ok ? { ok: true, status: t.mission.status } : { ok: false, status: 409, code: t.code, message: t.message };
     }
     return { ok: false, status: 400, code: "BAD_KIND", message: "kind must be plan|ready|step|report|fail" };
+  }
+
+  // ── Window watchdog (design D5) ────────────────────────────────────────────
+  // A live mission whose window has closed is failed by the system, never left
+  // to a planner that may not wake again. Idempotent: missionTransition only
+  // moves a still-live row, so a concurrent report wins exactly once.
+  function sweepExpired(nowMs = Date.now()) {
+    const expired = store.missionExpirable(nowMs);
+    for (const m of expired) {
+      const plan = m.plan?.steps ?? [];
+      const done = plan.filter((s) => s.status === "done").length;
+      const summary = `window ended at ${new Date(m.windowEnd).toISOString()}; ${done}/${plan.length} steps done`;
+      const t = applyTransition(m, "failed", "system", "watchdog", summary, {});
+      if (t.ok) {
+        try {
+          report?.({ kind: "mission.failed", agent: plannerSlug() || "planner", payload: {
+            mission: m.id, owner: m.ownerEmail, status: "failed", by: "watchdog", cause: "window_expired", summary,
+            spent: (() => { try { return store.missionSpent(m.id); } catch { return undefined; } })(),
+          } });
+        } catch { /* observability never blocks */ }
+      }
+    }
+    return expired.length;
   }
 
   // ── Route registration ─────────────────────────────────────────────────────
@@ -420,7 +486,7 @@ export function createMissionsFace({
     });
   }
 
-  return { register, applyTransition, dispatchMission, preflight, validateInput, processWriteback };
+  return { register, applyTransition, dispatchMission, preflight, validateInput, processWriteback, sweepExpired };
 }
 
 // The console missions gate mirrors console.js's dual gate (service token or

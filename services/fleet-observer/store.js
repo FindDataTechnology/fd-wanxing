@@ -66,6 +66,10 @@ export const EVENT_KINDS = [
   "mission.submitted", "mission.planning", "mission.awaiting_approval", "mission.auto_approved",
   "mission.scheduled", "mission.executing", "mission.reported", "mission.failed",
   "mission.aborted", "mission.exhausted",
+  // Live pending-settlement aggregate (unify-wanxing-cost-truth): the facade
+  // reports count+usd every sweep; the board reads the latest instead of
+  // deriving pending from a bounded event window that silently dropped rows.
+  "settlement_pending",
   // Cell short-term telemetry (add-fleet-cell-views, fed by paas's gateway
   // cell sampler): periodic snapshots, one per live cell per tick — pure
   // counts, addressed as cell:<userId>.

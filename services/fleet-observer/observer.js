@@ -672,10 +672,27 @@ export function createObserver({
       agents.add(e.agent);
     }
     const settledRows = store.kindSince(["settled"], since24);
-    const settledPending = { count: 0, usd: 0 };
+    // Mission spend is a LEDGER fact (unify-wanxing-cost-truth): each settled
+    // report carries its mission_id + minutes, so the board tracks every
+    // execution turn instead of freezing on the dispatch-time event snapshot.
+    const missionMinutes = new Map();
     for (const e of settledRows) {
-      if (e.payload?.settlement_status === "pending") { settledPending.count += 1; settledPending.usd += Number(e.payload?.usd) || 0; }
+      const mid = e.payload?.mission_id;
+      if (!mid) continue;
+      missionMinutes.set(mid, (missionMinutes.get(mid) ?? 0) + (Number(e.payload?.minutes_billed) || 0));
     }
+    // Pending is live, not window-bounded: prefer the facade's latest pending
+    // aggregate; the window scan is the fallback for an older facade.
+    const pendingAgg = store.kindSince(["settlement_pending"], since24).at(-1)?.payload ?? null;
+    const settledPending = pendingAgg && Number.isFinite(Number(pendingAgg.count))
+      ? { count: Number(pendingAgg.count), usd: Number(pendingAgg.usd) || 0, source: "facade_live" }
+      : (() => {
+          const agg = { count: 0, usd: 0, source: "event_window" };
+          for (const e of settledRows) {
+            if (e.payload?.settlement_status === "pending") { agg.count += 1; agg.usd += Number(e.payload?.usd) || 0; }
+          }
+          return agg;
+        })();
     const reaped = store.kindSince(["reaped"], since24).length;
 
     // Mission overview (add-mission-board): synthesized from the bounded raw
@@ -711,6 +728,9 @@ export function createObserver({
           .slice()
           .sort((a, b) => a.at - b.at)
           .filter((x, i, arr) => i === 0 || x.at !== arr[i - 1].at || x.to !== arr[i - 1].to),
+        // Ledger-truth spend: settled turns by mission_id outrank the
+        // dispatch-time snapshot carried on mission events.
+        ...(missionMinutes.has(m.id) ? { spent: missionMinutes.get(m.id) } : {}),
       }))
       .sort((a, b) => b.at - a.at).slice(0, 100);
     const dist = { serving: 0, resident: 0, paused: 0, starting: 0, draining: 0, warm: 0, unknown: 0 };

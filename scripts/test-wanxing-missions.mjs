@@ -23,7 +23,8 @@ test.after(() => rmSync(tmp, { recursive: true, force: true }));
 
 const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
 const { createWanxingCore, } = await import("../services/wanxing-facade/core.js");
-const { createMissionsFace, MISSION_TERMINAL } = await import("../services/wanxing-facade/missions.js");
+const { createMissionsFace, MISSION_TERMINAL, parseNightWindow, inNightWindow } = await import("../services/wanxing-facade/missions.js");
+const { missionIdFromContext } = await import("../services/wanxing-facade/a2a.js");
 
 const OPS_TOKEN = "ops-secret";
 const OWNER_TOKEN = "owner-id-token";
@@ -49,7 +50,7 @@ test.after(async () => { for (const s of openServers.splice(0)) await s.close().
 
 // The listening app: missions face wired like routes.js does, with a stub
 // planner upstream capturing the brief, and a report spy for events.
-function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "packs-pl-planner", upstream = null } = {}) {
+function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "packs-pl-planner", upstream = null, nightWindow = null, notifySpy = null } = {}) {
   const events = [];
   const upstreamCalls = [];
   const doUpstream = upstream ?? (async () => new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { message: { parts: [{ kind: "text", text: "ok" }] } } }), { headers: { "Content-Type": "application/json" } }));
@@ -66,7 +67,8 @@ function appHarness({ sub = stubSub2api(), store = freshStore(), plannerSlug = "
       writebackUrlFor: (id) => `https://wanxing.example/api/wanxing/v1/missions/${id}/writeback`,
     },
     report: (ev) => events.push(ev),
-    env: { MISSION_PLANNER_SLUG: plannerSlug },
+    notify: notifySpy ? (m, info) => notifySpy(m, info) : null,
+    env: { MISSION_PLANNER_SLUG: plannerSlug, ...(nightWindow ? { MISSION_NIGHT_WINDOW: nightWindow } : {}) },
     upstreamFetch: async (url, init) => {
       upstreamCalls.push({ url, body: init?.body });
       return doUpstream(url, init);
@@ -519,5 +521,118 @@ test("3.3 the planner polls mission state over the epoch token; approve unblocks
   await wb("report", { summary: "done" }, "k-r", token);
   const terminal = await read(token);
   assert.equal(terminal.body.status, "reported");
+  await h.close();
+});
+
+// ── fix-mission-cost-cap-and-night-lane: the four gaps ──────────────────────
+
+test("1.1 execution turns tagged with the mission context grow missionSpent", async () => {
+  // The dispatcher's context is `mission:<id>` (runner session
+  // `srv-mission-<id>`); both must resolve to the mission.
+  assert.equal(missionIdFromContext({ context_id: "mission:msn_abc123" }), "msn_abc123");
+  assert.equal(missionIdFromContext({ contextId: "srv-mission-msn_abc123" }), "msn_abc123");
+  assert.equal(missionIdFromContext({ context_id: "wx:chat-deadbeef" }), null);
+  assert.equal(missionIdFromContext({}), null);
+
+  const h = appHarness();
+  const created = await h.owner("/api/wanxing/v1/console/missions", { method: "POST", body: JSON.stringify(fourTuple({ costCapMinutes: 1 })) });
+  const id = created.body.mission.id;
+  assert.equal(h.store.missionSpent(id), 0);
+  // Exactly the recordUsage path an execution turn takes once attributed.
+  h.core.recordUsage({
+    caller: { userId: OWNER.userId, email: OWNER.email }, slug: "packs-pl-planner",
+    idemKey: "exec-turn-1", startedAt: Date.now() - 65_000, endedAt: Date.now(),
+    outcome: "ok", missionId: missionIdFromContext({ context_id: `mission:${id}` }),
+  });
+  assert.equal(h.store.missionSpent(id), 2); // 65s → 2 minute ceils
+  await h.close();
+});
+
+test("2.1 a future windowStart refuses dispatch with MISSION_WINDOW_NOT_OPEN", async () => {
+  const h = appHarness();
+  const created = await h.owner("/api/wanxing/v1/console/missions", {
+    method: "POST",
+    body: JSON.stringify(fourTuple({ windowStart: Date.now() + 3600_000, windowEnd: Date.now() + 7200_000 })),
+  });
+  const id = created.body.mission.id;
+  const refused = await h.owner(`/api/wanxing/v1/console/missions/${id}/submit`, { method: "POST" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "MISSION_WINDOW_NOT_OPEN");
+  assert.equal(h.store.missionGet(id).status, "draft");
+  await h.close();
+});
+
+test("3.1 the night lane gates dispatch; unset means no gate", async () => {
+  assert.deepEqual(parseNightWindow("22-6"), { start: 22, end: 6 });
+  assert.equal(parseNightWindow("bad"), null);
+  assert.equal(inNightWindow(23, { start: 22, end: 6 }), true);
+  assert.equal(inNightWindow(12, { start: 22, end: 6 }), false);
+  assert.equal(inNightWindow(12, { start: 8, end: 18 }), true);
+
+  const hour = new Date().getUTCHours();
+  const nextOnly = `${(hour + 1) % 24}-${(hour + 2) % 24}`; // excludes the current hour
+  const h = appHarness({ nightWindow: nextOnly });
+  const created = await h.owner("/api/wanxing/v1/console/missions", { method: "POST", body: JSON.stringify(fourTuple()) });
+  const id = created.body.mission.id;
+  const refused = await h.owner(`/api/wanxing/v1/console/missions/${id}/submit`, { method: "POST" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "MISSION_OUTSIDE_NIGHT_WINDOW");
+  assert.equal(h.store.missionGet(id).status, "draft");
+  await h.close();
+
+  // No env → ordinary dispatch is unaffected.
+  const plain = appHarness();
+  const c2 = await plain.owner("/api/wanxing/v1/console/missions", { method: "POST", body: JSON.stringify(fourTuple()) });
+  const sub = await plain.owner(`/api/wanxing/v1/console/missions/${c2.body.mission.id}/submit`, { method: "POST" });
+  assert.equal(sub.status, 200);
+  await plain.close();
+});
+
+test("4.1 a terminal step without a running marker still reaches executing, then reports", async () => {
+  const h = appHarness();
+  const { id, token, wb } = await drive(h, { to: "scheduled" });
+  // The planner's first step write is `done` — no `running` was ever sent.
+  const done = await wb("step", { stepId: "s1", status: "done" }, "k-done-1", token);
+  assert.equal(done.body.ok, true, JSON.stringify(done.body));
+  assert.equal(h.store.missionGet(id).status, "executing");
+  const rep = await wb("report", { summary: "done without running marker" }, "k-rep-1", token);
+  assert.equal(rep.body.ok, true, JSON.stringify(rep.body));
+  assert.equal(h.store.missionGet(id).status, "reported");
+  await h.close();
+});
+
+test("4.2 the watchdog fails a live mission past its windowEnd", async () => {
+  const h = appHarness();
+  const s = h.store;
+  const m = s.missionCreate({
+    ownerId: OWNER.userId, ownerEmail: OWNER.email, goal: "expired mission", model: "",
+    windowStart: Date.now() - 600_000, windowEnd: Date.now() - 60_000, costCapMinutes: 30, approval: "auto",
+  });
+  h.face.applyTransition(m, "submitted", "owner", OWNER.email);
+  h.face.applyTransition(s.missionGet(m.id), "planning", "system", "system");
+  h.face.applyTransition(s.missionGet(m.id), "auto_approved", "planner", "planner");
+  h.face.applyTransition(s.missionGet(m.id), "scheduled", "planner", "planner");
+  assert.equal(s.missionGet(m.id).status, "scheduled");
+  const swept = h.face.sweepExpired();
+  assert.equal(swept, 1);
+  const after = s.missionGet(m.id);
+  assert.equal(after.status, "failed");
+  assert.match(after.history.at(-1).note, /window ended/);
+  assert.ok(h.events.some((e) => e.kind === "mission.failed" && e.payload.cause === "window_expired"));
+  await h.close();
+});
+
+test("5.1 terminal transitions notify the delivery channel (inert when unset)", async () => {
+  const calls = [];
+  const h = appHarness({ notifySpy: (m, info) => calls.push({ id: m.id, info }) });
+  const { id, wb } = await drive(h, { to: "scheduled" });
+  await wb("step", { stepId: "s1", status: "running" }, "k-n1", undefined); // no token → refused
+  const okStep = await wb("step", { stepId: "s1", status: "running" }, "k-n2", h.store.missionGet(id).dispatchToken);
+  assert.equal(okStep.body.ok, true);
+  const rep = await wb("report", { summary: "完成" }, "k-n3", h.store.missionGet(id).dispatchToken);
+  assert.equal(rep.body.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, id);
+  assert.equal(calls[0].info.status, "reported");
   await h.close();
 });
