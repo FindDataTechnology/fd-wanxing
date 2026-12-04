@@ -49,11 +49,13 @@ export { slugFor } from "./identity.js";
 // projection of the first.
 export const INSTANCE_STATUSES = ["serving", "idle", "paused", "unknown"];
 
-export function statusFor({ paused = false, turns7d = 0, hardStale = false } = {}) {
+export function statusFor({ paused = false, turns7d = 0, hardStale = false, turns7dUnavailable = false } = {}) {
   // Pause wins over staleness: an administratively paused deployment is a KNOWN
   // state even when the snapshot behind it is old.
   if (paused === true) return "paused";
   if (hardStale === true) return "unknown";
+  // An unreadable usage ledger is silence we cannot interpret: not `idle`.
+  if (turns7dUnavailable === true) return "unknown";
   return Number(turns7d) > 0 ? "serving" : "idle";
 }
 

@@ -46,6 +46,11 @@ test("statusFor: the four declared values, pause winning over staleness", () => 
   assert.equal(statusFor({ paused: false, turns7d: 12, hardStale: true }), "unknown");
   assert.equal(statusFor({ paused: false, turns7d: 0, hardStale: true }), "unknown");
 
+  // an unreadable usage ledger is unknown, never a confirmed idle
+  assert.equal(statusFor({ paused: false, turns7d: 0, turns7dUnavailable: true }), "unknown");
+  assert.equal(statusFor({ paused: false, turns7d: 9, turns7dUnavailable: true }), "unknown");
+  assert.equal(statusFor({ paused: true, turns7dUnavailable: true }), "paused");
+
   // defaults never claim health
   assert.equal(statusFor(), "idle");
 });
@@ -53,7 +58,7 @@ test("statusFor: the four declared values, pause winning over staleness", () => 
 // ── Harness: a2a face + chat face wired exactly like routes.js ─────────────
 const depSlugOf = (d) => d.slug;
 
-function harness({ deployments, entries, turns = {}, hardStale = false, snapshotAt = null, subsidyEnabled = false, hostLimitMinutes = 0, curation = null }) {
+function harness({ deployments, entries, turns = {}, turnsFails = false, hardStale = false, snapshotAt = null, subsidyEnabled = false, hostLimitMinutes = 0, curation = null }) {
   const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
   // A live (non-degraded) sub2api + a platform subsidy identity make subsidyOpen()
   // true; a host allowance row makes hostRemaining(slug) > 0. Both are the REAL
@@ -85,7 +90,7 @@ function harness({ deployments, entries, turns = {}, hardStale = false, snapshot
       const entry = hit ? entries[hit.slug] : null;
       return new Response(entry ? JSON.stringify(entry) : "{}", { status: entry ? 200 : 404 });
     },
-    usageTurnsByAgent: async () => new Map(Object.entries(turns)),
+    usageTurnsByAgent: async () => { if (turnsFails) throw new Error("usage ledger unavailable"); return new Map(Object.entries(turns)); },
     ...(curation !== null ? { packsBrowseFetch: async () => curation } : {}),
     chatability: (state) => (chatRef ? chatRef.chatable(state) : true),
     config: { agentUrlFor: (p) => `http://upstream${p}/` },
@@ -181,6 +186,29 @@ test("2.2 catalog: past the hard window the face degrades; it never reports a st
     const doc = await r.json();
     assert.equal(doc.error?.code, "DEPLOYMENT_SOURCE_UNAVAILABLE");
     assert.equal(doc.agents, undefined);
+  } finally {
+    srv.close();
+  }
+});
+
+// ── Honest zero: an unreadable usage ledger is NOT "zero and idle" ─────────
+test("honest zero: unreadable usage ledger omits turns7d and reports unknown, never 0/idle", async () => {
+  const dep = mkDep(1);
+  const { srv, base } = await harness({
+    deployments: [dep],
+    entries: { [dep.slug]: mkEntry() },
+    turnsFails: true,
+    snapshotAt: Date.now(),
+  });
+  try {
+    const doc = await (await fetch(`${base}/api/wanxing/v1/agents`)).json();
+    const e = doc.agents[0];
+    assert.equal(e.turns7d, undefined, "no fabricated zero when the ledger is unreadable");
+    assert.equal(e.status, "unknown", "silence caused by an unreadable ledger is not a confirmed idle");
+    // /status degrades its turn aggregate to stale/null — it must not turn an
+    // unreadable ledger into a confident zero either.
+    const status = await (await fetch(`${base}/api/wanxing/v1/status`)).json();
+    assert.deepEqual(status.turns7d, { value: null, stale: true });
   } finally {
     srv.close();
   }

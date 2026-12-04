@@ -334,22 +334,8 @@ export function createA2aFace({
   // re-reads when older than 15s so an operator's pause reflects promptly
   // (the runner itself lags up to its poll interval anyway).
   const entryTtlMs = 60_000;
-  // Last-good has a floor. Serving a stale-but-readable catalog through a
-  // hiccup is honest; serving one indefinitely is not. Past the hard window the
-  // entry snapshot is treated as unavailable, same 300s as the bookkeeping
-  // snapshot (bookkeeping.js hardStaleMs).
-  const entryHardTtlMs = 300_000;
   const pausedTtlMs = 15_000;
   const entryCache = new Map(); // slug → { at, entry }
-
-  // Registry unreadable is NOT "no such agent": it is a retryable source
-  // failure the routes translate to 503 REGISTRY_UNAVAILABLE, so a cold cache
-  // during a registry hiccup never reads as AGENT_NOT_FOUND (2026-12-04).
-  const registryUnavailable = () => {
-    const e = new Error("registry unreadable");
-    e.code = "REGISTRY_UNAVAILABLE";
-    return e;
-  };
 
   // ── Registry entry snapshot (root-cause-catalog-fanout) ───────────────────
   //
@@ -435,13 +421,7 @@ export function createA2aFace({
         } catch { return null; }
       }),
     );
-    const live = rows.filter(Boolean);
-    // Deployments non-empty but not a single entry readable = the source is
-    // unreachable, not that the catalog is empty. Writing [] as ready here is
-    // what turned a registry hiccup into a 200 {"agents":[]} (2026-12-04
-    // 19:16 UTC). Throw so the caller degrades honestly instead.
-    if (deps.length > 0 && live.length === 0) throw registryUnavailable();
-    return live;
+    return rows.filter(Boolean);
   };
 
   const refreshEntrySnapshot = () => {
@@ -503,15 +483,7 @@ export function createA2aFace({
   // to the caller (which translates it to the explicit unavailable error).
   async function snapshotEntries() {
     if (!entrySnapshot.ready) return refreshEntrySnapshot();
-    const age = Date.now() - entrySnapshot.at;
-    // Past the hard window the last-good snapshot is no longer honest, so a
-    // successful re-read — not the clock alone — decides: blocking (and
-    // single-flight) means a healthy registry after an idle gap serves fresh
-    // instead of 503-ing the first visitor, while a registry still unreadable
-    // throws source-unavailable. Within the window the stale map is served
-    // while the background refresh runs.
-    if (age >= entryHardTtlMs) return refreshEntrySnapshot();
-    if (age >= entryTtlMs) void refreshEntrySnapshot().catch(() => {});
+    if (Date.now() - entrySnapshot.at >= entryTtlMs) void refreshEntrySnapshot().catch(() => {});
     return entrySnapshot.byPath;
   }
 
@@ -709,9 +681,10 @@ export function createA2aFace({
   // Activity signal: per-slug external turns over the trailing 7 days, both
   // lanes — the facade's own usage ledger read back (M4② 热度口径: featured
   // 策展优先档 + turns7d 真实外部使用；安装数无回流不采用).
+  // No fallback: an unreadable ledger must reject, not become an empty map
+  // whose zeros read as confirmed idleness (contract: honest zero).
   const turnsCache = createSnapshotCache({
     ttlMs: entryTtlMs,
-    fallback: new Map(),
     load: async () => {
       if (!usageTurnsByAgent) return new Map();
       const map = await usageTurnsByAgent(Date.now() - 7 * 24 * 3600_000);
@@ -723,11 +696,8 @@ export function createA2aFace({
   // The deployment source (packs internal API, add-facet-platform S0) being
   // unreachable is a 503, never a hang and never a silent "no agents": the
   // resolvers throw and the routes translate.
-  const sourceUnavailable = (res, note, code = "DEPLOYMENT_SOURCE_UNAVAILABLE") =>
-    res.status(503).json({ error: { code, message: `source unavailable (${note})` } });
-  // A registry failure carries its own code so callers can tell it from the
-  // deployment source; everything else stays DEPLOYMENT_SOURCE_UNAVAILABLE.
-  const unavailableCode = (e) => (e?.code === "REGISTRY_UNAVAILABLE" ? "REGISTRY_UNAVAILABLE" : "DEPLOYMENT_SOURCE_UNAVAILABLE");
+  const sourceUnavailable = (res, note) =>
+    res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: `deployment source unreachable (${note})` } });
 
   async function entryFor(slug, dep = null) {
     const cached = entryCache.get(slug);
@@ -735,20 +705,11 @@ export function createA2aFace({
     const d = dep ?? (await resolveDeployment(slug));
     if (!d) return null;
     let entry = null;
-    let readFailed = false;
     try {
       const r = await registryFetch(`/api/agents${d.agentPath}`);
       if (r.ok) entry = await r.json();
-      // A 404 means the registry is reachable and says "no such entry" — that
-      // is genuinely nonexistent. Any other non-ok status (5xx, 429, auth) or a
-      // network throw is unreadable, which is retryable, not absent.
-      else if (r.status !== 404) readFailed = true;
-    } catch { readFailed = true; }
-    if (!entry) {
-      if (cached?.entry) return cached.entry; // last-good within the TTL window
-      if (readFailed) throw registryUnavailable();
-      return null;
-    }
+    } catch { /* registry unreachable: fall through to the cached view */ }
+    if (!entry) return cached?.entry ?? null;
     entryCache.set(slug, { at: Date.now(), entry });
     return entry;
   }
@@ -976,7 +937,7 @@ export function createA2aFace({
   // outcome, and the finish/exit semantics by slot ownership. A flight error
   // is RETURNED as the JSON-RPC error response, never thrown — the route and
   // the cluster face render it identically either way.
-  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
+  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: rpcId,
@@ -1025,7 +986,6 @@ export function createA2aFace({
         callerId: caller.userId,
         slug,
         idemKey,
-        requestHash,
         taskId,
         exec: exec ?? forward,
       });
@@ -1047,9 +1007,6 @@ export function createA2aFace({
       const row = out.replayed ? null : finishTurn({ caller, slug, idemKey, startedAt, outcome, clusterTurnId, contextId, usage });
       return { replayed: Boolean(out.replayed), response: out.response, error: out.response?.error?.message ?? null, row };
     } catch (e) {
-      // Key reuse is an admission refusal, not a turn outcome: no error row,
-      // the route renders it as HTTP 409 (fix-agent-serving-stability D2).
-      if (e?.code === "IDEMPOTENCY_KEY_REUSE") throw e;
       const row = holdsSlot ? finishTurn({ caller, slug, idemKey, startedAt, outcome: "error", clusterTurnId, contextId }) : null;
       // A DOMException's legacy `code` is a small integer (TimeoutError is
       // 23) — the timeout check must win over the "integer code passthrough"
@@ -1135,14 +1092,16 @@ export function createA2aFace({
         const byPath = await snapshotEntries().catch(() => new Map());
         if (Array.isArray(deps)) {
           catalog = 0;
-          turns7d = 0;
+          // An unreadable ledger leaves the aggregate null (stale) rather than
+          // summing fabricated zeros.
+          turns7d = turns ? 0 : null;
           for (const dep of deps) {
             const entry = byPath.get(dep.agentPath);
             // Disabled entries are not servable, so they are not catalog size
             // either (same rule as the catalog loop below).
             if (!entry || entry.visibility === "private" || entry.is_enabled === false) continue;
             catalog += 1;
-            turns7d += turns?.get(dep.slug) ?? 0;
+            if (turns7d != null) turns7d += turns.get(dep.slug) ?? 0;
           }
         }
       } catch { /* both aggregates fall through stale */ }
@@ -1185,12 +1144,16 @@ export function createA2aFace({
       // both cached 60s, both degrading honestly. The cluster index rides the
       // same cadence (add-cluster-catalog-grouping); the unit endpoint names
       // the marker when the cluster is a listed unit (add-cluster-service-unit).
+      // turns7dMap() rejects when the ledger is unreadable (no fallback). Catch
+      // separately so the rest of the catalog still serves, but entries carry
+      // no turns7d and their status is "unknown" (honest zero).
       const [curation, turns, clusters, listed] = await Promise.all([
         curationMap(),
-        turns7dMap(),
+        turns7dMap().catch(() => null),
         clusterMap(),
         snapshotClusterUnits(),
       ]);
+      const turnsUnavailable = turns === null;
       const listedUnits = new Map((listed ?? []).map((u) => [u.id, u]));
       // One declaration read per distinct pack, hoisted out of the loop.
       const declarations = await connectorDeclarations(deps).catch(() => declarationCache.peek() ?? new Map());
@@ -1205,7 +1168,7 @@ export function createA2aFace({
       try {
         entries = await snapshotEntries();
       } catch (e) {
-        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
+        return sourceUnavailable(res, String(e?.message || e));
       }
       for (const dep of deps) {
         const entry = enumerationEntry(entries.get(dep.agentPath), dep);
@@ -1221,7 +1184,9 @@ export function createA2aFace({
         // same flag through agentState) answered "agent_paused" — one fact,
         // two faces, opposite answers.
         const paused = entry?.metadata?.paused === true;
-        const turns7d = turns.get(dep.slug) ?? 0;
+        // Absent when the ledger is unreadable — a missing field is honest,
+        // a fabricated 0 is not.
+        const turns7d = turnsUnavailable ? undefined : turns.get(dep.slug) ?? 0;
         const marker = clusterMarkerFor(dep, clusters);
         const unit = marker ? listedUnits.get(marker.id) ?? null : null;
         const cluster = marker
@@ -1257,12 +1222,12 @@ export function createA2aFace({
           // hide a deployed public agent from this catalog.
           ...(cur?.category ? { category: cur.category } : {}),
           ...(cur?.featured ? { featured: true } : {}),
-          turns7d,
+          ...(turns7d !== undefined ? { turns7d } : {}),
           // Live instance status (close-wanxing-domain-linkage 2.2): derived
           // only from facts this process already holds. status_as_of names the
           // snapshot the derivation used, so a consumer can distinguish a fresh
           // "idle" from a frozen "unknown".
-          status: statusFor({ paused, turns7d, hardStale: staleNow }),
+          status: statusFor({ paused, turns7d: turns7d ?? 0, hardStale: staleNow, turns7dUnavailable: turnsUnavailable }),
           ...(statusAsOf ? { status_as_of: statusAsOf } : {}),
           // Cluster marker (additive): only declared members of a
           // cluster-declaring pack carry it.
@@ -1339,7 +1304,7 @@ export function createA2aFace({
       try {
         state = await agentState(req.params.agentSlug);
       } catch (e) {
-        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
+        return sourceUnavailable(res, String(e?.message || e));
       }
       // A disabled entry has no public card, the same as a private one: the
       // card face is a discovery face, and advertising an agent the registry
@@ -1400,8 +1365,8 @@ export function createA2aFace({
       try {
         taskState = await agentState(slug);
       } catch (e) {
-        note("refused", slug, { stage: "source", code: unavailableCode(e) });
-        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
+        note("refused", slug, { stage: "source", code: "DEPLOYMENT_SOURCE_UNAVAILABLE" });
+        return sourceUnavailable(res, String(e?.message || e));
       }
         const taskId = params?.task_id ?? params?.taskId ?? params?.id ?? null;
         if (!taskId) return res.status(200).json(jsonRpcError(id, -32602, "task_id required"));
@@ -1491,8 +1456,8 @@ export function createA2aFace({
       try {
         state = await agentState(slug);
       } catch (e) {
-        note("refused", slug, { stage: "source", code: unavailableCode(e) });
-        return sourceUnavailable(res, String(e?.message || e), unavailableCode(e));
+        note("refused", slug, { stage: "source", code: "DEPLOYMENT_SOURCE_UNAVAILABLE" });
+        return sourceUnavailable(res, String(e?.message || e));
       }
       const admitted = core.admit(caller, state);
       if (!admitted.ok) {

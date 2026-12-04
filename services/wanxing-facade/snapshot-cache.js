@@ -9,8 +9,10 @@
 // refresh behind the request; cold → wait for the first load.
 //
 // A failed refresh keeps the previous value (stale-on-hiccup). A failed FIRST
-// load yields `fallback`, so one dead join degrades honestly (no signal)
-// instead of failing the whole catalog.
+// load yields `fallback` so one dead join degrades honestly (no signal)
+// instead of failing the whole catalog. A reader with NO signal to degrade to
+// (e.g. turns7d, where an empty map would assert a false zero) omits `fallback`
+// and takes the rejection instead.
 //
 // `load(previous)` receives the last value so a reader that merges across
 // refreshes (the cluster index carries per-pack details forward) can do so.
@@ -41,7 +43,8 @@ export function createSnapshotCache({ load, ttlMs, fallback, now = () => Date.no
       if (!snap) {
         try {
           return await refresh();
-        } catch {
+        } catch (e) {
+          if (fallback === undefined) throw e;
           return fallback;
         }
       }
