@@ -11,6 +11,7 @@
 //                                        (undefined = keep, null = clear that dimension)
 
 import express from "express";
+import { clientIp } from "./core.js";
 
 export const PREFS_REAP_MIN_MINUTES = 1;
 export const PREFS_REAP_MAX_MINUTES = 10_080; // one week
@@ -65,8 +66,9 @@ export function registerPrefsRoutes(app, { core, store, log = null }) {
 
   const authCaller = async (req, res) => {
     const key = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    const verdict = await core.authenticate(key);
+    const verdict = await core.authenticate(key, { ip: clientIp(req) });
     if (!verdict.ok) {
+      if (verdict.retryAfter) res.set("Retry-After", String(verdict.retryAfter));
       res.status(verdict.status).json({ error: { code: verdict.code, message: verdict.message } });
       return null;
     }

@@ -21,7 +21,7 @@ const tmp = mkdtempSync(path.join(tmpdir(), "wanxing-"));
 test.after(() => rmSync(tmp, { recursive: true, force: true }));
 
 const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
-const { createWanxingCore, slugFor, maskKey } = await import("../services/wanxing-facade/core.js");
+const { createWanxingCore, slugFor, maskKey, clientIp, maskIp } = await import("../services/wanxing-facade/core.js");
 const { createA2aFace, contextIdFor, turnErrorCode, cancelRelayOutcome } = await import("../services/wanxing-facade/a2a.js");
 const { createChatFace } = await import("../services/wanxing-facade/chat.js");
 
@@ -157,6 +157,71 @@ test("1.2 expired verdicts are swept, not retained", async () => {
 test("1.2 maskKey never exposes more than the last four", () => {
   assert.equal(maskKey("sk-abcdefgh1234"), "…1234");
   assert.equal(maskKey(""), "");
+});
+
+// ── fix-unauth-key-probe-rate-limit: a random-key flood from one IP is bounded
+//    BEFORE the billing probe, so it cannot amplify into upstream /v1/models. ─
+
+test("1.2 a random-key flood is refused per IP before any further probe", async () => {
+  const sub = stubSub2api();
+  const core = createWanxingCore({
+    store: freshStore(),
+    sub2api: sub,
+    config: { keyCacheMax: 1000, rpmMax: 1000, keyProbeRpmMax: 3, keyProbeWindowMs: 60_000 },
+  });
+  const results = [];
+  for (let i = 0; i < 10; i += 1) results.push(await core.authenticate(`sk-flood-${i}`, { ip: "203.0.113.9" }));
+  for (const r of results.slice(0, 3)) assert.equal(r.ok, true);
+  for (const r of results.slice(3)) {
+    assert.equal(r.ok, false);
+    assert.equal(r.status, 429);
+    assert.equal(r.code, "KEY_PROBE_RATE_LIMITED");
+    assert.ok(r.retryAfter >= 1, "a Retry-After hint is carried");
+  }
+  assert.equal(sub.probeCalls, 3, "zero upstream probes past the threshold");
+});
+
+test("1.2 the probe bound is per IP; IPv6 addresses share a /64 bucket", async () => {
+  const sub = stubSub2api();
+  const core = createWanxingCore({
+    store: freshStore(),
+    sub2api: sub,
+    config: { keyCacheMax: 1000, rpmMax: 1000, keyProbeRpmMax: 1, keyProbeWindowMs: 60_000 },
+  });
+  assert.equal((await core.authenticate("sk-ip-a", { ip: "2001:db8:1:2:aaaa::1" })).ok, true);
+  // Same /64, different interface identifier ⇒ same caller, refused.
+  assert.equal((await core.authenticate("sk-ip-b", { ip: "2001:db8:1:2:bbbb::2" })).status, 429);
+  // A different /64 is a different caller and still probes.
+  assert.equal((await core.authenticate("sk-ip-c", { ip: "2001:db8:1:3::1" })).ok, true);
+  // IPv4 addresses never share a bucket with each other.
+  assert.equal((await core.authenticate("sk-ip-d", { ip: "198.51.100.7" })).ok, true);
+  assert.equal((await core.authenticate("sk-ip-e", { ip: "198.51.100.8" })).ok, true);
+  assert.equal(sub.probeCalls, 4, "one probe per admitted address");
+});
+
+test("1.2 the probe bound recovers after its window", async () => {
+  const sub = stubSub2api();
+  const core = createWanxingCore({
+    store: freshStore(),
+    sub2api: sub,
+    config: { keyCacheMax: 1000, rpmMax: 1000, keyProbeRpmMax: 1, keyProbeWindowMs: 20 },
+  });
+  assert.equal((await core.authenticate("sk-window-a", { ip: "203.0.113.20" })).ok, true);
+  assert.equal((await core.authenticate("sk-window-b", { ip: "203.0.113.20" })).status, 429);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal((await core.authenticate("sk-window-c", { ip: "203.0.113.20" })).ok, true);
+  assert.equal(sub.probeCalls, 2);
+});
+
+test("1.2 clientIp takes the rightmost XFF entry and masks IPv6 to /64", () => {
+  assert.equal(clientIp({ headers: { "x-forwarded-for": "1.1.1.1, 203.0.113.5" }, socket: { remoteAddress: "10.0.0.1" } }), "203.0.113.5");
+  assert.equal(clientIp({ headers: { "x-forwarded-for": "2001:db8:1:2:aaaa::1" }, socket: {} }), "2001:db8:1:2");
+  assert.equal(clientIp({ headers: { "x-forwarded-for": "spoofed, 198.51.100.7" }, socket: { remoteAddress: "10.0.0.1" } }), "198.51.100.7");
+  assert.equal(clientIp({ headers: {}, socket: { remoteAddress: "::ffff:198.51.100.8" } }), "198.51.100.8");
+  // Re-masking an already-derived /64 prefix is idempotent (routes pass the
+  // masked value back into authenticate).
+  assert.equal(maskIp("2001:db8:1:2"), "2001:db8:1:2");
+  assert.equal(maskIp("2001:0db8:0001:0002:aaaa::1"), "2001:db8:1:2");
 });
 
 // ── Task 2.1: admission states ───────────────────────────────────────────────
