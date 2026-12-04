@@ -599,6 +599,35 @@ test("B aggregation: all / first / summary, and total failure is a JSON-RPC erro
   }
 });
 
+test("B idempotency: same key with a different body is a conflict, never a silent replay", async () => {
+  const h = clusterHarness();
+  try {
+    const first = await h.send("分析下", {}, { "Idempotency-Key": "body-1" });
+    assert.equal(first.status, 200);
+    const callsAfterFirst = h.upstream.calls.length;
+
+    // Same key, different body: execute NOTHING and do not answer with the old
+    // turn. The old cluster entry passed no requestHash and replayed message A.
+    const swapped = await h.send("完全不同的任务", {}, { "Idempotency-Key": "body-1" });
+    assert.equal(swapped.status, 409);
+    assert.equal(swapped.body.error.code, "IDEMPOTENCY_KEY_REUSE");
+    assert.equal(h.upstream.calls.length, callsAfterFirst, "the conflicting body must not execute");
+
+    // Same key, same body: the normal replay still works.
+    const replay = await h.send("分析下", {}, { "Idempotency-Key": "body-1" });
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body, first.body);
+    assert.equal(h.upstream.calls.length, callsAfterFirst, "same body replays from the ledger");
+
+    // A fresh key executes the new body.
+    const other = await h.send("完全不同的任务", {}, { "Idempotency-Key": "body-2" });
+    assert.equal(other.status, 200);
+    assert.ok(h.upstream.calls.length > callsAfterFirst);
+  } finally {
+    await h.close();
+  }
+});
+
 test("B metering: member rows individually booked under one cluster_turn_id; the unit books nothing; replay and partial-crash reuse", async () => {
   const h = clusterHarness();
   try {

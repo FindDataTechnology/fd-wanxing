@@ -15,9 +15,11 @@
 // event. The unit itself records no row and bills nothing.
 
 import express from "express";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { slugFor } from "./core.js";
 import { contextIdFor, withA2aMessageFields } from "./a2a.js";
+
+const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
 
 const textOf = (message) => {
   const parts = Array.isArray(message?.parts) ? message.parts : [];
@@ -219,6 +221,10 @@ export function createClusterFace({
         const h = req.headers["idempotency-key"];
         return typeof h === "string" && h.trim() ? h.trim().slice(0, 200) : null;
       })();
+      // Bind the key to the request body, same as the direct A2A path: a
+      // reused key with a different body is a conflict, never a silent replay
+      // of the old answer (which would skip execution AND billing).
+      const requestHash = idemKey ? sha256(JSON.stringify({ method, params })) : null;
       const prior = core.idempotencyState({ callerId: caller.userId, slug: unitSlug, idemKey });
       let holdsSlot = false;
       if (prior === "new") {
@@ -342,6 +348,7 @@ export function createClusterFace({
           callerId: caller.userId,
           slug: unitSlug,
           idemKey,
+          requestHash,
           exec: async () => {
             // Worker-pool fan-out, bounded by the declaration's cap (absent
             // = every admitted member at once — members are independent
@@ -476,6 +483,10 @@ export function createClusterFace({
         res.status(200).json(withA2aMessageFields(out.response));
       } catch (e) {
         if (holdsSlot) core.releaseSlot(caller.userId, unitSlug);
+        if (e?.code === "IDEMPOTENCY_KEY_REUSE") {
+          note("refused", unitSlug, { stage: "idempotency", code: "IDEMPOTENCY_KEY_REUSE", idem_key: idemKey || "" });
+          return res.status(409).json({ error: { code: "IDEMPOTENCY_KEY_REUSE", message: String(e?.message || e) } });
+        }
         note("cluster", unitSlug, { cluster_id: unit.id, aggregation, outcome: "error", error: String(e?.message || e) }, clusterTurnId);
         res.status(200).json(jsonRpcError(id, Number.isInteger(e?.code) ? e.code : -32032, String(e?.message || e)));
       }
