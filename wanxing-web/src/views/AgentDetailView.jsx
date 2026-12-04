@@ -56,6 +56,18 @@ export function mergeDetail(row, card) {
   return merged;
 }
 
+// A failed read is not a missing agent. Only "catalog answered 200 with no
+// row AND the card is 404" means the agent is really gone; every other
+// outcome (401/403/5xx/network) is an error the visitor can retry.
+export function detailOutcome(rowRes, cardRes) {
+  const row = rowRes?.ok ? rowRes.data : null;
+  const card = cardRes?.ok ? cardRes.data : null;
+  if (row || card) return { kind: "agent", agent: mergeDetail(row, card) };
+  if (rowRes?.ok === true && cardRes?.status === 404) return { kind: "missing" };
+  const status = rowRes && rowRes.ok === false ? rowRes.status : cardRes?.status ?? 0;
+  return { kind: "error", status };
+}
+
 /**
  * The deployment's external-system requirements (surface-connector-requirements
  * -in-wanxing). Three facts, three different sentences, and none may impersonate
@@ -232,36 +244,34 @@ const embedFor = (slug) => `<iframe src="${WANXING_BASE}/#/embed/${slug}"\n     
 
 export function AgentDetailView({ focusSlug }) {
   const [agent, setAgent] = useState(null); // entry object once found
-  const [err, setErr] = useState(null);
+  const [err, setErr] = useState(null); // { status } when the read failed
   const [loading, setLoading] = useState(true);
+  const [reloadKey, setReloadKey] = useState(0);
   const [copied, setCopied] = useState("");
 
   useEffect(() => {
     let live = true;
     setLoading(true);
     setErr(null);
+    setAgent(null);
     const rowReq = fetch(`/api/wanxing/v1/agents?page_size=1&slug=${encodeURIComponent(focusSlug)}`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`catalog HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((d) => (d.agents ?? [])[0] ?? null)
-      .catch(() => null); // a missing row is reported by the card read below
+      .then(async (r) => (r.ok ? { ok: true, status: r.status, data: ((await r.json()).agents ?? [])[0] ?? null } : { ok: false, status: r.status }))
+      .catch(() => ({ ok: false, status: 0 })); // network failure, not "missing"
     const cardReq = fetch(`/api/wanxing/v1/a2a/${encodeURIComponent(focusSlug)}/.well-known/agent-card.json`)
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
+      .then(async (r) => (r.ok ? { ok: true, status: r.status, data: await r.json() } : { ok: false, status: r.status }))
+      .catch(() => ({ ok: false, status: 0 }));
     Promise.all([rowReq, cardReq])
-      .then(([row, card]) => {
+      .then(([rowRes, cardRes]) => {
         if (!live) return;
-        if (!row && !card) throw new Error("AGENT_NOT_FOUND");
-        setAgent({ slug: focusSlug, ...mergeDetail(row, card) });
+        const outcome = detailOutcome(rowRes, cardRes);
+        if (outcome.kind === "agent") setAgent({ slug: focusSlug, ...outcome.agent });
+        else if (outcome.kind === "error") setErr({ status: outcome.status });
       })
-      .catch((e) => live && setErr(String(e?.message || e)))
       .finally(() => live && setLoading(false));
     return () => {
       live = false;
     };
-  }, [focusSlug]);
+  }, [focusSlug, reloadKey]);
 
   const copy = (what, text) => {
     navigator.clipboard?.writeText(text).then(
@@ -282,7 +292,20 @@ export function AgentDetailView({ focusSlug }) {
       </div>
     );
   }
-  if (err || !agent) {
+  if (err) {
+    return (
+      <div className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-sm" data-testid="agent-detail-error">
+        {err.status === 401 || err.status === 403
+          ? `无权查看这个 agent（HTTP ${err.status}）——请先登录，或确认你有访问权限。`
+          : err.status
+            ? `加载这个 agent 失败（HTTP ${err.status}）——这不是「不存在」，可以重试。`
+            : "加载这个 agent 失败（网络错误）——这不是「不存在」，可以重试。"}
+        <button type="button" onClick={() => setReloadKey((k) => k + 1)} data-testid="agent-detail-retry" className="ml-2 underline">重试</button>
+        <a className="ml-2 underline text-slate-500" href="#/catalog">回目录</a>
+      </div>
+    );
+  }
+  if (!agent) {
     return (
       <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-sm" data-testid="agent-detail-missing">
         没有找到这个 agent——它可能已下线或转入私有。

@@ -872,3 +872,36 @@ test("deployFailureMessage translates 401/403 into a readable permission hint", 
   assert.equal(deployFailureMessage(500, { error: "boom" }), "boom");
   assert.equal(deployFailureMessage(502, { error: { message: "deep" } }), "deep");
 });
+// ── fix-agent-detail-error-as-missing ───────────────────────────────────────
+// 失败不是不存在：只有「目录 200 且无该行 + 卡片 404」才判 missing；
+// 401/403/5xx/网络错误是错误态（可重试）。旧实现把两者都渲染成 missing。
+test("detailOutcome: failed reads are errors, not a missing agent (old impl has no such split)", async () => {
+  const { detailOutcome } = await import("../src/views/AgentDetailView.jsx");
+  const err500 = detailOutcome({ ok: false, status: 500 }, { ok: false, status: 404 });
+  assert.equal(err500.kind, "error", "目录 500 必须是错误态");
+  assert.equal(err500.status, 500, "保留真实 HTTP 状态");
+  const auth = detailOutcome({ ok: false, status: 401 }, { ok: false, status: 404 });
+  assert.equal(auth.kind, "error", "401 是权限/身份问题，不是不存在");
+  assert.equal(auth.status, 401);
+  const net = detailOutcome({ ok: false, status: 0 }, { ok: false, status: 0 });
+  assert.equal(net.kind, "error", "网络失败同样是错误态");
+});
+
+test("detailOutcome: missing only when catalog is empty AND the card is 404; reads still merge", async () => {
+  const { detailOutcome } = await import("../src/views/AgentDetailView.jsx");
+  const missing = detailOutcome({ ok: true, data: null }, { ok: false, status: 404 });
+  assert.equal(missing.kind, "missing", "真不存在仍显示 missing（正例）");
+  const ok = detailOutcome({ ok: true, data: { slug: "s1", status: "serving" } }, { ok: true, data: { skills: [] } });
+  assert.equal(ok.kind, "agent");
+  assert.equal(ok.agent.slug, "s1");
+  assert.equal(ok.agent.status, "serving");
+});
+
+test("detail view splits the error state from missing and offers retry", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/views/AgentDetailView.jsx", import.meta.url), "utf8");
+  assert.ok(src.includes('data-testid="agent-detail-error"'), "错误态有独立 testid");
+  assert.ok(src.includes('data-testid="agent-detail-retry"'), "错误态要有重试入口");
+  assert.ok(src.includes('data-testid="agent-detail-missing"'), "真不存在保留 missing 卡片");
+});
+
