@@ -576,8 +576,13 @@ export function createWanxingStore({ file }) {
       const claim = db.prepare(`UPDATE wanxing_requests SET state = 'running', response = NULL, closed_at = NULL, created_at = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND (state IN ('cancelled', 'error') OR (state = 'done' AND request_hash IS NULL AND ? IS NOT NULL) OR (? > 0 AND created_at <= ?))`)
         .run(now(), callerId, agentSlug, idemKey, requestHash, windowMs, now() - windowMs);
       if (claim.changes === 1) return true;
+      // A loser binds the hash only on a row no one is still running: the
+      // owner writes its OWN fingerprint at finish, so a loser's backfill
+      // onto a running row would stamp a different body's hash over the
+      // winner's and turn the lost-claim replay into a silent wrong-body
+      // answer (fix-chat-stream-line-cap-and-claim-recheck).
       if (requestHash) {
-        db.prepare(`UPDATE wanxing_requests SET request_hash = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND request_hash IS NULL`)
+        db.prepare(`UPDATE wanxing_requests SET request_hash = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND request_hash IS NULL AND state != 'running'`)
           .run(requestHash, callerId, agentSlug, idemKey);
       }
       if (taskId) {

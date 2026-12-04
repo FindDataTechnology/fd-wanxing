@@ -127,6 +127,10 @@ export function createChatFace({
   chat = {}, // { subsidyEnabled, subsidyDailyMinutes, rpmMax, embed: {...} }
   report = null,
   upstreamFetch = fetch,
+  // A peer that never terminates an SSE line would grow the line scanner
+  // without bound (OOM). Share the a2a face's cap; on overflow drop the
+  // stream and bill the turn as error.
+  sseBufferMaxBytes = Number(process.env.WANXING_SSE_BUFFER_MAX_BYTES) || 4 * 1024 * 1024,
   // Memory seam (paas add-unified-memory-and-outputs D7): the facade's chat
   // surface reads the same fd-memory digest face as 壹座 chat. Injected by
   // tests; production builds it from env. Off/unconfigured = "" for every turn.
@@ -889,6 +893,14 @@ export function createChatFace({
                   } catch { /* a torn ask/message frame binds nothing */ }
                 }
               }
+              if (Buffer.byteLength(sseBuf) > sseBufferMaxBytes) {
+                // No newline = no line to scan and no bound on the buffer.
+                // Stop, drop the partial line, and record an error turn.
+                outcome = "error";
+                sseBuf = "";
+                try { await reader.cancel(); } catch { /* upstream already gone */ }
+                break;
+              }
             }
           } catch {
             outcome = "error";
@@ -930,6 +942,14 @@ export function createChatFace({
         else exitReadonly();
         res.status(200).json(out.response);
       } catch (e) {
+        // Admission refusals are not turn outcomes (paas fix-agent-serving-
+        // stability D2): 409, no usage row, slot simply released.
+        if (e?.code === "IDEMPOTENCY_KEY_REUSE" || e?.code === "TURN_IN_FLIGHT") {
+          if (holdsSlot) core.releaseSlot(caller.userId, slug);
+          note("refused", slug, { stage: "idempotency", code: e.code, channel: "chat", caller: visitor.email || visitor.sub });
+          if (e.code === "TURN_IN_FLIGHT") res.set("Retry-After", "5");
+          return res.status(409).json({ error: { code: e.code, message: String(e?.message || e) } });
+        }
         if (holdsSlot) finish("error");
         else exitReadonly();
         res.status(200).json(jsonRpcError(id, Number.isInteger(e?.code) ? e.code : -32032, String(e?.message || e)));

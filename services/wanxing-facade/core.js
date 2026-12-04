@@ -404,6 +404,17 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
         row = store.requestGet(callerId, slug, idemKey);
       }
       if (row && row.state !== "running" && row.response) {
+        // Re-check AFTER the poll: the owner may have committed its row (and
+        // its fingerprint) only after the first re-read. A recorded turn with
+        // no fingerprint (a pre-fingerprinting owner) cannot match a
+        // fingerprint-bearing retry either — replaying it would hand a
+        // different body the winner's answer (the reset-ticket trap).
+        if (requestHash != null && row.request_hash !== requestHash) {
+          throw Object.assign(
+            new Error("this Idempotency-Key's recorded turn cannot be matched to this request; mint a new key"),
+            { code: "IDEMPOTENCY_KEY_REUSE", status: 409 },
+          );
+        }
         return { replayed: true, response: JSON.parse(row.response) };
       }
       throw Object.assign(

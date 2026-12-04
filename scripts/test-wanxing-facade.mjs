@@ -376,6 +376,25 @@ test("2.3d atomic claim: same key + same body across processes => one exec, both
   assert.deepEqual(a.response, b.response);
 });
 
+test("2.3e lost claim + heal: a NULL-hash winner's outcome is never replayed to a different body", async () => {
+  // A pre-fingerprinting owner (NULL hash) is still running when a
+  // fingerprint-bearing retry with a DIFFERENT body loses the claim. The
+  // owner commits its row during the poll; without a second fingerprint
+  // comparison the loser silently receives the owner's answer.
+  const store = freshStore();
+  const core = createWanxingCore({ store, sub2api: stubSub2api() });
+  store.requestStart(7, "a", "heal-race", null);
+  setTimeout(() => store.requestFinish(7, "a", "heal-race", "done", JSON.stringify({ ok: "legacy winner" }), null), 40);
+  await assert.rejects(
+    () => core.idempotentSend({
+      callerId: 7, slug: "a", idemKey: "heal-race", requestHash: "fp-B",
+      exec: async () => { throw new Error("must not run"); },
+    }),
+    (e) => e.code === "IDEMPOTENCY_KEY_REUSE" && e.status === 409,
+  );
+  store.close();
+});
+
 test("2.3 a failed exec records the error and does NOT replay it — the retry re-executes (unify-wanxing-a2a-face 2.1: paas D1 backport)", async () => {
   const core = createWanxingCore({ store: freshStore(), sub2api: stubSub2api() });
   let attempts = 0;
@@ -1037,6 +1056,76 @@ test("2.6 chat stream + Idempotency-Key is refused (409), no forward, no billing
   }
 });
 
+test("2.6 chat stream: a line with no terminator is cut at the byte cap and billed as error", async () => {
+  // Same cap the a2a face uses (WANXING_SSE_BUFFER_MAX_BYTES): a peer that
+  // never emits a newline used to grow the chat line scanner without bound.
+  const chunk = "data: " + "x".repeat(60); // 66 bytes, never a newline
+  const stream = new ReadableStream({
+    start(c) {
+      for (let i = 0; i < 40; i += 1) c.enqueue(new TextEncoder().encode(chunk));
+      c.close();
+    },
+  });
+  const h = chatHarness({
+    chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 5, rpmMax: 50 },
+    upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+    sseBufferMaxBytes: 64,
+  });
+  try {
+    const r = await fetch(h.base + CHAT_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer tok-alice" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+    });
+    assert.equal(r.status, 200);
+    await r.text();
+    const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+    assert.equal(row?.outcome, "error", "an unterminated line past the cap is cut and not billed as ok");
+  } finally {
+    await h.close();
+  }
+});
+
+test("2.6 chat: a lost cross-process claim is HTTP 409 TURN_IN_FLIGHT, not 200/-32032", async () => {
+  const h = chatHarness({ chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 5, rpmMax: 50 } });
+  const realNow = Date.now;
+  const start = realNow();
+  const realStart = h.store.requestStart;
+  const realGet = h.store.requestGet;
+  let gets = 0;
+  h.store.requestStart = () => false;
+  h.store.requestGet = () => { gets += 1; return { state: "running", created_at: start, request_hash: null }; };
+  Date.now = () => start + (gets >= 3 ? 61_000 * (gets - 2) : 0);
+  try {
+    const r = await h.call(CHAT_URL, chatSend("hi", { idem: "chat-lost" }));
+    assert.equal(r.status, 409, JSON.stringify(r.body));
+    assert.equal(r.body.error.code, "TURN_IN_FLIGHT");
+    assert.equal(chatRows(h.store).length, 0, "an admission refusal records no usage row");
+  } finally {
+    Date.now = realNow;
+    h.store.requestStart = realStart;
+    h.store.requestGet = realGet;
+    await h.close();
+  }
+});
+
+test("2.6 chat: the same Idempotency-Key with a different body is HTTP 409 IDEMPOTENCY_KEY_REUSE", async () => {
+  const h = chatHarness({
+    chat: { subsidyEnabled: true, subsidyKey: "sk-platform", subsidyDailyMinutes: 5, rpmMax: 50 },
+    upstream: async () => jsonReply(),
+  });
+  try {
+    const first = await h.call(CHAT_URL, chatSend("hello", { idem: "chat-reuse" }));
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const second = await h.call(CHAT_URL, chatSend("different", { idem: "chat-reuse" }));
+    assert.equal(second.status, 409, JSON.stringify(second.body));
+    assert.equal(second.body.error.code, "IDEMPOTENCY_KEY_REUSE");
+    assert.equal(chatRows(h.store).length, 1, "the refused reuse records no second usage row");
+  } finally {
+    await h.close();
+  }
+});
+
 test("3.1 stream: a single TERMINATED event past the byte cap is cut and billed as error", async () => {
   // The cap above only bounds an unterminated accumulation. One complete
   // event that is itself larger than the cap (blank-line terminated) used
@@ -1547,6 +1636,7 @@ function chatHarness({
   chat = {},
   hostSettleImpl = null,
   memory = null,
+  sseBufferMaxBytes = undefined,
 } = {}) {
   const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 1000 } });
   const upstreamCalls = [];
@@ -1596,6 +1686,7 @@ function chatHarness({
     subsidyKey: chat.subsidyKey ?? "",
     chat,
     ...(memory ? { memory } : {}),
+    sseBufferMaxBytes,
     config: { agentUrlFor: (p) => `https://registry.internal/agent${p}/` },
     upstreamFetch: async (url, init) => {
       upstreamCalls.push({ url, init });
