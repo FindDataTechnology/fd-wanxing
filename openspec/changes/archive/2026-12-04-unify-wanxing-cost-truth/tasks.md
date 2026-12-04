@@ -28,3 +28,21 @@
 - Red→green: `scripts/test-fleet-observer.mjs` — board spend follows settled ledger turns (red: 1 = event snapshot; green: 6), live pending aggregate (facade_live).
 - `scripts/test-wanxing-console.mjs` — totalUsd skips unsampled SKUs, coverage {have,total} per SKU, pending {count,usd}.
 - 4.4 real-machine three-surface check is deferred to the release window (no build this round).
+
+## Review rework (independent REJECT, 2026-12-04)
+
+- Implementation: 3face8a — board mission spend reads the facade's live
+  settled+pending, all-time, idempotency-deduped `mission_spend` aggregate
+  (the cap's caliber); `settlement_pending` carries `at` + `stale` so a dead
+  facade cannot read as live. `console/resource-bill` pending uses
+  `usagePendingUsd` (minutes+tokens+cpu, `unpriced` separate) scoped to the
+  viewer's agents; `/status` shares the helper. Contract accepts `turns7d:null`;
+  the detail page renders 未知.
+- Red→green (single-file `node --test`): `test-fleet-observer.mjs` (red: 5 /
+  no freshness fields; green: 9 + source/stale), `test-wanxing-console.mjs`
+  (red: unpriced/tenant leak; green: count 2, usd 2.02, unpriced 1),
+  `test-public-contract.mjs` (red: `turns7d:null` expected number → declared),
+  `wanxing-web/test/views.test.jsx` (red: activityText missing; green: 未知).
+- `openspec validate --changes --strict`: no active changes. `--archived
+  --strict` still reports the pre-existing deferred 4.4 (and other archived
+  changes' own incomplete tasks), unchanged by this diff.
