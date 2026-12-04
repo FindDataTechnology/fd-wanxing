@@ -483,9 +483,12 @@ export function createClusterFace({
         res.status(200).json(withA2aMessageFields(out.response));
       } catch (e) {
         if (holdsSlot) core.releaseSlot(caller.userId, unitSlug);
-        if (e?.code === "IDEMPOTENCY_KEY_REUSE") {
-          note("refused", unitSlug, { stage: "idempotency", code: "IDEMPOTENCY_KEY_REUSE", idem_key: idemKey || "" });
-          return res.status(409).json({ error: { code: "IDEMPOTENCY_KEY_REUSE", message: String(e?.message || e) } });
+        // A lost cross-process claim (idempotentSend's TURN_IN_FLIGHT) is the
+        // same admission refusal as key reuse: 409 with the hint, never a 200
+        // JSON-RPC result that hides the conflict from the caller.
+        if (e?.code === "IDEMPOTENCY_KEY_REUSE" || e?.code === "TURN_IN_FLIGHT") {
+          note("refused", unitSlug, { stage: "idempotency", code: e.code, idem_key: idemKey || "" });
+          return res.status(409).json({ error: { code: e.code, message: String(e?.message || e) } });
         }
         note("cluster", unitSlug, { cluster_id: unit.id, aggregation, outcome: "error", error: String(e?.message || e) }, clusterTurnId);
         res.status(200).json(jsonRpcError(id, Number.isInteger(e?.code) ? e.code : -32032, String(e?.message || e)));

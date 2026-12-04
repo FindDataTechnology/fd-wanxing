@@ -1252,6 +1252,33 @@ test("degrade honest: past the hard window an idle-then-healthy registry is re-r
   } finally { Date.now = realNow; await h.close(); }
 });
 
+test("degrade honest: a warm card entry is served last-good only within the hard window, then 503", async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  let down = false;
+  const h = registryFace({
+    registryFetch: async () => {
+      if (down) throw new Error("ECONNREFUSED");
+      return new Response(JSON.stringify({ name: "S", visibility: "public", metadata: {} }), { headers: { "Content-Type": "application/json" } });
+    },
+  });
+  const card = "/api/wanxing/v1/a2a/packs-p1-heal/.well-known/agent-card.json";
+  try {
+    assert.equal((await h.call(card)).status, 200);
+    down = true;
+    // Past the 60s soft TTL but inside the 300s hard window: last-good stands.
+    now += 61_000;
+    assert.equal((await h.call(card)).status, 200, "last-good within the hard window");
+    // Past the hard window a failed re-read is unavailable, never an
+    // indefinitely served stale card.
+    now += 300_000;
+    const stale = await h.call(card);
+    assert.equal(stale.status, 503);
+    assert.equal(stale.body?.error?.code, "REGISTRY_UNAVAILABLE");
+  } finally { Date.now = realNow; await h.close(); }
+});
+
 test("degrade honest: A2A cold cache distinguishes unreadable (503) from nonexistent (404)", async () => {
   const unreadable = registryFace({ registryFetch: async () => { throw new Error("ECONNREFUSED"); } });
   try {

@@ -828,7 +828,10 @@ export function createA2aFace({
       else if (r.status !== 404) readFailed = true;
     } catch { readFailed = true; }
     if (!entry) {
-      if (cached?.entry) return cached.entry; // last-good within the TTL window
+      // Last-good only within the hard window: past it the snapshot is no
+      // longer honest, so a failed re-read is source-unavailable (503), never
+      // an indefinitely served stale card.
+      if (cached?.entry && Date.now() - cached.at < entryHardTtlMs) return cached.entry;
       if (readFailed) throw registryUnavailable();
       return null;
     }

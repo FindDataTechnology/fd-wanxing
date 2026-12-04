@@ -628,6 +628,23 @@ test("B idempotency: same key with a different body is a conflict, never a silen
   }
 });
 
+test("B idempotency: a lost cross-process claim is a 409 TURN_IN_FLIGHT, not a 200 JSON-RPC error", async () => {
+  const h = clusterHarness();
+  try {
+    // Another process owns this key: the atomic claim is lost and the ledger
+    // row never reaches a terminal state within the wait window.
+    h.store.requestStart = () => false;
+    h.store.requestGet = () => null;
+    const callsBefore = h.upstream.calls.length;
+    const r = await h.send("分析下", {}, { "Idempotency-Key": "raced-1" });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error.code, "TURN_IN_FLIGHT");
+    assert.equal(h.upstream.calls.length, callsBefore, "the losing request must not execute a turn");
+  } finally {
+    await h.close();
+  }
+});
+
 test("B metering: member rows individually booked under one cluster_turn_id; the unit books nothing; replay and partial-crash reuse", async () => {
   const h = clusterHarness();
   try {
