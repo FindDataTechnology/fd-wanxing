@@ -243,6 +243,7 @@ test("2.1 auto-mint: the facet-reported minted key id is recorded, never a same-
       listings += 1;
       return [
         { id: 40, name: "user-own", key: "sk-user-own" },
+        { id: 41, name: "wanxing:p1:chat-agent", key: "sk-minted" },
         { id: 42, name: "wanxing:p1:chat-agent", key: "sk-user-same-name" },
       ];
     },
@@ -251,8 +252,8 @@ test("2.1 auto-mint: the facet-reported minted key id is recorded, never a same-
   try {
     const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
     assert.equal(auto.status, 200, JSON.stringify(auto.body));
-    assert.deepEqual(h.store.mintedKeyIds(7), [41], "only the facet-reported mint id enters the ledger");
-    assert.equal(listings, 0, "attribution must not fall back to listing keys and matching names");
+    assert.deepEqual(h.store.mintedKeyIds(7), [41], "only the owned facet-reported mint id enters the ledger");
+    assert.equal(listings, 1, "the account's key list is read to verify ownership, not to match names");
 
     // A pasted key is BYOK, never a mint: the facet mints nothing, nothing is recorded.
     const byok = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({ billingKey: "sk-good" }) });
@@ -281,6 +282,42 @@ test("2.1 auto-mint: a deploy response without minted ids records nothing (fail 
     const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
     assert.equal(auto.status, 200, JSON.stringify(auto.body));
     assert.deepEqual(h.store.mintedKeyIds(7), [], "no server-reported id means no mint record");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("2.1 auto-mint: a reported id outside the account's key list is dropped, the deploy still succeeds", async () => {
+  const facet = await stubFacet({ packs: [pack()], deployExtra: { mintedKeyIds: [99] } });
+  const sub2api = {
+    degraded: () => false,
+    async findUserByEmail(email) { return { userId: 7, email }; },
+    async listUserApiKeys() { return [{ id: 41, name: "wanxing:p1:chat-agent", key: "sk-minted" }]; },
+  };
+  const h = await harness({ facet, sub2api });
+  try {
+    const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.deepEqual(h.store.mintedKeyIds(7), [], "a foreign key id is never attributed to this account");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("2.1 auto-mint: an unreadable key list records nothing (fail closed)", async () => {
+  const facet = await stubFacet({ packs: [pack()], deployExtra: { mintedKeyIds: [41] } });
+  const sub2api = {
+    degraded: () => false,
+    async findUserByEmail(email) { return { userId: 7, email }; },
+    async listUserApiKeys() { throw new Error("list unavailable"); },
+  };
+  const h = await harness({ facet, sub2api });
+  try {
+    const auto = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", { method: "POST", body: JSON.stringify({}) });
+    assert.equal(auto.status, 200, JSON.stringify(auto.body));
+    assert.deepEqual(h.store.mintedKeyIds(7), [], "an unreadable list proves no ownership, so nothing is recorded");
   } finally {
     await h.close();
     await facet.close();

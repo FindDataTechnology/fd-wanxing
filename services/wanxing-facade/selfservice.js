@@ -144,13 +144,20 @@ export function createSelfServiceFace({
   // mint. No ids (paste flow / degraded minting / old facet) ⇒ record
   // nothing; that key stays in the force-required bucket (fail closed).
   const recordMintedKeys = async (email, mintedKeyIds) => {
-    if (!sub2api || sub2api.degraded() || typeof sub2api.findUserByEmail !== "function") return;
+    if (!sub2api || sub2api.degraded() || typeof sub2api.findUserByEmail !== "function" || typeof sub2api.listUserApiKeys !== "function") return;
     const ids = (Array.isArray(mintedKeyIds) ? mintedKeyIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0);
     if (ids.length === 0) return;
     try {
       const acct = await sub2api.findUserByEmail(email);
       if (!acct) return;
-      for (const keyId of ids) store.mintedKeyRecord({ keyId, userId: Number(acct.userId) });
+      // The facet's id claim alone is not ownership: only ids present in the
+      // account's own key list enter the ledger; the rest are dropped (never
+      // block the deploy). An unreadable list records nothing (fail closed).
+      const owned = new Set((await sub2api.listUserApiKeys(Number(acct.userId))).map((k) => Number(k?.id)));
+      for (const keyId of ids) {
+        if (owned.has(keyId)) store.mintedKeyRecord({ keyId, userId: Number(acct.userId) });
+        else log(`selfservice: dropped minted key id ${keyId} not owned by ${email}`);
+      }
     } catch { /* fail closed: no record, the key reads as user-owned */ }
   };
 
