@@ -101,6 +101,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     rpmMax: config.rpmMax ?? Number(process.env.WANXING_RPM_MAX ?? 30),
     keyCacheTtlMs: config.keyCacheTtlMs ?? 60_000,
     negCacheTtlMs: config.negCacheTtlMs ?? 15_000,
+    // Bounded verdict cache: arbitrary sk- values reach this Map, so it MUST
+    // have a ceiling. 4096 verified callers ≈ a few hundred KB.
+    keyCacheMax: (() => {
+      const n = Number(config.keyCacheMax ?? process.env.WANXING_KEY_CACHE_MAX ?? 4096);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4096;
+    })(),
     suspendAfterFailures: config.suspendAfterFailures ?? Number(process.env.WANXING_SUSPEND_AFTER_FAILURES ?? 3),
     idemWindowMs: config.idemWindowMs ?? 86_400_000,
     shareCommission: config.shareCommission ?? commissionFromEnv(),
@@ -108,7 +114,26 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
 
   // In-memory verdict cache keyed by sha256(key) — the key itself is never a
   // Map key or a stored value (log/audit surfaces only ever see maskKey()).
+  // Bounded LRU: random sk- values are attacker-controlled, so an unbounded
+  // Map here is a memory leak and an upstream-probe amplifier.
   const verdicts = new Map();
+  const verdictTtlMs = Math.max(cfg.keyCacheTtlMs, cfg.negCacheTtlMs);
+  let lastVerdictSweep = 0;
+  const sweepVerdicts = (now) => {
+    // Expired entries are freed even when their keys never come back.
+    if (now - lastVerdictSweep < Math.min(verdictTtlMs, 60_000)) return;
+    lastVerdictSweep = now;
+    for (const [digest, entry] of verdicts) {
+      if (now - entry.at >= (entry.ok ? cfg.keyCacheTtlMs : cfg.negCacheTtlMs)) verdicts.delete(digest);
+    }
+  };
+  const rememberVerdict = (digest, entry) => {
+    sweepVerdicts(Date.now());
+    // Re-insert moves the entry to the newest position (Map preserves order).
+    verdicts.delete(digest);
+    verdicts.set(digest, entry);
+    while (verdicts.size > cfg.keyCacheMax) verdicts.delete(verdicts.keys().next().value);
+  };
   const rpmBuckets = new Map(); // userId → { windowStart, count }
   const inflightSlots = new Set(); // `${userId}|${slug}`
   const flights = new Map(); // `${userId}|${slug}|${idemKey}` → promise (single-flight)
@@ -127,8 +152,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     const digest = sha256(key);
     const cached = verdicts.get(digest);
     if (cached && Date.now() - cached.at < (cached.ok ? cfg.keyCacheTtlMs : cfg.negCacheTtlMs)) {
+      // LRU touch: a repeatedly used key must not be evicted before one-shots.
+      verdicts.delete(digest);
+      verdicts.set(digest, cached);
       return cached.verdict;
     }
+    if (cached) verdicts.delete(digest);
 
     // The liveness probe IS the billing gate: GET /v1/models runs the full
     // balance/group/quota check at zero cost, and returns the gateway's own
@@ -153,12 +182,12 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     if (!probe.ok) {
       const broke = /BALANCE/i.test(String(probe.code || "") + String(probe.message || ""));
       const verdict = authError(broke ? 402 : 401, broke ? "INSUFFICIENT_BALANCE" : (probe.code || "INVALID_KEY"), probe.message || "the caller key was refused by the billing gate");
-      verdicts.set(digest, { at: Date.now(), ok: false, verdict });
+      rememberVerdict(digest, { at: Date.now(), ok: false, verdict });
       return verdict;
     }
     if (!holder || !holder.userId) {
       const verdict = authError(401, "UNRESOLVED_KEY", "the caller key cannot be resolved to a sub2api account");
-      verdicts.set(digest, { at: Date.now(), ok: false, verdict });
+      rememberVerdict(digest, { at: Date.now(), ok: false, verdict });
       return verdict;
     }
     const state = store.callerState(holder.userId);
@@ -166,7 +195,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       return authError(402, "CALLER_SUSPENDED", `suspended: ${state.suspended_reason}`);
     }
     const verdict = { ok: true, caller: { userId: holder.userId, email: holder.email ?? "" } };
-    verdicts.set(digest, { at: Date.now(), ok: true, verdict });
+    rememberVerdict(digest, { at: Date.now(), ok: true, verdict });
     return verdict;
   }
 

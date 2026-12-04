@@ -121,6 +121,39 @@ test("1.2 a valid key resolves the caller and hits the verdict cache", async () 
   assert.equal(sub.probeCalls, 1, "second call served from cache");
 });
 
+test("1.2 verdict cache is bounded: random keys cannot grow it without limit", async () => {
+  const sub = stubSub2api();
+  const core = createWanxingCore({ store: freshStore(), sub2api: sub, config: { keyCacheMax: 3, rpmMax: 1000 } });
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal((await core.authenticate(`sk-random-${i}`)).ok, true);
+  }
+  const probesAfterFill = sub.probeCalls;
+  // The three newest entries are still cached.
+  for (const i of [7, 8, 9]) await core.authenticate(`sk-random-${i}`);
+  assert.equal(sub.probeCalls, probesAfterFill, "cached keys do not probe again");
+  // The oldest was evicted by the cap: it must probe again. An unbounded Map
+  // would answer from cache here (and never stop growing).
+  await core.authenticate("sk-random-0");
+  assert.equal(sub.probeCalls, probesAfterFill + 1, "cap evicted the oldest verdict");
+});
+
+test("1.2 expired verdicts are swept, not retained", async () => {
+  const sub = stubSub2api();
+  const core = createWanxingCore({
+    store: freshStore(),
+    sub2api: sub,
+    config: { keyCacheMax: 2, keyCacheTtlMs: 10, negCacheTtlMs: 10, rpmMax: 1000 },
+  });
+  await core.authenticate("sk-old-a");
+  await core.authenticate("sk-old-b");
+  await new Promise((r) => setTimeout(r, 30));
+  // A third check triggers the periodic sweep; both expired entries are gone.
+  await core.authenticate("sk-new-c");
+  const before = sub.probeCalls;
+  await core.authenticate("sk-old-b");
+  assert.equal(sub.probeCalls, before + 1, "expired entry was swept (probe again)");
+});
+
 test("1.2 maskKey never exposes more than the last four", () => {
   assert.equal(maskKey("sk-abcdefgh1234"), "…1234");
   assert.equal(maskKey(""), "");
