@@ -306,6 +306,9 @@
               "turns",
               "minutes",
               "usd",
+              "listValueUsd",
+              "chargedUsd",
+              "usdDeprecated",
               "pending"
             ],
             "properties": {
@@ -335,7 +338,20 @@
                 "type": [
                   "number",
                   "null"
-                ]
+                ],
+                "description": "已弃用口径：历史结算值（分钟×单价）。实为标价，不是收入。新读者用 listValueUsd / chargedUsd；usdDeprecated:true 标记本字段。"
+              },
+              "listValueUsd": {
+                "type": "number",
+                "description": "按标价计的 30 天价值：分钟×单价 + 资源费（list price），不是实际收入。"
+              },
+              "chargedUsd": {
+                "type": "number",
+                "description": "实际发生/结算的金额（真实收入）：含资源费，不含 plan/host 分钟折算。"
+              },
+              "usdDeprecated": {
+                "type": "boolean",
+                "description": "恒为 true：标记 usd 字段为已弃用的标价口径，提醒读者改用 chargedUsd。"
               },
               "pending": {
                 "type": [
@@ -362,6 +378,9 @@
               "turns",
               "minutes",
               "usd",
+              "listValueUsd",
+              "chargedUsd",
+              "usdDeprecated",
               "pending"
             ],
             "properties": {
@@ -384,7 +403,20 @@
                 "type": [
                   "number",
                   "null"
-                ]
+                ],
+                "description": "已弃用口径：历史结算值（分钟×单价）。实为标价，不是收入。新读者用 listValueUsd / chargedUsd；usdDeprecated:true 标记本字段。"
+              },
+              "listValueUsd": {
+                "type": "number",
+                "description": "按标价计的 30 天价值：分钟×单价 + 资源费（list price），不是实际收入。"
+              },
+              "chargedUsd": {
+                "type": "number",
+                "description": "实际发生/结算的金额（真实收入）：含资源费，不含 plan/host 分钟折算。"
+              },
+              "usdDeprecated": {
+                "type": "boolean",
+                "description": "恒为 true：标记 usd 字段为已弃用的标价口径，提醒读者改用 chargedUsd。"
               },
               "pending": {
                 "type": [
