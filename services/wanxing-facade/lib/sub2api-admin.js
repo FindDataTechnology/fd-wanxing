@@ -114,8 +114,12 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     // Exactly one hit = resolvable; zero (stale/foreign gateway) or several
     // (ambiguous) = not provable.
     async findUserByKey(key) {
-      const listed = await call("/api/v1/admin/users?page=1&page_size=50", {
-        headers: { "X-Api-Key-Hash": sha256(key) },
+      const digest = sha256(key);
+      // The digest also rides `search`: if this facade reaches an older
+      // sub2api that ignores the header, that side re-hashes the digest and
+      // matches nobody (fail closed) instead of returning an unfiltered list.
+      const listed = await call(`/api/v1/admin/users?search=${digest}&page=1&page_size=50`, {
+        headers: { "X-Api-Key-Hash": digest },
       });
       const items = listed?.items ?? [];
       if (items.length !== 1) return null;

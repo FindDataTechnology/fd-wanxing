@@ -35,7 +35,9 @@ test("sub2api key lookup: the caller key never appears in the URL", async () => 
   assert.deepEqual(hit, { userId: 7, email: "caller@finddata.tech" });
   assert.equal(seen.length, 1);
   assert.ok(!seen[0].path.includes("sk-live-SECRET-123"), `URL leaked the key: ${seen[0].path}`);
-  assert.ok(!/[?&]search=/.test(seen[0].path), `URL still carries a search parameter: ${seen[0].path}`);
+  // Only the digest may ride the query (mixed-rollout fail-closed guard).
+  const params = new URL(seen[0].path, "http://sub2api.test").searchParams;
+  assert.equal(params.get("search"), sha256("sk-live-SECRET-123"));
   assert.equal(seen[0].headers["X-Api-Key-Hash"], sha256("sk-live-SECRET-123"));
 });
 
