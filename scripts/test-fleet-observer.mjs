@@ -972,6 +972,29 @@ test("unify-wanxing-cost-truth: mission spent is the live settled+pending aggreg
   }
 });
 
+test("unify-wanxing-cost-truth: a fresh live aggregate wins unconditionally (dedupe beats the raw window)", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const at = now();
+    // Two settled rows that are the SAME turn retried under one idem_key
+    // (2+2 in the raw stream) plus a pending 3. The facade's deduped ledger
+    // total — the cap's caliber — is 5.
+    await post(base, { events: [
+      ev({ id: ulid(at), kind: "mission.submitted", agent: "planner", payload: { mission: "msn_d", owner: "o@x.y", spent: 1 } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 3000, payload: { mission_id: "msn_d", minutes_billed: 2, usd: 0.2, settlement_status: "settled" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 2000, payload: { mission_id: "msn_d", minutes_billed: 2, usd: 0.2, settlement_status: "settled" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 1000, payload: { mission_id: "msn_d", minutes_billed: 3, usd: 0.3, settlement_status: "pending" } }),
+      ev({ id: ulid(at), kind: "mission_spend", agent: "facade", ts: at - 60_000, payload: { missions: { msn_d: 5 } } }),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.missions[0].spent, 5, "the fresh live aggregate (deduped, cap caliber) beats the un-deduped window sum of 7");
+    assert.equal(board.missions[0].spent_source, "facade_live");
+    assert.equal(board.missions[0].spent_stale, false);
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
 test("unify-wanxing-cost-truth: a stale facade aggregate is labeled, never passed off as live", async () => {
   const { obs, srv, base } = await harness();
   try {

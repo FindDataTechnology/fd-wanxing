@@ -709,7 +709,9 @@ test("resource bill: an identity sees its own workspace:<id> storage row (visibl
     requireToken: () => false,
     rates: { tokenRateUsd: 0.01, cpuRateUsd: 0.02 },
     logtoAuth: { configured: true, verifyIdToken: async (t) => (t === "dep-token" ? { email: "Dep@X.test" } : null) },
-    bookkeeping: { rows: async () => [{ agentPath: "/packs/P/agent", deployedBy: "dep@x.test" }], resolve: async () => null },
+    // `slug` here is deliberately NOT the catalog identity: pending scope must
+    // derive it with slugFor(agentPath), the same rule listDeployments uses.
+    bookkeeping: { rows: async () => [{ agentPath: "/packs/P/agent", slug: "wrong-slug", deployedBy: "dep@x.test" }], resolve: async () => null },
     store,
     sub2api: null,
     registryFetch: async () => new Response("{}", { headers: { "Content-Type": "application/json" } }),

@@ -749,12 +749,23 @@ export function createObserver({
           ? Number(liveMissions[m.id]) || 0
           : null;
         const win = missionMinutes.has(m.id) ? missionMinutes.get(m.id) : null;
+        const liveFresh = spendEv != null && t - spendEv.ts <= LIVE_FRESH_MS;
         const derived = {};
         if (live != null || win != null) {
-          const liveWins = live != null && live >= (win ?? -1);
-          derived.spent = liveWins ? live : win;
-          derived.spent_source = liveWins ? "facade_live" : "event_window";
-          derived.spent_stale = liveWins ? !spendEv || t - spendEv.ts > LIVE_FRESH_MS : true;
+          if (live != null && liveFresh) {
+            // A FRESH aggregate is authoritative: it is idempotency-deduped
+            // (a retried turn counts once) while the raw window is not, so
+            // "take the larger" could over-report against the cap.
+            derived.spent = live;
+            derived.spent_source = "facade_live";
+            derived.spent_stale = false;
+          } else {
+            // Stale: best available lower bound; never claim it is live.
+            const useLive = live != null && live >= (win ?? -1);
+            derived.spent = useLive ? live : win;
+            derived.spent_source = useLive ? "facade_live" : "event_window";
+            derived.spent_stale = true;
+          }
         }
         return {
           ...m,

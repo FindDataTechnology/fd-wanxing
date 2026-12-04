@@ -249,10 +249,10 @@ export function registerConsoleRoutes(app, {
         viewerEmail = String(req.consoleIdentity.email || "").toLowerCase();
         const mine = deps.filter((d) => String(d.deployedBy || "").toLowerCase() === viewerEmail);
         allowed = new Set(mine.map((d) => d.agentPath));
-        // Usage rows key on the catalog slug, not the agentPath — same tenant,
-        // different shape. Without this the pending block leaked every
-        // deployer's unsettled turns to any verified identity.
-        allowedSlugs = new Set(mine.map((d) => d.slug ?? slugFor(d.agentPath)));
+        // Usage rows key on the catalog slug, not the agentPath. Derive it the
+        // SAME way listDeployments does (slugFor), never from a row's optional
+        // `slug` — two derivations here would silently hide a tenant's pending.
+        allowedSlugs = new Set(mine.map((d) => slugFor(d.agentPath)));
       }
       // Hosted-workspace storage rows carry their deployer directly (they are
       // not agents, so the agentPath allowlist cannot match them). Include
