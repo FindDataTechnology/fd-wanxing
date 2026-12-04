@@ -1070,8 +1070,18 @@ export function createWanxingStore({ file }) {
     // Spent minutes derive from the ledger (settled or not) — the same
     // discipline as plans/host-allowance: the row set IS the source.
     missionSpent(id) {
-      const r = db.prepare(`SELECT COALESCE(SUM(minutes_billed), 0) AS m FROM wanxing_usage WHERE mission_id = ?`).get(String(id || ""));
+      // Dedupe by the ledger idempotency key: a retried/duplicated round under
+      // one key counts once. Keyless rows are distinct turns and each counts.
+      const r = db.prepare(`SELECT COALESCE(SUM(m), 0) AS m FROM (
+        SELECT MAX(minutes_billed) AS m FROM wanxing_usage WHERE mission_id = ?
+        GROUP BY CASE WHEN idem_key <> '' THEN idem_key ELSE id END
+      )`).get(String(id || ""));
       return r.m;
+    },
+    // Test/audit seam: how many ledger rows carry this mission (spent alone
+    // cannot tell "one row" from "N deduped rows").
+    usageRowsForMission(id) {
+      return db.prepare(`SELECT id FROM wanxing_usage WHERE mission_id = ?`).all(String(id || ""));
     },
     // Watchdog input: live missions whose window has closed. Derived, never a
     // counter — the same discipline as missionSpent.

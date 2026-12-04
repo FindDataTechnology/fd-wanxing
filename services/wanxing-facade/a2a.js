@@ -215,6 +215,21 @@ export function missionIdFromContext(message) {
   return m ? m[1] : null;
 }
 
+// Owner binding (fix-mission-cost-cap review): a caller-supplied context id is
+// not proof of attribution — anyone could tag a turn `mission:<someone-else>`
+// and inflate that mission's spent (or trip its cap). The authenticated caller
+// decides: only the mission owner's own turn is attributed. No validator =
+// no attribution (never trust-by-default).
+export function attributedMissionId(message, caller, isOwner = null) {
+  const id = missionIdFromContext(message);
+  if (!id || !isOwner) return null;
+  try {
+    return isOwner(id, caller) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 // Context derivation (see contextIdFor below for the caller-scoping rule). All
 // external ids carry the `wx:` prefix so the runner reaps them. A caller's
 // reap-window preference (add-caller-preferences) rides IN the derived id as
@@ -380,6 +395,7 @@ export function createA2aFace({
   registryFetch,     // (path, init?) → fetch Response against the registry
   config,            // { agentUrlFor(agentPath) }
   getReapWindow = null, // (caller, slug) → minutes | null (add-caller-preferences)
+  missionOwnedBy = null, // (missionId, caller) → boolean; gates mission attribution
   onTurnComplete = null, // ({caller, slug, idemKey, outcome, startedAt, endedAt, minutesBilled, traceId}) → void
   chatability = null, // (state) → boolean (add-agent-chat-lane 3.4): catalog and card summaries carry the marker when true; null = never
   settlementPending = null, // () → { count, usd } | null (wanxing-first-visitor 3.1): usage-ledger pending settlements, for the curated public status aggregate only
@@ -1669,7 +1685,8 @@ export function createA2aFace({
       const contextId = contextIdFor(message, idemKey, getReapWindow ? getReapWindow(caller, slug) : null, { callerId: caller.userId, slug });
       // Mission attribution reads the caller's ORIGINAL context (before
       // caller-scoping rewrites it): `mission:<id>` / `srv-mission-<id>`.
-      const missionId = missionIdFromContext(message);
+      // Owner-gated: another caller's tag is ignored, not trusted.
+      const missionId = attributedMissionId(message, caller, missionOwnedBy);
       // Task handle (a2a-task-handle 4.2/4.3): the address exists at ACCEPT.
       // Derived from the idempotency key when there is one (so a replay keeps
       // it) and minted otherwise. Bound write-once to the ledger row BEFORE the

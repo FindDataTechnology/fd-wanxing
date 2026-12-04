@@ -14,7 +14,7 @@
 
 ## What Changes
 
-- **cost cap 真生效**：让 planner 的真实执行回合也挂 `mission_id`（runner 回合事件已带 `session=srv-mission-<id>`），或按 session 反查聚合，使 `missionSpent` 能随执行增长并触发 402。
+- **cost cap（修正后语义）**：facade 只在派发时写入一行 `mission_id` 用量；planner 的实际执行回合在部署内上游计费，不经 facade，故 `missionSpent` 不随执行增长。402 因此只对「派发前已记账花费」生效。facade 侧路过带 `mission:<id>` 的 owner 回合仍会计入，且绑定 owner、按 ledger 幂等键去重。
 - **windowStart 做真门**：`preflight` 增加 `Date.now() < mission.windowStart` 拒绝（code `MISSION_WINDOW_NOT_OPEN`），未来开窗的 mission 不再立即派发。
 - **夜间车道最小落地**：rhythm/派发加时段门（或显式标注 UI「窗口=截止时间，不限定夜间」）；若暂不做 offpeak 路由，至少去掉「夜间执行」的产品文案。
 - **状态机补兜底**：

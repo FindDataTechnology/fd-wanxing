@@ -385,6 +385,12 @@ export function registerWanxingRoutes(app, {
     // context carries the caller's reap window; a finished turn fires the
     // caller's completion callback (fire-and-forget, beside settlement).
     getReapWindow: (caller, slug) => store.prefsGet(caller.userId, slug)?.reapMinutes ?? null,
+    // Mission attribution is bound to the mission owner: a caller cannot
+    // inflate another account's mission spend (and cap) by tagging its context.
+    missionOwnedBy: (missionId, caller) => {
+      const m = store.missionGet(missionId);
+      return Boolean(m) && Number(m.ownerId) === Number(caller.userId);
+    },
     onTurnComplete: (turn) => callbacks.dispatch(turn),
     chatability: (state) => (chatFaceRef ? chatFaceRef.chatable(state) : false),
     config: {

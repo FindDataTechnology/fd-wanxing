@@ -81,7 +81,7 @@ export function createMissionsFace({
 }) {
   const plannerSlug = () => String(env.MISSION_PLANNER_SLUG || "").trim();
 
-  const noteEvent = (mission, to, by) => {
+  const noteEvent = (mission, to, by, cause = null) => {
     try {
       report?.({
         kind: `mission.${to}`,
@@ -90,6 +90,7 @@ export function createMissionsFace({
         // derives from it without a facade round-trip.
         payload: {
           mission: mission.id, owner: mission.ownerEmail, status: to, by: String(by || ""),
+          ...(cause ? { cause } : {}),
           spent: (() => { try { return store.missionSpent(mission.id); } catch { return undefined; } })(),
         },
       });
@@ -108,7 +109,7 @@ export function createMissionsFace({
     if (!next) {
       return { ok: false, code: "ILLEGAL_TRANSITION", message: `mission ${mission.id}: concurrent state change — ${mission.status} → ${to} lost the race` };
     }
-    noteEvent(next, to, by);
+    noteEvent(next, to, by, extra.cause ?? null);
     // Morning-report discipline: every terminal move reaches the delivery
     // channel, never relying on the planner to bind one. Inert when no
     // channel is configured; a delivery failure never blocks the transition.
@@ -148,11 +149,24 @@ export function createMissionsFace({
     }
     // Night lane (M2 scenario A): an optional off-peak gate. Format is
     // `START-END` in UTC hours, wrapping across midnight (e.g. `22-6`).
-    // Unset = no gate, so ordinary missions are unaffected.
-    const night = parseNightWindow(env.MISSION_NIGHT_WINDOW);
-    if (night && !inNightWindow(new Date().getUTCHours(), night)) {
-      return { ok: false, status: 409, code: "MISSION_OUTSIDE_NIGHT_WINDOW", message: `dispatch only runs in the night window ${night.start}-${night.end} UTC` };
+    // Unset = no gate, so ordinary missions are unaffected. A SET but
+    // unparseable value is a misconfiguration, not "unset": alarm and refuse
+    // rather than silently ungating.
+    const rawNight = String(env.MISSION_NIGHT_WINDOW ?? "").trim();
+    if (rawNight) {
+      const night = parseNightWindow(rawNight);
+      if (!night) {
+        log(`missions: invalid MISSION_NIGHT_WINDOW "${rawNight}" — expected HOUR-HOUR (e.g. 22-6); dispatch refused`);
+        return { ok: false, status: 503, code: "MISSION_NIGHT_WINDOW_INVALID", message: `MISSION_NIGHT_WINDOW "${rawNight}" is not a valid HOUR-HOUR window` };
+      }
+      if (!inNightWindow(new Date().getUTCHours(), night)) {
+        return { ok: false, status: 409, code: "MISSION_OUTSIDE_NIGHT_WINDOW", message: `dispatch only runs in the night window ${night.start}-${night.end} UTC` };
+      }
     }
+    // Cap accounting is facade-ledger only. Dispatch is the sole turn the
+    // facade records for a mission (execution runs upstream of the facade and
+    // never writes wanxing_usage), so this gate sees spend recorded BEFORE
+    // dispatch. It is not an execution-time stop. See the change's correction.
     if (store.missionSpent(mission.id) >= mission.costCapMinutes) {
       return { ok: false, status: 402, code: "MISSION_EXHAUSTED", message: "the mission's cost cap is exhausted — dispatch refused" };
     }
@@ -307,15 +321,9 @@ export function createMissionsFace({
       const plan = m.plan?.steps ?? [];
       const done = plan.filter((s) => s.status === "done").length;
       const summary = `window ended at ${new Date(m.windowEnd).toISOString()}; ${done}/${plan.length} steps done`;
-      const t = applyTransition(m, "failed", "system", "watchdog", summary, {});
-      if (t.ok) {
-        try {
-          report?.({ kind: "mission.failed", agent: plannerSlug() || "planner", payload: {
-            mission: m.id, owner: m.ownerEmail, status: "failed", by: "watchdog", cause: "window_expired", summary,
-            spent: (() => { try { return store.missionSpent(m.id); } catch { return undefined; } })(),
-          } });
-        } catch { /* observability never blocks */ }
-      }
+      // applyTransition already emits mission.failed (and notifies). A second
+      // explicit report here fired a duplicate event for the same transition.
+      applyTransition(m, "failed", "system", "watchdog", summary, { cause: "window_expired" });
     }
     return expired.length;
   }

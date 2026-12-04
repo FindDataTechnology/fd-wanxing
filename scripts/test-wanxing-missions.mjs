@@ -24,7 +24,7 @@ test.after(() => rmSync(tmp, { recursive: true, force: true }));
 const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
 const { createWanxingCore, } = await import("../services/wanxing-facade/core.js");
 const { createMissionsFace, MISSION_TERMINAL, parseNightWindow, inNightWindow } = await import("../services/wanxing-facade/missions.js");
-const { missionIdFromContext } = await import("../services/wanxing-facade/a2a.js");
+const { missionIdFromContext, attributedMissionId } = await import("../services/wanxing-facade/a2a.js");
 
 const OPS_TOKEN = "ops-secret";
 const OWNER_TOKEN = "owner-id-token";
@@ -375,7 +375,7 @@ test("3.2 step progress: the first running step opens executing, later ones are 
 
 // ── 4.1 the cost cap gates dispatch on the ledger ───────────────────────────
 
-test("4.1 spent minutes accumulate from dispatch turns; an exhausted cap refuses the next submit", async () => {
+test("4.1 the cap gates dispatch on spend already recorded before it (pre-dispatch ledger)", async () => {
   const h = appHarness();
   // Cap 1 minute; the dispatch turn records one ok minute (65s → 2 min ceil).
   const a = await drive(h, { to: "planning" }); // dispatch turn recorded with mission_id
@@ -387,7 +387,8 @@ test("4.1 spent minutes accumulate from dispatch turns; an exhausted cap refuses
     body: JSON.stringify(fourTuple({ costCapMinutes: 1 })),
   });
   const b = created.body.mission.id;
-  // Seed the ledger to the cap exactly, then submit: refused at the gate.
+  // Seed spend that exists BEFORE this mission's dispatch (the only ledger
+  // state a once-per-draft preflight can see), then submit: refused at the gate.
   h.store.usageInsert({ id: `wu_${b}`, callerId: OWNER.userId, agentSlug: "planner", startedAt: 0, endedAt: 60_000, durationMs: 60_000, outcome: "ok", minutesBilled: 1, rateUsd: 0.1, settlementStatus: "pending", missionId: b });
   const refused = await h.owner(`/api/wanxing/v1/console/missions/${b}/submit`, { method: "POST" });
   assert.equal(refused.status, 402);
@@ -526,7 +527,7 @@ test("3.3 the planner polls mission state over the epoch token; approve unblocks
 
 // ── fix-mission-cost-cap-and-night-lane: the four gaps ──────────────────────
 
-test("1.1 execution turns tagged with the mission context grow missionSpent", async () => {
+test("1.1 mission context resolves, but only the owner's facade turn is attributed", async () => {
   // The dispatcher's context is `mission:<id>` (runner session
   // `srv-mission-<id>`); both must resolve to the mission.
   assert.equal(missionIdFromContext({ context_id: "mission:msn_abc123" }), "msn_abc123");
@@ -534,18 +535,41 @@ test("1.1 execution turns tagged with the mission context grow missionSpent", as
   assert.equal(missionIdFromContext({ context_id: "wx:chat-deadbeef" }), null);
   assert.equal(missionIdFromContext({}), null);
 
+  // An arbitrary caller must not attach their usage to another account's
+  // mission: attribution is gated on the mission owner.
+  const owner = (id, caller) => Number(caller.userId) === 7 && id === "msn_abc123";
+  assert.equal(attributedMissionId({ context_id: "mission:msn_abc123" }, { userId: 7 }, owner), "msn_abc123");
+  assert.equal(attributedMissionId({ context_id: "mission:msn_abc123" }, { userId: 8 }, owner), null);
+  assert.equal(attributedMissionId({ context_id: "mission:msn_other" }, { userId: 7 }, owner), null);
+  // No validator (older wiring) = no attribution, never trust-by-default.
+  assert.equal(attributedMissionId({ context_id: "mission:msn_abc123" }, { userId: 7 }, null), null);
+});
+
+test("1.1 the execution turn does NOT reach the facade: dispatch posts straight to the registry lane", async () => {
   const h = appHarness();
-  const created = await h.owner("/api/wanxing/v1/console/missions", { method: "POST", body: JSON.stringify(fourTuple({ costCapMinutes: 1 })) });
-  const id = created.body.mission.id;
-  assert.equal(h.store.missionSpent(id), 0);
-  // Exactly the recordUsage path an execution turn takes once attributed.
-  h.core.recordUsage({
-    caller: { userId: OWNER.userId, email: OWNER.email }, slug: "packs-pl-planner",
-    idemKey: "exec-turn-1", startedAt: Date.now() - 65_000, endedAt: Date.now(),
-    outcome: "ok", missionId: missionIdFromContext({ context_id: `mission:${id}` }),
-  });
-  assert.equal(h.store.missionSpent(id), 2); // 65s → 2 minute ceils
+  const { id } = await drive(h, { to: "planning" });
+  // The dispatch turn is the ONLY facade-billed mission row; the planner's
+  // execution runs upstream of the facade (registry agent lane), so it never
+  // writes wanxing_usage. Proof is the target URL, not a hand-inserted row.
+  assert.equal(h.upstreamCalls.length >= 1, true);
+  assert.match(h.upstreamCalls[0].url, /^https:\/\/registry\.internal\/agent\//);
+  assert.doesNotMatch(h.upstreamCalls[0].url, /\/api\/wanxing\/v1\/a2a\//);
+  const spent = h.store.missionSpent(id);
+  assert.equal(spent >= 1, true); // exactly the dispatch row
+  assert.equal(h.store.usageRowsForMission(id).length, 1);
   await h.close();
+});
+
+test("1.1 missionSpent dedupes the same mission + ledger idempotency key", async () => {
+  const s = freshStore();
+  const m = s.missionCreate({ ownerId: 7, ownerEmail: OWNER.email, ...fourTuple() });
+  // A retried/duplicated execution turn under one ledger key counts once.
+  s.usageInsert({ id: "wu_a", callerId: 7, agentSlug: "x", idemKey: "same-key", startedAt: 0, endedAt: 65_000, durationMs: 65_000, outcome: "ok", minutesBilled: 2, rateUsd: 0.1, settlementStatus: "pending", missionId: m.id });
+  s.usageInsert({ id: "wu_b", callerId: 7, agentSlug: "y", idemKey: "same-key", startedAt: 0, endedAt: 65_000, durationMs: 65_000, outcome: "ok", minutesBilled: 2, rateUsd: 0.1, settlementStatus: "pending", missionId: m.id });
+  // Keyless rows are still distinct turns and each counts.
+  s.usageInsert({ id: "wu_c", callerId: 7, agentSlug: "x", startedAt: 0, endedAt: 1_000, durationMs: 1_000, outcome: "ok", minutesBilled: 1, rateUsd: 0.1, settlementStatus: "pending", missionId: m.id });
+  s.usageInsert({ id: "wu_d", callerId: 7, agentSlug: "x", startedAt: 0, endedAt: 1_000, durationMs: 1_000, outcome: "ok", minutesBilled: 1, rateUsd: 0.1, settlementStatus: "pending", missionId: m.id });
+  assert.equal(s.missionSpent(m.id), 4); // 2 (deduped) + 1 + 1
 });
 
 test("2.1 a future windowStart refuses dispatch with MISSION_WINDOW_NOT_OPEN", async () => {
@@ -588,6 +612,18 @@ test("3.1 the night lane gates dispatch; unset means no gate", async () => {
   await plain.close();
 });
 
+test("3.1 an invalid night window alarms instead of silently ungating", async () => {
+  // A typo must not read as "unset = no gate": unset is the only ungated value.
+  const h = appHarness({ nightWindow: "25-99" });
+  const created = await h.owner("/api/wanxing/v1/console/missions", { method: "POST", body: JSON.stringify(fourTuple()) });
+  const id = created.body.mission.id;
+  const refused = await h.owner(`/api/wanxing/v1/console/missions/${id}/submit`, { method: "POST" });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.body.error.code, "MISSION_NIGHT_WINDOW_INVALID");
+  assert.equal(h.store.missionGet(id).status, "draft");
+  await h.close();
+});
+
 test("4.1 a terminal step without a running marker still reaches executing, then reports", async () => {
   const h = appHarness();
   const { id, token, wb } = await drive(h, { to: "scheduled" });
@@ -619,6 +655,9 @@ test("4.2 the watchdog fails a live mission past its windowEnd", async () => {
   assert.equal(after.status, "failed");
   assert.match(after.history.at(-1).note, /window ended/);
   assert.ok(h.events.some((e) => e.kind === "mission.failed" && e.payload.cause === "window_expired"));
+  // One transition = one event: the watchdog must not fire a second
+  // mission.failed beside applyTransition's own.
+  assert.equal(h.events.filter((e) => e.kind === "mission.failed" && e.payload.mission === m.id).length, 1);
   await h.close();
 });
 

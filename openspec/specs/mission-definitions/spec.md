@@ -77,6 +77,8 @@ mission SHALL 持有显式状态：`draft`、`submitted`、`planning`、`awaitin
 
 mission 回合 SHALL 在用量账本上携带 mission 维度（审计列）；mission 已花费分钟 SHALL 从账本派生（settled 与否都计入），绝不维护独立计数器。当已花费 ≥ costCapMinutes 时，该 mission 的新派发 SHALL 被拒绝（402 结构化错误 MISSION_EXHAUSTED），已开跑的回合不被中断。结算路径 SHALL 不变——cap 是派发闸，不是新结算器；账本按既有规则结算。
 
+> **Boundary（2026-12-04 核实）**: 只有经 facade 且携带 mission 维度的回合进入该账本；planner 部署内部的执行回合在上游计费、不经 facade。归因 SHALL 绑定 mission owner（非 owner 的 context 标记被忽略），并按 ledger 幂等键去重。当前链路每次 mission 只派发一次，故 402 实际只对派发前已记账的花费生效。
+
 #### Scenario: Spent minutes derive from the ledger
 
 - **WHEN** mission 下已有 3 个回合各记 1 分钟

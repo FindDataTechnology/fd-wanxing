@@ -2,7 +2,8 @@
 
 ## 1. cost cap 真生效（执行回合挂 mission_id）
 
-- [x] 1.1 `services/wanxing-facade/core.js` / `chat.js` 的结算入口：planner 派发的 turn（runner 回合事件已带 `session=srv-mission-<id>`）在 `recordUsage` 时把 `mission_id` 写入 `wanxing_usage`，使 `missionSpent()` 能随执行增长。验证：对一条 mission 派发后跑若干 turn，`missionSpent` 逐步上升并最终触发 402。
+- [~] 1.1 **修正声明（2026-12-04 复核）**：原以为 planner 执行回合会经 facade 结算，实际派发 `dispatchMission` 直接 POST `${registryUrl}/agent${agentPath}/`（routes.js:581），执行回合在 planner 部署内上游计费，**从不经过 facade、不写 `wanxing_usage`**。因此 `missionSpent` 只含派发那一行；`preflight` 的 402 只在派发前已有记账花费时才可能触发（每次 mission 只从 draft 派发一次，正常链路上恒为 0）。不伪造执行记账。facade 侧 attribution 仅对「owner 本人、经 facade、带 `mission:<id>` 的回合」生效，且已绑定 owner、按 ledger 幂等键去重。
+  - 验证：见 `scripts/test-wanxing-missions.mjs` 「the execution turn does NOT reach the facade」与「missionSpent dedupes …」；真实执行回合不经 facade 由 upstream URL 证伪。
 - [x] 1.2 兼容旧数据：`store.missionSpent()` 继续以 `mission_id` 聚合，不破坏既有查询。验证：存量 mission 的 spent 不变。
 
 ## 2. windowStart 做真门
@@ -34,3 +35,12 @@
 - Red→green: `scripts/test-wanxing-missions.mjs` — 2.1 windowStart (red before gate, green after), 3.1 night lane (red/green), 4.1 terminal-step fallback (red/green); 1.1 attribution, 4.2 watchdog and 5.1 notify added green.
 - 3.1 chose option A (MISSION_NIGHT_WINDOW); 3.2 (option B copy removal) is not applicable.
 - 6.2 real-machine acceptance is deferred to the release window: this round was run without build/deploy per instruction.
+
+## 独立复核返修（2026-12-04，后续提交）
+
+复核 REJECT 的四项，均已先红后绿（`node --test scripts/test-wanxing-missions.mjs`，31/31）：
+
+1. **执行回合绕过 facade（如实修正）**：证伪——派发直接 POST registry 的 agent lane，不写 `wanxing_usage`；执行在 planner 上游计费。不伪造记账；402 语义收窄为「仅对派发前已记账花费生效」，见任务 1.1 修正。测试以 upstream URL + 行数证明，不再手工插入假的执行行。
+2. **归因可伪造（已修）**：`attributedMissionId(message, caller, isOwner)` 只在 `caller.userId === mission.ownerId` 时归因；无 validator 一律不归因。routes 接线 `missionOwnedBy`。`missionSpent` 按 `(mission_id, idem_key)` 去重（keyless 行仍各计）。
+3. **watchdog 重复事件（已修）**：`applyTransition` 的 `noteEvent` 现携带 `cause`，`sweepExpired` 删除多余的第二次 `mission.failed`。
+4. **夜间门非法值（已修）**：`MISSION_NIGHT_WINDOW` 已设但不可解析时返回 503 `MISSION_NIGHT_WINDOW_INVALID` 并记日志；未设仍不门控（语义保留）。
