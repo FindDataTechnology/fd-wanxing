@@ -972,6 +972,32 @@ test("2.6 chat stream + Idempotency-Key is refused (409), no forward, no billing
   }
 });
 
+test("3.1 stream: a single TERMINATED event past the byte cap is cut and billed as error", async () => {
+  // The cap above only bounds an unterminated accumulation. One complete
+  // event that is itself larger than the cap (blank-line terminated) used
+  // to be accepted and billed ok.
+  const stream = new ReadableStream({
+    start(c) {
+      c.enqueue(new TextEncoder().encode(`event: message\ndata: ${"x".repeat(200)}\n\n`));
+      c.close();
+    },
+  });
+  const h = faceHarness({
+    upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+    sseBufferMaxBytes: 64,
+  });
+  const r = await fetch(h.base + "/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(r.status, 200);
+  await r.text();
+  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+  await h.close();
+  assert.equal(row.outcome, "error", "a single terminated event past the cap must not bill as ok");
+});
+
 test("2.5/D2 slug derivation is stable and collision-shaped like the runner key", () => {
   assert.equal(slugFor("/packs/AbC.x/Heal.y"), "packs-abc.x-heal.y");
 });
@@ -3232,7 +3258,7 @@ test("FIX #2 message/stream forwards x-task-id and that id resolves (red before:
   const sse = () => new Response('event: done\ndata: {"task_id":"x"}\n\n', { headers: { "Content-Type": "text/event-stream" } });
   const h = faceHarness({ entry: { visibility: "public", capabilities: { streaming: true } }, upstream: sse, store: ownStore() });
   const r = await h.callText("/api/wanxing/v1/a2a/packs-p1-heal", {
-    method: "POST", headers: withKey("idem-stream"), body: JSON.stringify({ ...sendBody("stream"), method: "message/stream" }),
+    method: "POST", headers: AUTH, body: JSON.stringify({ ...sendBody("stream"), method: "message/stream" }),
   });
   assert.equal(r.status, 200);
   const forwardedId = h.upstreamCalls[0]?.init?.headers?.["x-task-id"];
@@ -3344,15 +3370,12 @@ test("FIX #2 stream transport failure settles the task as error (red before: stu
     store: ownStore(),
   });
   const r = await h.callText("/api/wanxing/v1/a2a/packs-p1-heal", {
-    method: "POST", headers: withKey("idem-stream-fail"), body: JSON.stringify({ ...sendBody("x"), method: "message/stream" }),
+    method: "POST", headers: AUTH, body: JSON.stringify({ ...sendBody("x"), method: "message/stream" }),
   });
   assert.equal(r.status, 502, "an unreachable upstream is a 502");
-  const { createHash } = await import("node:crypto");
-  const taskId = "t-" + createHash("sha256").update("task|7|packs-p1-heal|idem-stream-fail").digest("hex").slice(0, 24);
-  const got = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
-    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", taskId)),
-  });
-  assert.equal(got.body.result.state, "error", "a stream that never started must not read as running");
-  assert.equal(got.body.result.status.state, "failed");
+  // Keyed streams are refused (STREAM_NOT_IDEMPOTENT), so the turn is keyless
+  // and its task id is minted: read the settlement off the usage ledger.
+  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+  assert.equal(row?.outcome, "error", "a stream that never started must settle as error, not stay running");
   await h.close();
 });

@@ -1804,8 +1804,19 @@ export function createA2aFace({
                 const event = eventBuffer.slice(0, boundary.index);
                 eventBuffer = eventBuffer.slice(boundary.index + boundary[0].length);
                 eventBytes -= Buffer.byteLength(event) + Buffer.byteLength(boundary[0]);
+                if (Buffer.byteLength(event) > sseBufferMaxBytes) {
+                  // A single TERMINATED event past the cap: the accumulation
+                  // check below never sees it (its bytes were just subtracted).
+                  // Same terminal treatment: stop, drop, bill error.
+                  overflowed = true;
+                  outcome = "error";
+                  eventBuffer = "";
+                  try { await reader.cancel(); } catch { /* upstream already gone */ }
+                  break;
+                }
                 if (event.trim()) handleEvent(event);
               }
+              if (overflowed) break;
               if (eventBytes > sseBufferMaxBytes) {
                 // Unterminated event past the cap: stop reading, drop the
                 // partial frame, and record an error turn (never billed ok).
