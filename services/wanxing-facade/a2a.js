@@ -10,7 +10,7 @@
 
 import express from "express";
 import { createHash, randomBytes } from "node:crypto";
-import { statusFor } from "./core.js";
+import { statusFor, clientIp } from "./core.js";
 import { createSnapshotCache } from "./snapshot-cache.js";
 import { postJsonWithDeadline } from "./lib/postJsonWithDeadline.js";
 
@@ -1450,8 +1450,9 @@ export function createA2aFace({
     // key gate → protocol shape → agent admission → plan → rate → slot.
     app.post("/api/wanxing/v1/a2a/:agentSlug", express.json({ limit: "1mb" }), async (req, res) => {
       const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-      const auth = await core.authenticate(bearer);
+      const auth = await core.authenticate(bearer, { ip: clientIp(req) });
       if (!auth.ok) {
+        if (auth.retryAfter) res.set("Retry-After", String(auth.retryAfter));
         note("refused", req.params.agentSlug, { stage: "key", code: auth.code });
         return res.status(auth.status).json({ error: { code: auth.code, message: auth.message } });
       }

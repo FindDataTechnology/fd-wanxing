@@ -16,7 +16,7 @@
 
 import express from "express";
 import { createHash, randomBytes } from "node:crypto";
-import { slugFor } from "./core.js";
+import { slugFor, clientIp } from "./core.js";
 import { contextIdFor, withA2aMessageFields } from "./a2a.js";
 
 const sha256 = (v) => createHash("sha256").update(String(v)).digest("hex");
@@ -175,8 +175,9 @@ export function createClusterFace({
     // ── The cluster turn ─────────────────────────────────────────────────────
     app.post("/api/wanxing/v1/a2a/cluster/:clusterSlug", express.json({ limit: "1mb" }), async (req, res) => {
       const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-      const auth = await core.authenticate(bearer);
+      const auth = await core.authenticate(bearer, { ip: clientIp(req) });
       if (!auth.ok) {
+        if (auth.retryAfter) res.set("Retry-After", String(auth.retryAfter));
         note("refused", req.params.clusterSlug, { stage: "key", code: auth.code });
         return res.status(auth.status).json({ error: { code: auth.code, message: auth.message } });
       }

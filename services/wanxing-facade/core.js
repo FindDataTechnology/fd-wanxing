@@ -43,6 +43,62 @@ export function maskKey(key) {
   return s ? `…${s.slice(-4)}` : "";
 }
 
+// ── Client-address identity for per-IP admission ────────────────────────────
+//
+// The gate sits behind the edge proxy, so the trustworthy client address is the
+// RIGHTMOST X-Forwarded-For entry (the one the nearest proxy appended); anything
+// to its left is client-supplied and spoofable. IPv6 callers get a /64 bucket —
+// one host normally owns a whole /64, so masking the interface bits keeps a
+// single caller from minting fresh addresses to dodge the bound. Unparseable
+// entries are skipped, falling back to the socket peer.
+export function maskIp(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.startsWith("[")) {
+    const end = s.indexOf("]");
+    if (end > 0) s = s.slice(1, end);
+  }
+  s = s.split("%")[0]; // drop an IPv6 zone id
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(s);
+  if (mapped) s = mapped[1];
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4) {
+    if (v4.slice(1).some((o) => Number(o) > 255)) return "";
+    return v4.slice(1).map((o) => String(Number(o))).join(".");
+  }
+  if (!s.includes(":")) return "";
+  const halves = s.split("::");
+  if (halves.length > 2) return "";
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if ([...left, ...right].some((g) => !/^[0-9a-f]{1,4}$/i.test(g))) return "";
+  if (halves.length === 1 && left.length !== 8) {
+    // Already an IPv6 prefix (clientIp output, e.g. "2001:db8:1:2"): keep the
+    // first four groups. Idempotence matters because authenticate re-masks the
+    // address the route already derived.
+    return left.length >= 1 && left.length <= 4 ? left.map((g) => parseInt(g, 16).toString(16)).join(":") : "";
+  }
+  if (left.length + right.length > 8) return "";
+  const groups = halves.length === 2 ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right] : left;
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
+
+/** The masked client address of an Express request (rightmost XFF, then peer). */
+export function clientIp(req) {
+  const header = req?.headers?.["x-forwarded-for"];
+  const chain = (Array.isArray(header) ? header.join(",") : String(header || ""))
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const candidates = [...chain].reverse();
+  if (req?.socket?.remoteAddress) candidates.push(req.socket.remoteAddress);
+  for (const c of candidates) {
+    const ip = maskIp(c);
+    if (ip) return ip;
+  }
+  return "";
+}
+
 // The public agent identity lives in ./identity.js (unify-wanxing-shared-semantics
 // D1: one implementation inside this repo). Re-exported here because three
 // existing importers reach it through this module.
@@ -107,6 +163,19 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       const n = Number(config.keyCacheMax ?? process.env.WANXING_KEY_CACHE_MAX ?? 4096);
       return Number.isFinite(n) && n > 0 ? Math.floor(n) : 4096;
     })(),
+    // Per-IP admission bound for unverified sk- shaped keys. Each distinct key
+    // costs one upstream GET /v1/models; the 15s negative cache only absorbs a
+    // repeat of the SAME key, so a random-key flood would otherwise amplify
+    // straight through to sub2api. Conservative by default; 0/absent is NOT
+    // read as "off" — an unbounded probe is the defect.
+    keyProbeRpmMax: (() => {
+      const n = Number(config.keyProbeRpmMax ?? process.env.WANXING_KEY_PROBE_RPM_MAX ?? 10);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 10;
+    })(),
+    keyProbeWindowMs: (() => {
+      const n = Number(config.keyProbeWindowMs ?? process.env.WANXING_KEY_PROBE_WINDOW_MS ?? 60_000);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 60_000;
+    })(),
     suspendAfterFailures: config.suspendAfterFailures ?? Number(process.env.WANXING_SUSPEND_AFTER_FAILURES ?? 3),
     idemWindowMs: config.idemWindowMs ?? 86_400_000,
     shareCommission: config.shareCommission ?? commissionFromEnv(),
@@ -135,12 +204,33 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     while (verdicts.size > cfg.keyCacheMax) verdicts.delete(verdicts.keys().next().value);
   };
   const rpmBuckets = new Map(); // userId → { windowStart, count }
+  const keyProbeBuckets = new Map(); // masked ip → { windowStart, count }
+  let lastKeyProbeSweep = 0;
+  // One tick per key that is about to probe upstream. Over the bound, the
+  // request is refused before any probe leaves the facade.
+  function checkKeyProbeRpm(ip, nowTs = Date.now()) {
+    if (nowTs - lastKeyProbeSweep >= cfg.keyProbeWindowMs) {
+      lastKeyProbeSweep = nowTs;
+      for (const [k, b] of keyProbeBuckets) {
+        if (nowTs - b.windowStart >= cfg.keyProbeWindowMs) keyProbeBuckets.delete(k);
+      }
+    }
+    let b = keyProbeBuckets.get(ip);
+    if (!b || nowTs - b.windowStart >= cfg.keyProbeWindowMs) {
+      b = { windowStart: nowTs, count: 0 };
+      keyProbeBuckets.set(ip, b);
+    }
+    b.count += 1;
+    if (b.count <= cfg.keyProbeRpmMax) return { ok: true };
+    const retryAfter = Math.max(1, Math.ceil((b.windowStart + cfg.keyProbeWindowMs - nowTs) / 1000));
+    return { ok: false, retryAfter };
+  }
   const inflightSlots = new Set(); // `${userId}|${slug}`
   const flights = new Map(); // `${userId}|${slug}|${idemKey}` → promise (single-flight)
 
   const authError = (status, code, message, extra = {}) => ({ ok: false, status, code, message, ...extra });
 
-  async function authenticate(rawKey) {
+  async function authenticate(rawKey, opts = {}) {
     // Fail-closed: without the billing plane the facade has no admission
     // rule (same philosophy as the deploy-time balance gate).
     if (!sub2api || sub2api.degraded()) {
@@ -158,6 +248,21 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       return cached.verdict;
     }
     if (cached) verdicts.delete(digest);
+
+    // Admission bound BEFORE the probe: a random-key flood from one address
+    // must not turn into an equal number of upstream /v1/models calls. Only
+    // requests that would actually probe are counted (a cache hit above
+    // returns without touching the upstream, so it needs no tick). An absent
+    // ip (direct core callers/tests) leaves the legacy behavior untouched.
+    const ip = maskIp(opts.ip);
+    if (ip) {
+      const limit = checkKeyProbeRpm(ip);
+      if (!limit.ok) {
+        return authError(429, "KEY_PROBE_RATE_LIMITED", "too many unverified caller keys from this address; retry after the hint", {
+          retryAfter: limit.retryAfter,
+        });
+      }
+    }
 
     // The liveness probe IS the billing gate: GET /v1/models runs the full
     // balance/group/quota check at zero cost, and returns the gateway's own
