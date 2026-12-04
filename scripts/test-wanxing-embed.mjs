@@ -580,3 +580,34 @@ test("FIX #1 chat: a visitor supplying ANOTHER visitor's context_id does not ent
     await h.close();
   }
 });
+
+// ── visitor-token-cors: cross-origin embed POSTs must carry CORS ───────────────
+// The copilot widget runs cross-origin (official site → wanxing). Without
+// Access-Control-Allow-Origin the browser blocks the mint ("Failed to fetch")
+// and the widget renders blank. The middleware reflects ONLY an allowlisted
+// Origin; OPTIONS preflight must answer it.
+test("cors: allowlisted origin gets ACAO + preflight; foreign origin does not", async () => {
+  const h = embedHarness();
+  anonEnabledStore(h.store);
+  try {
+    // Preflight from the allowlisted origin
+    const pre = await fetch(`${h.base}${CHAT_URL}/visitor-token`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://lex.example", "Access-Control-Request-Method": "POST" },
+    });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get("access-control-allow-origin"), "https://lex.example");
+    assert.match(pre.headers.get("access-control-allow-methods") || "", /POST/);
+
+    // Actual mint from allowlisted origin carries ACAO
+    const ok = await fetch(`${h.base}${CHAT_URL}/visitor-token`, { method: "POST", headers: { Origin: "https://lex.example" } });
+    assert.equal(ok.headers.get("access-control-allow-origin"), "https://lex.example");
+
+    // Foreign origin: no ACAO (browser blocks), and the gate refuses anyway
+    const evil = await fetch(`${h.base}${CHAT_URL}/visitor-token`, { method: "POST", headers: { Origin: "https://evil.example" } });
+    assert.equal(evil.headers.get("access-control-allow-origin"), null);
+    assert.equal(evil.status, 403);
+  } finally {
+    await h.close();
+  }
+});

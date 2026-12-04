@@ -395,6 +395,28 @@ export function createChatFace({
   };
 
   function register(app) {
+    // ── Embed-lane CORS (visitor-token-cors) ───────────────────────────────
+    // The copilot widget runs cross-origin (official site → wanxing) and calls
+    // several /chat/:slug* endpoints (status, embed-config, visitor-token, the
+    // turn, ask-answer) — GET and POST. Reflect the Origin ONLY when it is on
+    // that agent's embed allowlist (same trust as the mint); bearer-based, so
+    // never Allow-Credentials. OPTIONS preflight is answered here, once.
+    app.use("/api/wanxing/v1/chat", (req, res, next) => {
+      const o = String(req.headers.origin || "").trim().toLowerCase().replace(/\/+$/, "");
+      const slug = String(req.params?.agentSlug || (req.path.match(/^\/([a-z0-9][a-z0-9-]{0,31})/i)?.[1] || ""));
+      const allowed = o && slug && embedOriginsFor(slug).has(o);
+      res.set("Vary", "Origin");
+      if (allowed) res.set("Access-Control-Allow-Origin", o);
+      if (req.method === "OPTIONS") {
+        if (allowed) {
+          res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+          res.set("Access-Control-Allow-Headers", "content-type, authorization, idempotency-key");
+          res.set("Access-Control-Max-Age", "600");
+        }
+        return res.status(204).end();
+      }
+      return next();
+    });
     // ── Chat status (D7): the page's pre-flight. Anonymous callers get the
     // public shape only; a verified visitor additionally sees their own
     // remaining allowance (minutes, never a claim on the host's money).
@@ -540,6 +562,8 @@ export function createChatFace({
     // rate-bounded, slug-scoped. The mint refuses (rather than issues-then-
     // fails-at-turn) when the anonymous lane is closed — the widget reads
     // that as "show login" instead of "anonymous then 403".
+    // (CORS for the embed lane is handled once by the middleware in register();
+    // no per-route preflight needed here.)
     app.post("/api/wanxing/v1/chat/:agentSlug/visitor-token", express.json({ limit: "4kb" }), async (req, res) => {
       const slug = req.params.agentSlug;
       if (!cfg.embedSecret) {
@@ -578,6 +602,13 @@ export function createChatFace({
         note("refused", slug, { stage: "mint", code: "EMBED_ORIGIN_NOT_ALLOWED", origin: origin || "(none)" });
         return res.status(403).json({ error: { code: "EMBED_ORIGIN_NOT_ALLOWED", message: "this origin is not allowed to embed that agent" } });
       }
+      // CORS: the widget mints cross-origin (official site → wanxing). The
+      // origin above is already allowlist-validated, so reflecting it is safe;
+      // without this the browser blocks the POST ("Failed to fetch") and the
+      // copilot renders blank. No credentials are used, so never pair with
+      // Allow-Credentials. (visitor-token-cors)
+      res.set("Access-Control-Allow-Origin", origin);
+      res.set("Vary", "Origin");
       // Same servability gate as the tenant lane: anonymous is not a way
       // around a disabled/paused/private agent.
       if (!anonOpenFor(slug) || !servable(state)) {
@@ -608,6 +639,14 @@ export function createChatFace({
     // → settler waterfall → forward (kernel-identical from the slot down).
     app.post("/api/wanxing/v1/chat/:agentSlug", express.json({ limit: "1mb" }), async (req, res) => {
       const slug = req.params.agentSlug;
+      // Cross-origin embed turn: reflect an allowlisted Origin so the browser
+      // reads the response (SSE/JSON). Bearer-based, so no Allow-Credentials.
+      // (visitor-token-cors)
+      {
+        const o = String(req.headers.origin || "").trim().toLowerCase().replace(/\/+$/, "");
+        res.set("Vary", "Origin");
+        if (o && embedOriginsFor(slug).has(o)) res.set("Access-Control-Allow-Origin", o);
+      }
       const visitor = await verifyVisitor(req);
       if (!visitor) {
         note("refused", slug, { stage: "visitor", code: "VISITOR_AUTH_REQUIRED" });
