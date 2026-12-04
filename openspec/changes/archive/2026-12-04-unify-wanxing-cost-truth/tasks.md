@@ -24,7 +24,7 @@
 
 ## Evidence
 
-- Implementation: 8c432dd (`observer.js`, `console.js`, `a2a.js`, `routes.js`, `StatsView.jsx`, contract).
+- Implementation: fe3067e (rebased implementation commit) (`observer.js`, `console.js`, `a2a.js`, `routes.js`, `StatsView.jsx`, contract).
 - Red→green: `scripts/test-fleet-observer.mjs` — board spend follows settled ledger turns (red: 1 = event snapshot; green: 6), live pending aggregate (facade_live).
 - `scripts/test-wanxing-console.mjs` — totalUsd skips unsampled SKUs, coverage {have,total} per SKU, pending {count,usd}.
 - 4.4 real-machine three-surface check is deferred to the release window (no build this round).

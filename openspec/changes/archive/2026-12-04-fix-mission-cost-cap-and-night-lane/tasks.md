@@ -30,7 +30,7 @@
 
 ## Evidence
 
-- Implementation: 8c432dd (this repo, `services/wanxing-facade/{missions,a2a,routes,store}.js`).
+- Implementation: fe3067e (rebased implementation commit) (this repo, `services/wanxing-facade/{missions,a2a,routes,store}.js`).
 - Red→green: `scripts/test-wanxing-missions.mjs` — 2.1 windowStart (red before gate, green after), 3.1 night lane (red/green), 4.1 terminal-step fallback (red/green); 1.1 attribution, 4.2 watchdog and 5.1 notify added green.
 - 3.1 chose option A (MISSION_NIGHT_WINDOW); 3.2 (option B copy removal) is not applicable.
 - 6.2 real-machine acceptance is deferred to the release window: this round was run without build/deploy per instruction.

@@ -17,6 +17,6 @@
 
 ## Evidence
 
-- Implementation: 8c432dd (`snapshot-cache.js`, `a2a.js`, `core.js`).
+- Implementation: fe3067e (rebased implementation commit) (`snapshot-cache.js`, `a2a.js`, `core.js`).
 - Red→green: `scripts/test-catalog-status.mjs` — ledger failure published `turns7d:0/status:idle` before, `turns7d:null/status:unknown` after.
 - 3.2 real-machine check is deferred to the release window (no build this round); the live 503 window can be re-observed after rollout.
