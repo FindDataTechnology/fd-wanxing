@@ -15,3 +15,9 @@
 
 - [x] 3.1 单测红绿对照：先写「源失败→200 空表」的失败用例，再修到绿（返回 503/last-good）。
 - [x] 3.2 真机：在可控故障窗口（或 mock）下验证公开目录不消失、A2A 错误码可区分；恢复后目录回到正常列表。留证据（响应片段 + 退出码）。
+
+## Evidence
+
+- Implementation: cce7278 (`refreshEntrySnapshot` refuses to publish an empty READY snapshot; `REGISTRY_UNAVAILABLE` vs `AGENT_NOT_FOUND`), follow-ups c336709 (hard-window re-read) and 44a9e9e (task 2.2 reader).
+- Probe criterion: `scripts/probe-serving-chain.py` `_empty_catalog` — deployments>0 + empty/all-unknown catalog = VIOLATION (self-test cases at the file tail).
+- Reader registered in `fd-infra-deploy/tools/chain-probes.json` (`fd-wanxing-serving-chain-probe`).
