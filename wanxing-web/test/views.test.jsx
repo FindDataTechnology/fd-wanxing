@@ -846,7 +846,12 @@ test("BundleDeployDialog defaults to auto billing (submit enabled with no key)",
   const html = renderOk(<BundleDeployDialog collectionId="c1" entries={3} />, "bundle deploy dialog auto");
   assert.ok(html.includes("自动配置"), "auto is the default mode");
   assert.ok(!html.includes('data-testid="bundle-billing-key"'), "no key input in auto mode");
-  assert.ok(!html.includes('data-testid="bundle-deploy-submit" disabled'), "empty key no longer blocks submit");
+  // Read the submit button's own tag (attribute order is not guaranteed), so
+  // re-adding a key-gated `disabled` actually turns this red.
+  const submitTag = html.match(/<button[^>]*data-testid="bundle-deploy-submit"[^>]*>/)?.[0] ?? "";
+  assert.ok(submitTag, "submit button renders");
+  // The class name carries `disabled:opacity-40`; match the ATTRIBUTE only.
+  assert.ok(!/\sdisabled(?![:\w-])/.test(submitTag), "empty key no longer blocks submit");
 });
 
 // fix-collection-source-unavailable-and-deploy-gate: a non-allowlisted
