@@ -57,7 +57,16 @@ const HOUR_MS = 3_600_000;
 // under-reports rather than cries wolf.
 export function parseRhythmMs(effectiveRhythm) {
   if (!Array.isArray(effectiveRhythm) || effectiveRhythm.length === 0) return null;
-  const every = effectiveRhythm[0]?.every;
+  const first = effectiveRhythm[0];
+  // fix-fleet-observer-silent-agents: the deploy wizard's default is
+  // {daily:"09:30"} — a 24h rhythm, not "no declaration". The rate form is all
+  // the stall derivation needs; the wall-clock hour is not required.
+  if (typeof first?.daily === "string") {
+    const d = /^(\d{1,2}):(\d{2})$/.exec(first.daily.trim());
+    if (d && Number(d[1]) < 24 && Number(d[2]) < 60) return 86_400_000;
+    return null;
+  }
+  const every = first?.every;
   if (typeof every !== "string") return null;
   const m = /^(\d{1,4})\s*(m|h|d)$/i.exec(every.trim());
   if (!m) return null;

@@ -342,6 +342,13 @@
                   "number",
                   "null"
                 ]
+              },
+              "unpriced": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rows whose amount could not be priced (missing rate/field); excluded from usd, never counted as 0."
               }
             }
           }
@@ -384,6 +391,13 @@
                   "number",
                   "null"
                 ]
+              },
+              "unpriced": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Rows whose amount could not be priced (missing rate/field); excluded from usd, never counted as 0."
               }
             }
           }

@@ -312,3 +312,69 @@ test("fleet/summary: windowed aggregates + allowances, honest zeros, identity ga
     await facet.close();
   }
 });
+
+// ── fix-wanxing-settlement-read-amount: one settlement amount truth ─────────
+// The read faces used to count only minutes*rate, so the recommended
+// WANXING_RATE_PER_MIN=0 + token billing config reported charged turns as $0.
+
+const usageRow = (over) => ({
+  id: `u-${Math.random().toString(36).slice(2)}`,
+  callerId: 1, callerEmail: "c@x", agentSlug: "packs-a1", idemKey: "",
+  startedAt: Date.now() - 3600_000, endedAt: Date.now(), durationMs: 60_000, outcome: "ok",
+  minutesBilled: 0, rateUsd: 0, settlementStatus: "pending",
+  ...over,
+});
+
+test("settlement read: a token/CPU-billed turn is non-zero on summary, board and pending", () => {
+  const store = freshStore();
+  const now = Date.now();
+  const rates = { tokenRateUsd: 0.000001, cpuRateUsd: 0.00001 };
+  const expected = 11_400 * rates.tokenRateUsd + 2 * rates.cpuRateUsd; // tokens 8000+3400, 2000ms CPU
+  store.usageInsert(usageRow({ tokensIn: 8000, tokensOut: 3400, cpuMs: 2000 }));
+
+  const summary = store.usageSummaryByAgent(now, rates).get("packs-a1");
+  assert.ok(Math.abs(summary.usd30d - expected) < 1e-12, `summary usd30d=${summary.usd30d}, want ${expected}`);
+  assert.equal(summary.unpriced30d, 0);
+
+  const board = store.usageBoard(rates);
+  assert.ok(Math.abs(board.byAgent[0].usd - expected) < 1e-12, `board usd=${board.byAgent[0].usd}`);
+  assert.ok(Math.abs(board.byCaller[0].usd - expected) < 1e-12, `board byCaller usd=${board.byCaller[0].usd}`);
+
+  const pending = store.usagePendingUsd(rates);
+  assert.equal(pending.count, 1);
+  assert.ok(Math.abs(pending.usd - expected) < 1e-12, `pending usd=${pending.usd}`);
+  assert.equal(pending.unpriced, 0);
+  store.close();
+});
+
+test("settlement read: a settled row reads earnings.revenue_usd verbatim, never recomputed", () => {
+  const store = freshStore();
+  const now = Date.now();
+  const row = usageRow({ minutesBilled: 5, rateUsd: 0.1, settlementStatus: "settled", settledAt: now, tokensIn: 11_400, tokensOut: 0, cpuMs: 1000 });
+  store.usageInsert(row);
+  store.earningsInsertOrIgnore({ usageId: row.id, deployerUserId: 2, deployerEmail: "d@x", agentSlug: "packs-a1", revenueUsd: 0.0042, amountUsd: 0.0042, commission: 0.2 });
+
+  // Rates deliberately wrong: a recompute would produce 0.5, not 0.0042.
+  const rates = { tokenRateUsd: 0.5, cpuRateUsd: 0.5 };
+  assert.equal(store.usageSummaryByAgent(now, rates).get("packs-a1").usd30d, 0.0042);
+  assert.equal(store.usageBoard(rates).byAgent[0].usd, 0.0042);
+  store.close();
+});
+
+test("settlement read: waived is excluded; a missing rate is unpriced, not folded in as 0", () => {
+  const store = freshStore();
+  const now = Date.now();
+  store.usageInsert(usageRow({ agentSlug: "packs-waived", minutesBilled: 3, rateUsd: 0.1, settlementStatus: "waived" }));
+  store.usageInsert(usageRow({ agentSlug: "packs-unpriced", tokensIn: 11_400, tokensOut: 0, cpuMs: 1000 }));
+
+  const summary = store.usageSummaryByAgent(now, { tokenRateUsd: null, cpuRateUsd: null });
+  assert.equal(summary.get("packs-waived").usd30d, 0, "waived turns carry no value");
+  assert.equal(summary.get("packs-waived").unpriced30d, 0, "waived is not an unpriced row");
+  assert.equal(summary.get("packs-unpriced").usd30d, 0);
+  assert.equal(summary.get("packs-unpriced").unpriced30d, 1, "missing rate => unknown, reported separately");
+
+  const pending = store.usagePendingUsd({ tokenRateUsd: null, cpuRateUsd: null });
+  assert.equal(pending.usd, 0);
+  assert.equal(pending.unpriced, 1);
+  store.close();
+});

@@ -150,6 +150,13 @@ test("1.5 an idle hour ends the streak — absence is not failure", () => {
 // Anything unparseable means "no declaration" — the signal under-reports rather
 // than crying wolf.
 
+test("1.1 parseRhythmMs: daily (the wizard default) is a 24h rhythm, not null", () => {
+  // fix-fleet-observer-silent-agents: the deploy wizard ships {daily:"09:30"};
+  // treating it as "no declaration" made every daily agent unobservable.
+  assert.equal(parseRhythmMs([{ daily: "09:30" }]), 86_400_000);
+  assert.equal(parseRhythmMs([{ every: "1h" }]), 3_600_000); // the old shape still works
+});
+
 test("1.1 parseRhythmMs: recognised forms, everything else is no declaration", () => {
   assert.equal(parseRhythmMs([{ every: "1h" }]), 3_600_000);
   assert.equal(parseRhythmMs([{ every: "30m" }]), 1_800_000);

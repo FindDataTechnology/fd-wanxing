@@ -370,13 +370,7 @@ export function registerWanxingRoutes(app, {
     registryFetch: doFetch,
     // Curated public status aggregate (wanxing-first-visitor 3.1): pending
     // settlements from the usage ledger — count + usd, nothing else exposed.
-    settlementPending: () => {
-      const rows = store.usagePending();
-      return {
-        count: rows.length,
-        usd: Number(rows.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0).toFixed(4)),
-      };
-    },
+    settlementPending: () => store.usagePendingUsd(core.config),
     // The effective API-lane rate the settlement path actually uses (same
     // cfg the core bills with) — published on the status endpoint so the web
     // can state what serving costs (wanxing-vision-program P0).
@@ -598,6 +592,7 @@ export function registerWanxingRoutes(app, {
       /^(1|true|yes)$/i.test(String(env.WANXING_CHAT_SUBSIDY_ENABLED || "")) &&
       Boolean(Number(env.WANXING_SUBSIDY_USER_ID) || env.WANXING_SUBSIDY_KEY) &&
       Boolean(sub2api && !sub2api.degraded()),
+    usdRates: { tokenRateUsd: core.config.tokenRateUsd, cpuRateUsd: core.config.cpuRateUsd },
     log: (m) => console.log(`[wanxing:selfservice] ${m}`),
   });
   selfService.register(app);
@@ -610,7 +605,7 @@ export function registerWanxingRoutes(app, {
     if (!token || req.headers.authorization !== `Bearer ${token}`) {
       return res.status(401).json({ error: "service credential required" });
     }
-    res.json(store.usageBoard());
+    res.json(store.usageBoard(core.config));
   });
 
   // Per-turn lineage read (reconcile-turn-economics): the reconciliation probe

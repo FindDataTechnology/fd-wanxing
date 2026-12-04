@@ -34,6 +34,10 @@ export function createSelfServiceFace({
   // same store/env facts — one definition each side, same inputs).
   subsidyOpen = () => false,
   webBase = "",
+  // Settlement-amount inputs (fix-wanxing-settlement-read-amount): passed from
+  // the routes' core config so this face prices pending turns with the same
+  // token/CPU rates trySettle bills. Omitted ⇒ 0 (minutes-only, legacy).
+  usdRates = {},
   log = () => {},
 }) {
   const facetBase = () => resolveBase("facade", "facet", env).value ?? "";
@@ -496,7 +500,7 @@ export function createSelfServiceFace({
       const who = await gate(req, res);
       if (!who) return;
       if (who.ops) return res.status(403).json({ error: "the ops token carries no identity — the fleet summary is for a verified deployer" });
-      const usage = store.usageSummaryByAgent();
+      const usage = store.usageSummaryByAgent(undefined, usdRates);
       const agents = {};
       for (const [slug, sum] of usage) agents[slug] = { ...sum };
       for (const a of store.hostAllowanceList()) {

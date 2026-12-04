@@ -23,6 +23,34 @@ const lineCopilotRow = (r) => ({
   updatedAt: r.updated_at,
 });
 
+// fix-wanxing-settlement-read-amount: ONE settlement-amount truth for every
+// read face. A settled row reads the amount actually charged (the earnings
+// ledger's revenue_usd) — never a minutes-only recompute. A pending row uses
+// the same formula trySettle bills: minutes*rate + tokens*tokenRate +
+// cpuSeconds*cpuRate. A missing rate/field returns null (unknown) so it is
+// reported as unpriced rather than silently counted as $0.
+export function settledUsdFor(row, rates = {}) {
+  if (row.settlement_status === "waived") return null;
+  if (row.settlement_status === "settled" && row.revenue_usd != null) {
+    return Number(row.revenue_usd);
+  }
+  const tRate = rates.tokenRateUsd === null ? null : Number(rates.tokenRateUsd ?? 0);
+  const cRate = rates.cpuRateUsd === null ? null : Number(rates.cpuRateUsd ?? 0);
+  if (tRate == null || cRate == null) return null; // rate unknown ⇒ can't price
+  const rate = Number(row.rate_usd);
+  if (!Number.isFinite(rate)) return null;
+  let usd = (Number(row.minutes_billed) || 0) * rate;
+  if (tRate > 0) {
+    if (row.tokens_in == null || row.tokens_out == null) return null;
+    usd += ((Number(row.tokens_in) || 0) + (Number(row.tokens_out) || 0)) * tRate;
+  }
+  if (cRate > 0) {
+    if (row.cpu_ms == null) return null;
+    usd += (Number(row.cpu_ms) || 0) / 1000 * cRate;
+  }
+  return Number(usd.toFixed(8));
+}
+
 export function createWanxingStore({ file }) {
   mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
@@ -603,33 +631,80 @@ export function createWanxingStore({ file }) {
     },
     // Cockpit aggregates (add-cockpit-views, M4④b): one conditional-aggregation
     // pass per slug — 7-day turns (both lanes), 30-day minutes, and 30-day
-    // settled value (waived turns excluded, same expression as usageBoard).
-    usageSummaryByAgent(nowMs = now()) {
+    // settled value (waived turns excluded, same helper as usageBoard).
+    usageSummaryByAgent(nowMs = now(), rates = {}) {
       const since7 = Math.max(0, nowMs - 7 * 24 * 3600_000);
       const since30 = Math.max(0, nowMs - 30 * 24 * 3600_000);
       const rows = db
-        .prepare(`SELECT agent_slug AS slug,
-            SUM(CASE WHEN started_at >= ? THEN 1 ELSE 0 END) AS turns7d,
-            SUM(CASE WHEN started_at >= ? THEN minutes_billed ELSE 0 END) AS minutes30d,
-            SUM(CASE WHEN started_at >= ? AND settlement_status != 'waived' THEN minutes_billed * rate_usd ELSE 0 END) AS usd30d
-          FROM wanxing_usage GROUP BY agent_slug`)
-        .all(since7, since30, since30);
-      return new Map(rows.map((r) => [r.slug, {
-        turns7d: Number(r.turns7d) || 0,
-        minutes30d: Number(r.minutes30d) || 0,
-        usd30d: Number(r.usd30d) || 0,
-      }]));
+        .prepare(`SELECT u.agent_slug AS slug, u.started_at, u.settlement_status,
+            u.minutes_billed, u.rate_usd, u.tokens_in, u.tokens_out, u.cpu_ms,
+            e.revenue_usd
+          FROM wanxing_usage u
+          LEFT JOIN wanxing_deployer_earnings e ON e.usage_id = u.id
+          WHERE u.started_at >= ?`)
+        .all(since30);
+      const out = new Map();
+      for (const r of rows) {
+        const a = out.get(r.slug) ?? { turns7d: 0, minutes30d: 0, usd30d: 0, unpriced30d: 0 };
+        if (r.started_at >= since7) a.turns7d += 1;
+        a.minutes30d += Number(r.minutes_billed) || 0;
+        if (r.settlement_status !== "waived") {
+          const usd = settledUsdFor(r, rates);
+          if (usd == null) a.unpriced30d += 1;
+          else a.usd30d += usd;
+        }
+        out.set(r.slug, a);
+      }
+      for (const a of out.values()) a.usd30d = Number(a.usd30d.toFixed(8));
+      return out;
     },
     hostAllowanceList() {
       return db.prepare(`SELECT agent_slug, limit_minutes, updated_by, updated_at FROM wanxing_host_allowance`).all()
         .map((r) => ({ slug: r.agent_slug, limitMinutes: r.limit_minutes, updatedBy: r.updated_by, updatedAt: r.updated_at }));
     },
-    usageBoard() {
-      const byCaller = db.prepare(`SELECT caller_id AS callerId, caller_email AS email, COUNT(*) AS turns, SUM(minutes_billed) AS minutes, SUM(CASE WHEN settlement_status != 'waived' THEN minutes_billed * rate_usd ELSE 0 END) AS usd,
-        SUM(CASE WHEN settlement_status = 'pending' THEN 1 ELSE 0 END) AS pending FROM wanxing_usage GROUP BY caller_id ORDER BY usd DESC`).all();
-      const byAgent = db.prepare(`SELECT agent_slug AS agent, COUNT(*) AS turns, SUM(minutes_billed) AS minutes, SUM(CASE WHEN settlement_status != 'waived' THEN minutes_billed * rate_usd ELSE 0 END) AS usd,
-        SUM(CASE WHEN settlement_status = 'pending' THEN 1 ELSE 0 END) AS pending FROM wanxing_usage GROUP BY agent_slug ORDER BY usd DESC`).all();
-      return { byCaller, byAgent };
+    usageBoard(rates = {}) {
+      const rows = db.prepare(`SELECT u.caller_id, u.caller_email, u.agent_slug,
+          u.minutes_billed, u.settlement_status, u.rate_usd, u.tokens_in,
+          u.tokens_out, u.cpu_ms, e.revenue_usd
+        FROM wanxing_usage u
+        LEFT JOIN wanxing_deployer_earnings e ON e.usage_id = u.id`).all();
+      const byCaller = new Map();
+      const byAgent = new Map();
+      const bump = (map, key, r, seed) => {
+        const a = map.get(key) ?? seed();
+        a.turns += 1;
+        a.minutes += Number(r.minutes_billed) || 0;
+        if (r.settlement_status === "pending") a.pending += 1;
+        if (r.settlement_status !== "waived") {
+          const usd = settledUsdFor(r, rates);
+          if (usd == null) a.unpriced += 1;
+          else a.usd += usd;
+        }
+        map.set(key, a);
+      };
+      for (const r of rows) {
+        bump(byCaller, r.caller_id, r, () => ({ callerId: r.caller_id, email: r.caller_email, turns: 0, minutes: 0, usd: 0, pending: 0, unpriced: 0 }));
+        bump(byAgent, r.agent_slug, r, () => ({ agent: r.agent_slug, turns: 0, minutes: 0, usd: 0, pending: 0, unpriced: 0 }));
+      }
+      const fin = (arr) => {
+        for (const a of arr) a.usd = Number(a.usd.toFixed(8));
+        return arr.sort((x, y) => y.usd - x.usd);
+      };
+      return { byCaller: fin([...byCaller.values()]), byAgent: fin([...byAgent.values()]) };
+    },
+    // Pending-settlement read (routes settlementPending): count + the SAME
+    // priced sum as the other two faces. Rows that cannot be priced (missing
+    // rate/field) are counted separately and never folded in as 0.
+    usagePendingUsd(rates = {}) {
+      const rows = this.usagePending();
+      let usd = 0;
+      let unpriced = 0;
+      for (const r of rows) {
+        const v = settledUsdFor(r, rates);
+        if (v == null) unpriced += 1;
+        else usd += v;
+      }
+      return { count: rows.length, usd: Number(usd.toFixed(8)), unpriced };
     },
 
     // ── Host allowance (D6) ─────────────────────────────────────────────────
