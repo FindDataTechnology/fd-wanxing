@@ -163,6 +163,9 @@ export function registerWanxingRoutes(app, {
       agentPath: d.agentPath,
       packId: d.packId,
       agentId: d.agentId,
+      // Owner of record (fix-wanxing-fleet-summary-scope): the fleet summary
+      // scopes a verified identity to the deployments it made.
+      deployedBy: d.deployedBy ?? null,
       // Published pack version — the catalog's `version` source
       // (root-cause-catalog-fanout): the registry entry's own version field is
       // stale for 24 of 45 entries while this matches metadata.packVersion

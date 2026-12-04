@@ -524,11 +524,30 @@ export function createSelfServiceFace({
     app.get("/api/wanxing/v1/console/fleet/summary", async (req, res) => {
       const who = await gate(req, res);
       if (!who) return;
-      if (who.ops) return res.status(403).json({ error: "the ops token carries no identity — the fleet summary is for a verified deployer" });
+      // Owner scoping (fix-wanxing-fleet-summary-scope): the deployments list
+      // has been owner-filtered since fix-fleet-scope-and-owner-gates; this
+      // endpoint leaked every agent's usage/allowance to any verified identity.
+      // The ops credential keeps the full view (it carries no actor).
+      let owned = null; // null = unrestricted (ops)
+      if (!who.ops) {
+        if (!listDeployments) return res.json({ agents: {} }); // no owner source ⇒ leak nothing
+        let rows;
+        try { rows = await listDeployments(); } catch (e) {
+          return res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: String(e?.message || e) } });
+        }
+        const email = String(who.email || "").toLowerCase();
+        owned = new Set(
+          rows.filter((d) => String(d.deployedBy || "").toLowerCase() === email).map((d) => d.slug),
+        );
+      }
       const usage = store.usageSummaryByAgent(undefined, usdRates);
       const agents = {};
-      for (const [slug, sum] of usage) agents[slug] = { ...sum };
+      for (const [slug, sum] of usage) {
+        if (owned && !owned.has(slug)) continue;
+        agents[slug] = { ...sum };
+      }
       for (const a of store.hostAllowanceList()) {
+        if (owned && !owned.has(a.slug)) continue;
         if (!agents[a.slug]) agents[a.slug] = { turns7d: 0, minutes30d: 0, usd30d: 0 };
         const used = store.hostAllowanceUsed(a.slug);
         agents[a.slug].allowance = {

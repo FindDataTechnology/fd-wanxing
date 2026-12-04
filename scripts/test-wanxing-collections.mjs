@@ -70,7 +70,7 @@ function stubFacet({ packs = [], deployReplyFor = null, browseFail = false } = {
   };
 }
 
-function harness({ facet, inService = [] }) {
+function harness({ facet, inService = [], deployments = null }) {
   const store = freshStore();
   const face = createSelfServiceFace({
     store,
@@ -82,7 +82,8 @@ function harness({ facet, inService = [] }) {
     requireToken: (req) => String(req.headers.authorization || "") === `Bearer ${OPS_TOKEN}`,
     env: { FACET_BASE_URL: facet.base, FACET_INTERNAL_TOKEN: "fit-secret", WANXING_WEB_BASE_URL: "https://wanxing.example" },
     fetchImpl: fetch,
-    listDeployments: async () => inService.map((packId) => ({ slug: `stub-${packId}`, agentPath: `/packs/${packId}/x`, packId })),
+    listDeployments: async () =>
+      deployments ?? inService.map((packId) => ({ slug: `stub-${packId}`, agentPath: `/packs/${packId}/x`, packId })),
     log: () => {},
   });
   const app = express();
@@ -339,10 +340,16 @@ test("share face: public only, no owner leak, entries resolved", async () => {
 
 test("fleet/summary: windowed aggregates + allowances, honest zeros, identity gate", async () => {
   const facet = await stubFacet({ packs: [pack("p1")] });
-  const h = await harness({ facet });
+  const h = await harness({ facet, deployments: [
+    { slug: "packs-p1-a1", agentPath: "/packs/p1/a1", packId: "p1", deployedBy: ALICE },
+    { slug: "packs-p1-a2", agentPath: "/packs/p1/a2", packId: "p1", deployedBy: ALICE },
+    { slug: "packs-px-quiet", agentPath: "/packs/px/quiet", packId: "px", deployedBy: ALICE },
+  ] });
   try {
     const ops = await h.call("/api/wanxing/v1/console/fleet/summary", { token: OPS_TOKEN });
-    assert.equal(ops.status, 403);
+    assert.equal(ops.status, 200, "ops keeps the full fleet view");
+    // An anonymous request (no identity) still refuses.
+    assert.equal((await h.call("/api/wanxing/v1/console/fleet/summary", { token: null })).status, 401);
 
     const now = Date.now();
     const insert = (slug, startedAt, minutes, rate, status = "settled") =>
@@ -378,6 +385,94 @@ test("fleet/summary: windowed aggregates + allowances, honest zeros, identity ga
     const r2 = await h.call("/api/wanxing/v1/console/fleet/summary");
     const quiet = r2.body.agents["packs-px-quiet"];
     assert.deepEqual([quiet.turns7d, quiet.minutes30d, quiet.usd30d], [0, 0, 0]);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("fleet/summary: a verified identity sees only its own agents (cross-tenant leak closed)", async () => {
+  const facet = await stubFacet({ packs: [pack("p1")] });
+  const h = await harness({ facet, deployments: [
+    { slug: "packs-alice-a", agentPath: "/packs/alice/a", packId: "pa", deployedBy: ALICE },
+    { slug: "packs-bob-b", agentPath: "/packs/bob/b", packId: "pb", deployedBy: BOB },
+    { slug: "packs-legacy-x", agentPath: "/packs/legacy/x", packId: "px", deployedBy: null },
+  ] });
+  const now = Date.now();
+  const row = (slug) => h.store.usageInsert({
+    id: `u_${slug}`, callerId: 1, callerEmail: "c@x", agentSlug: slug, idemKey: `k_${slug}`,
+    startedAt: now - 3600_000, endedAt: now, durationMs: 60_000, outcome: "ok",
+    minutesBilled: 5, rateUsd: 0.1, settlementStatus: "settled", settledAt: now,
+  });
+  row("packs-alice-a");
+  row("packs-bob-b");
+  row("packs-legacy-x");
+  h.store.hostAllowanceSet("packs-bob-b", 60, "ops");
+  h.store.hostAllowanceSet("packs-legacy-x", 30, "ops");
+  try {
+    const alice = await h.call("/api/wanxing/v1/console/fleet/summary");
+    assert.equal(alice.status, 200);
+    assert.deepEqual(Object.keys(alice.body.agents), ["packs-alice-a"], "Bob's slug and ownerless history are invisible to Alice");
+    assert.equal(alice.body.agents["packs-alice-a"].minutes30d, 5, "Alice's own numbers unchanged");
+
+    const bob = await h.call("/api/wanxing/v1/console/fleet/summary", { token: BOB_TOKEN });
+    assert.deepEqual(Object.keys(bob.body.agents), ["packs-bob-b"]);
+    assert.equal(bob.body.agents["packs-bob-b"].allowance.limitMinutes, 60);
+
+    const ops = await h.call("/api/wanxing/v1/console/fleet/summary", { token: OPS_TOKEN });
+    assert.deepEqual(Object.keys(ops.body.agents).sort(), ["packs-alice-a", "packs-bob-b", "packs-legacy-x"], "ops sees ownerless history too");
+
+    assert.equal((await h.call("/api/wanxing/v1/console/fleet/summary", { token: null })).status, 401);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+// ── fix-wanxing-cockpit-usd-semantics: charged vs list price ────────────────
+
+test("cockpit usd: chargedUsd counts real charges only; list value is labelled", async () => {
+  const facet = await stubFacet({ packs: [pack("p1")] });
+  const slugs = ["packs-plan", "packs-res", "packs-api", "packs-waived"];
+  const h = await harness({ facet, deployments: slugs.map((slug) => ({ slug, agentPath: `/${slug}/x`, packId: "p1", deployedBy: ALICE })) });
+  const now = Date.now();
+  const row = (slug, over) => h.store.usageInsert({
+    id: `u_${slug}`, callerId: 1, callerEmail: "c@x", agentSlug: slug, idemKey: `k_${slug}`,
+    startedAt: now - 3600_000, endedAt: now, durationMs: 60_000, outcome: "ok",
+    minutesBilled: 0, rateUsd: 0, settlementStatus: "settled", settledAt: now,
+    tokenRateUsd: 0, cpuRateUsd: 0, ...over,
+  });
+  try {
+    // Plan: 3 minutes at 0.1 is a list price, never a charge.
+    row("packs-plan", { settlementStatus: "settled", settler: "plan", minutesBilled: 3, rateUsd: 0.1 });
+    // Resource-only API turn: rate 0, 1000 tokens at 0.0001 = $0.10 actually charged.
+    row("packs-res", { channel: "api", settler: null, minutesBilled: 0, rateUsd: 0, tokensIn: 1000, tokensOut: 0, tokenRateUsd: 0.0001 });
+    // API turn with the frozen actual charge written by settlement.
+    row("packs-api", { channel: "api", settler: null, minutesBilled: 1, rateUsd: 0.1 });
+    h.store.usageSetCharged("u_packs-api", 0.25);
+    // Waived: neither caliber contributes.
+    row("packs-waived", { settlementStatus: "waived", outcome: "error", minutesBilled: 0, rateUsd: 0.1 });
+
+    const r = await h.call("/api/wanxing/v1/console/fleet/summary");
+    assert.equal(r.status, 200);
+    const plan = r.body.agents["packs-plan"];
+    assert.equal(plan.chargedUsd, 0, "plan minutes are not income");
+    assert.equal(plan.listValueUsd, 0.3, "but the list price is still visible");
+    assert.equal(plan.usd30d, 0.3, "legacy usd field remains the list alias");
+    assert.equal(plan.usd30dDeprecated, true);
+
+    assert.ok(Math.abs(r.body.agents["packs-res"].chargedUsd - 0.1) < 1e-9, "resource fee is real income");
+    assert.equal(r.body.agents["packs-res"].listValueUsd, 0.1);
+
+    assert.equal(r.body.agents["packs-api"].chargedUsd, 0.25, "actual deduction, not minutes×rate");
+    assert.equal(r.body.agents["packs-waived"].chargedUsd, 0);
+    assert.equal(r.body.agents["packs-waived"].listValueUsd, 0);
+
+    const board = h.store.usageBoard({});
+    const res = board.byAgent.find((a) => a.agent === "packs-res");
+    assert.ok(Math.abs(res.chargedUsd - 0.1) < 1e-9);
+    assert.equal(board.byAgent.find((a) => a.agent === "packs-plan").chargedUsd, 0);
+    assert.equal(board.byAgent.find((a) => a.agent === "packs-plan").usdDeprecated, true);
   } finally {
     await h.close();
     await facet.close();
