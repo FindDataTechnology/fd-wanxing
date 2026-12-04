@@ -13,6 +13,9 @@ import { SkeletonLines } from "../../components/Skeleton.jsx";
 // rides existing endpoints — this component is orchestration, not a new
 // engine. Draft state lives across steps; a refusal on the billing step
 // keeps everything entered (spec scenario).
+// Reopening the wizard must return to a clean first deployment: the mode back
+// to auto and the target unset, not just the key cleared.
+export const INITIAL_DEPLOY = { billingMode: "auto", target: "" };
 const RHYTHM_PRESETS = [
   { key: "none", label: "不设节奏（按需唤醒）" },
   { key: "15m", label: "每 15 分钟", entries: [{ every: "15m" }] },
@@ -40,7 +43,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
   const [cfg, setCfg] = useState({}); // agentId → { model, budget, rhythmKey, rhythmJson }
   const [billingKey, setBillingKey] = useState("");
   // auto = the platform mints one key per agent via 词元; manual = BYOK paste.
-  const [billingMode, setBillingMode] = useState("auto");
+  const [billingMode, setBillingMode] = useState(INITIAL_DEPLOY.billingMode);
   const [notifyChannel, setNotifyChannel] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -53,7 +56,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
   // of the deployer's paired desktop seats (ownership is re-verified
   // server-side; the seat grant rides the forward).
   const [seats, setSeats] = useState(null);
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useState(INITIAL_DEPLOY.target);
   useEffect(() => {
     (async () => {
       try {
@@ -79,6 +82,8 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
     setPicked(new Set());
     setCfg({});
     setBillingKey("");
+    setBillingMode(INITIAL_DEPLOY.billingMode);
+    setTarget(INITIAL_DEPLOY.target);
     setNotifyChannel("");
     setErr("");
     setResult(null);

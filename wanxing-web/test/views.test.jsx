@@ -905,3 +905,17 @@ test("detail view splits the error state from missing and offers retry", async (
   assert.ok(src.includes('data-testid="agent-detail-missing"'), "真不存在保留 missing 卡片");
 });
 
+// ── fix-deploy-wizard-reset-state ───────────────────────────────────────────
+// reset 必须回到干净初始态：billingMode=auto、target 空；只清 billingKey
+// 会让「手动键」后的按钮永久禁用、上一台桌面机位被静默沿用。
+test("wizard reset restores mode/target to the initial clean state (not only the key)", async () => {
+  const { INITIAL_DEPLOY } = await import("../src/views/console/DeployWizard.jsx");
+  assert.equal(INITIAL_DEPLOY.billingMode, "auto", "重开会话回到 auto");
+  assert.equal(INITIAL_DEPLOY.target, "", "重开会话不沿用上一机位");
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/views/console/DeployWizard.jsx", import.meta.url), "utf8");
+  const resetBody = src.slice(src.indexOf("const reset = () =>"), src.indexOf("const choosePack"));
+  assert.ok(resetBody.includes("setBillingMode(INITIAL_DEPLOY.billingMode)"), "reset 必须重置计费模式");
+  assert.ok(resetBody.includes("setTarget(INITIAL_DEPLOY.target)"), "reset 必须清空部署目标");
+});
+
