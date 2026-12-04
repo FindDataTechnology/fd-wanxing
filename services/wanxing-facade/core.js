@@ -278,9 +278,31 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       const row = store.requestGet(callerId, slug, idemKey);
       return { replayed: true, response: row?.response ? JSON.parse(row.response) : null };
     }
-    if (!store.requestStart(callerId, slug, idemKey, requestHash, taskId, contextId)) {
-      // Lost an insert race (only possible across processes; keep symmetric).
-      await Promise.resolve();
+    const claimed = store.requestStart(callerId, slug, idemKey, requestHash, taskId, contextId, cfg.idemWindowMs);
+    if (!claimed) {
+      // Lost the atomic claim: another process owns this key. Re-read the row
+      // it committed — the pre-check above may have run before that commit.
+      // Never execute a second time: a different body is a conflict, a
+      // same-body duplicate joins the owner's outcome (poll the ledger).
+      let row = store.requestGet(callerId, slug, idemKey);
+      if (row && row.request_hash && requestHash && row.request_hash !== requestHash) {
+        throw Object.assign(
+          new Error("this Idempotency-Key is bound to a different request body; mint a new key"),
+          { code: "IDEMPOTENCY_KEY_REUSE", status: 409 },
+        );
+      }
+      const deadline = Date.now() + 60_000;
+      while (row && row.state === "running" && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        row = store.requestGet(callerId, slug, idemKey);
+      }
+      if (row && row.state !== "running" && row.response) {
+        return { replayed: true, response: JSON.parse(row.response) };
+      }
+      throw Object.assign(
+        new Error("a turn for this Idempotency-Key is already in flight; retry shortly"),
+        { code: "TURN_IN_FLIGHT" },
+      );
     }
     const flight = (async () => {
       try {

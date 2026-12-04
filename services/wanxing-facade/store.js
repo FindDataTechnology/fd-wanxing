@@ -542,10 +542,13 @@ export function createWanxingStore({ file }) {
     requestGet(callerId, agentSlug, idemKey) {
       return db.prepare(`SELECT * FROM wanxing_requests WHERE caller_id = ? AND agent_slug = ? AND idem_key = ?`).get(callerId, agentSlug, idemKey) ?? null;
     },
-    requestStart(callerId, agentSlug, idemKey, requestHash = null, taskId = null, contextId = null) {
-      // Returns false when a row already exists (single-flight race loser).
-      // A lost race still backfills the hash when the winner predates
-      // fingerprinting (NULL = "first modern touch", treated as a match).
+    requestStart(callerId, agentSlug, idemKey, requestHash = null, taskId = null, contextId = null, windowMs = 0) {
+      // Returns true only when THIS caller now owns execution. The claim is
+      // one atomic statement, so two processes cannot both win: an ignored
+      // false (the old bug) meant both ran the turn, and the same-key
+      // different-body conflict never surfaced. A loser still backfills the
+      // hash when the winner predates fingerprinting (NULL = "first modern
+      // touch", treated as a match).
       //
       // `taskId` lands ON the insert, not in a follow-up UPDATE: the row is
       // the task's address, and a bind that runs before the row exists updates
@@ -553,30 +556,31 @@ export function createWanxingStore({ file }) {
       // looked up a task nobody had recorded).
       const res = db.prepare(`INSERT INTO wanxing_requests (caller_id, agent_slug, idem_key, state, created_at, request_hash, task_id, context_id) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
         ON CONFLICT DO NOTHING`).run(callerId, agentSlug, idemKey, now(), requestHash, taskId, contextId);
-      if (res.changes === 0) {
-        // A row left in `cancelled` is reopened by a NEW flight on the same
-        // key: the caller is retrying a call they stopped, and the ledger must
-        // follow the attempt that is actually running. Without this the
-        // finish-write guard (below) would keep the row cancelled while the
-        // retried turn answered — two sides disagreeing again, in reverse.
-        // The task address stays (one logical call, one address); only the
-        // attempt's state, body and window move.
-        db.prepare(`UPDATE wanxing_requests SET state = 'running', response = NULL, closed_at = NULL, created_at = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND state = 'cancelled'`)
-          .run(now(), callerId, agentSlug, idemKey);
-      }
-      if (res.changes === 0 && requestHash) {
+      if (res.changes === 1) return true;
+      // The row exists. Claim it only when this attempt is a REAL retry:
+      //   - a cancelled/errored attempt (the caller retried; the ledger must
+      //     follow the attempt actually running, or the finish-write guard and
+      //     the retried turn disagree — two sides, two states);
+      //   - the heal case: a done row with no fingerprint meeting a
+      //     fingerprint-bearing retry (it cannot be trusted to match);
+      //   - a row past the replay window (treated as absent).
+      // A running row, or an in-window done row, stays with its owner.
+      const claim = db.prepare(`UPDATE wanxing_requests SET state = 'running', response = NULL, closed_at = NULL, created_at = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND (state IN ('cancelled', 'error') OR (state = 'done' AND request_hash IS NULL AND ? IS NOT NULL) OR (? > 0 AND created_at <= ?))`)
+        .run(now(), callerId, agentSlug, idemKey, requestHash, windowMs, now() - windowMs);
+      if (claim.changes === 1) return true;
+      if (requestHash) {
         db.prepare(`UPDATE wanxing_requests SET request_hash = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND request_hash IS NULL`)
           .run(requestHash, callerId, agentSlug, idemKey);
       }
-      if (res.changes === 0 && taskId) {
+      if (taskId) {
         db.prepare(`UPDATE wanxing_requests SET task_id = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND task_id IS NULL`)
           .run(String(taskId), callerId, agentSlug, idemKey);
       }
-      if (res.changes === 0 && contextId) {
+      if (contextId) {
         db.prepare(`UPDATE wanxing_requests SET context_id = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND context_id IS NULL`)
           .run(String(contextId), callerId, agentSlug, idemKey);
       }
-      return res.changes === 1;
+      return false;
     },
     requestFinish(callerId, agentSlug, idemKey, state, response, requestHash = null) {
       // A cancelled row is already terminal and MUST NOT be rewritten by the

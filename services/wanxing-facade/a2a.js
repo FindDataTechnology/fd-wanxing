@@ -374,6 +374,9 @@ export function createA2aFace({
   tokenRateUsd = null, // number | null: the model pass-through rate (USD/token); 0 = included in the minute price (wanxing resource billing)
   cpuRateUsd = null, // number | null: compute pass-through rate (USD/CPU-second) (cloud-style billing)
   upstreamFetch = fetch, // injection seam for tests
+  // A peer that never terminates an SSE event would grow the parse buffer
+  // without bound (OOM). Cap it; on overflow drop the stream and bill error.
+  sseBufferMaxBytes = Number(process.env.WANXING_SSE_BUFFER_MAX_BYTES) || 4 * 1024 * 1024,
   // Curation + activity signals for the catalog (add-catalog-facets):
   // packsBrowseFetch returns the facet packs browse rows ({id, category,
   // featured} among others); usageTurnsByAgent(sinceMs) returns a Map
@@ -1754,6 +1757,8 @@ export function createA2aFace({
           // anywhere, and a frame judged half-seen loses the error flag (a
           // failed turn billed as ok) or the usage echo (tokens NULL).
           let eventBuffer = "";
+          let eventBytes = 0;
+          let overflowed = false;
           const handleEvent = (event) => {
             if (/^event:\s*error\s*$/m.test(event)) outcome = "error";
             if (/^event:\s*message\s*$/m.test(event)) {
@@ -1777,17 +1782,29 @@ export function createA2aFace({
               const frame = decoder.decode(value, { stream: true });
               res.write(frame);
               eventBuffer += frame;
+              eventBytes += Buffer.byteLength(frame);
               let boundary;
               while ((boundary = eventBuffer.match(/\r?\n\r?\n/))) {
                 const event = eventBuffer.slice(0, boundary.index);
                 eventBuffer = eventBuffer.slice(boundary.index + boundary[0].length);
+                eventBytes -= Buffer.byteLength(event) + Buffer.byteLength(boundary[0]);
                 if (event.trim()) handleEvent(event);
+              }
+              if (eventBytes > sseBufferMaxBytes) {
+                // Unterminated event past the cap: stop reading, drop the
+                // partial frame, and record an error turn (never billed ok).
+                overflowed = true;
+                outcome = "error";
+                eventBuffer = "";
+                try { await reader.cancel(); } catch { /* upstream already gone */ }
+                break;
               }
             }
             eventBuffer += decoder.decode();
             // A final event without the spec's blank-line terminator still
-            // carries the runner's last word — do not drop it.
-            if (eventBuffer.trim()) handleEvent(eventBuffer);
+            // carries the runner's last word — do not drop it. An overflowed
+            // buffer is already discarded, so nothing is parsed from it.
+            if (!overflowed && eventBuffer.trim()) handleEvent(eventBuffer);
           } catch {
             outcome = "error";
           } finally {

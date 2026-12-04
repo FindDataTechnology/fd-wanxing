@@ -265,6 +265,52 @@ test("2.3 concurrent duplicates join one flight", async () => {
   assert.deepEqual(a.response, b.response);
 });
 
+test("2.3c atomic claim: same key + different bodies across processes => one exec, the other 409", async () => {
+  // Two cores over one store = two processes (the in-process `flights` map is
+  // per-core). The defect lives in the interleaving where the racing request
+  // reads the ledger BEFORE the winner's row commits: its pre-check sees
+  // nothing, the atomic insert then loses. Simulate that stale read once; the
+  // post-loss re-read sees the committed row.
+  const base = freshStore();
+  let staleRead = true;
+  const storeB = { ...base, requestGet: (...args) => { if (staleRead) { staleRead = false; return null; } return base.requestGet(...args); } };
+  const coreA = createWanxingCore({ store: base, sub2api: stubSub2api() });
+  const coreB = createWanxingCore({ store: storeB, sub2api: stubSub2api() });
+  let execs = 0;
+  const slow = (tag) => async () => {
+    execs += 1;
+    await new Promise((r) => setTimeout(r, 40));
+    return { response: { ok: tag } };
+  };
+  const results = await Promise.allSettled([
+    coreA.idempotentSend({ callerId: 7, slug: "a", idemKey: "race", requestHash: "fp-A", exec: slow("A") }),
+    coreB.idempotentSend({ callerId: 7, slug: "a", idemKey: "race", requestHash: "fp-B", exec: slow("B") }),
+  ]);
+  assert.equal(execs, 1, "a key claimed by one process must never execute again in another");
+  const rejected = results.filter((r) => r.status === "rejected");
+  assert.equal(rejected.length, 1, "the different body is refused, not silently replayed");
+  assert.equal(rejected[0].reason.code, "IDEMPOTENCY_KEY_REUSE");
+  assert.equal(rejected[0].reason.status, 409);
+});
+
+test("2.3d atomic claim: same key + same body across processes => one exec, both replay", async () => {
+  const store = freshStore();
+  const coreA = createWanxingCore({ store, sub2api: stubSub2api() });
+  const coreB = createWanxingCore({ store, sub2api: stubSub2api() });
+  let execs = 0;
+  const slow = async () => {
+    execs += 1;
+    await new Promise((r) => setTimeout(r, 40));
+    return { response: { ok: "same" } };
+  };
+  const [a, b] = await Promise.all([
+    coreA.idempotentSend({ callerId: 7, slug: "a", idemKey: "race2", requestHash: "fp", exec: slow }),
+    coreB.idempotentSend({ callerId: 7, slug: "a", idemKey: "race2", requestHash: "fp", exec: slow }),
+  ]);
+  assert.equal(execs, 1, "the duplicate must join the owner's turn, not run it again");
+  assert.deepEqual(a.response, b.response);
+});
+
 test("2.3 a failed exec records the error and does NOT replay it — the retry re-executes (unify-wanxing-a2a-face 2.1: paas D1 backport)", async () => {
   const core = createWanxingCore({ store: freshStore(), sub2api: stubSub2api() });
   let attempts = 0;
@@ -520,7 +566,7 @@ test("5.1 the usage board aggregates by caller and by agent", async () => {
 
 // ── Task 3.x: the A2A face against a listening app ───────────────────────────
 
-function faceHarness({ entry, upstream, sub = stubSub2api(), store = freshStore(), seat = null } = {}) {
+function faceHarness({ entry, upstream, sub = stubSub2api(), store = freshStore(), seat = null, sseBufferMaxBytes = undefined } = {}) {
   const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100 } });
   const upstreamCalls = [];
   const defaultEntry = {
@@ -548,6 +594,7 @@ function faceHarness({ entry, upstream, sub = stubSub2api(), store = freshStore(
       upstreamCalls.push({ url, init });
       return upstream(init);
     },
+    sseBufferMaxBytes,
   });
   const app = express();
   face.register(app);
@@ -848,6 +895,33 @@ test("3.1 stream: a usage event split across chunks still records tokens", async
   const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
   assert.equal(row.tokens_in, 11, "usage from a split event must not be lost");
   assert.equal(row.tokens_out, 7);
+  await h.close();
+});
+
+test("3.1 stream: an unterminated stream is cut at the byte cap and billed as error", async () => {
+  // A peer that never emits the SSE blank-line boundary used to grow the
+  // event buffer without bound. Cap it, drop the stream, and never bill the
+  // truncated turn as ok.
+  const chunk = "data: " + "x".repeat(28) + "\n"; // 35 bytes, no \n\n
+  const stream = new ReadableStream({
+    start(c) {
+      for (let i = 0; i < 40; i += 1) c.enqueue(new TextEncoder().encode(chunk));
+      c.close();
+    },
+  });
+  const h = faceHarness({
+    upstream: async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+    sseBufferMaxBytes: 64,
+  });
+  const r = await fetch(h.base + "/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer sk-good" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "message/stream", params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } } }),
+  });
+  assert.equal(r.status, 200);
+  await r.text();
+  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+  assert.equal(row.outcome, "error", "an unterminated stream past the cap is cut and not billed as ok");
   await h.close();
 });
 
