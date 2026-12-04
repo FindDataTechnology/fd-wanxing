@@ -129,6 +129,11 @@ export function createWanxingStore({ file }) {
   if (!db.prepare(`SELECT 1 FROM pragma_table_info('wanxing_requests') WHERE name = 'closed_at'`).get()) {
     db.exec(`ALTER TABLE wanxing_requests ADD COLUMN closed_at INTEGER`);
   }
+  // The context the turn ran under, so `tasks/get` can answer the A2A-standard
+  // `contextId` (fix-a2a-wire-shape) without re-deriving it from the key.
+  if (!db.prepare(`SELECT 1 FROM pragma_table_info('wanxing_requests') WHERE name = 'context_id'`).get()) {
+    db.exec(`ALTER TABLE wanxing_requests ADD COLUMN context_id TEXT`);
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_wanxing_requests_task ON wanxing_requests(task_id)`);
 
   // The external usage ledger — v1's authoritative record (spec:
@@ -493,7 +498,7 @@ export function createWanxingStore({ file }) {
     requestGet(callerId, agentSlug, idemKey) {
       return db.prepare(`SELECT * FROM wanxing_requests WHERE caller_id = ? AND agent_slug = ? AND idem_key = ?`).get(callerId, agentSlug, idemKey) ?? null;
     },
-    requestStart(callerId, agentSlug, idemKey, requestHash = null, taskId = null) {
+    requestStart(callerId, agentSlug, idemKey, requestHash = null, taskId = null, contextId = null) {
       // Returns false when a row already exists (single-flight race loser).
       // A lost race still backfills the hash when the winner predates
       // fingerprinting (NULL = "first modern touch", treated as a match).
@@ -502,8 +507,8 @@ export function createWanxingStore({ file }) {
       // the task's address, and a bind that runs before the row exists updates
       // zero rows and silently drops the id (measured here: a cancel then
       // looked up a task nobody had recorded).
-      const res = db.prepare(`INSERT INTO wanxing_requests (caller_id, agent_slug, idem_key, state, created_at, request_hash, task_id) VALUES (?, ?, ?, 'running', ?, ?, ?)
-        ON CONFLICT DO NOTHING`).run(callerId, agentSlug, idemKey, now(), requestHash, taskId);
+      const res = db.prepare(`INSERT INTO wanxing_requests (caller_id, agent_slug, idem_key, state, created_at, request_hash, task_id, context_id) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
+        ON CONFLICT DO NOTHING`).run(callerId, agentSlug, idemKey, now(), requestHash, taskId, contextId);
       if (res.changes === 0) {
         // A row left in `cancelled` is reopened by a NEW flight on the same
         // key: the caller is retrying a call they stopped, and the ledger must
@@ -522,6 +527,10 @@ export function createWanxingStore({ file }) {
       if (res.changes === 0 && taskId) {
         db.prepare(`UPDATE wanxing_requests SET task_id = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND task_id IS NULL`)
           .run(String(taskId), callerId, agentSlug, idemKey);
+      }
+      if (res.changes === 0 && contextId) {
+        db.prepare(`UPDATE wanxing_requests SET context_id = ? WHERE caller_id = ? AND agent_slug = ? AND idem_key = ? AND context_id IS NULL`)
+          .run(String(contextId), callerId, agentSlug, idemKey);
       }
       return res.changes === 1;
     },

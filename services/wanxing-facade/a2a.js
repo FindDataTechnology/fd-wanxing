@@ -45,6 +45,29 @@ function safeParse(s) {
     return null;
   }
 }
+
+// ── A2A standard outbound shape (fix-a2a-wire-shape) ────────────────────────
+//
+// Internally a task state is done/error/cancelled/running; the A2A wire
+// vocabulary is completed/failed/canceled/working (plus unknown). Map at the
+// EDGE only — storage keeps its own words. Legacy snake fields are retained
+// beside the standard ones so existing clients do not regress.
+const A2A_STATE = { done: "completed", error: "failed", cancelled: "canceled", running: "working", unknown: "unknown" };
+
+export function a2aTaskState(state) {
+  return A2A_STATE[state] ?? "unknown";
+}
+
+/** Add camelCase `messageId`/`contextId` beside the runner's snake fields. */
+function withA2aMessageFields(response) {
+  const r = response?.result;
+  if (!r || typeof r !== "object" || Array.isArray(r)) return response;
+  const add = {};
+  if (r.messageId == null && r.message_id) add.messageId = r.message_id;
+  if (r.contextId == null && r.context_id) add.contextId = r.context_id;
+  return Object.keys(add).length ? { ...response, result: { ...r, ...add } } : response;
+}
+
 const EXTERNAL_CONTEXT_PREFIX = "wx:"; // the runner's reap pass keys on this (design D10)
 
 const textOf = (message) => {
@@ -168,12 +191,9 @@ export function cancelRelayOutcome(doc) {
   return "unknown";
 }
 
-// Context derivation: caller-supplied context_id passes through untouched; a
-// send without one gets a fresh external context derived from the idempotency
-// key (stable across replays — a replayed request resumes the same context),
-// a stream without one gets a one-shot context. All derived ids carry the
-// external prefix so the runner can reap them. A caller's reap-window
-// preference (add-caller-preferences) rides IN the derived id as
+// Context derivation (see contextIdFor below for the caller-scoping rule). All
+// external ids carry the `wx:` prefix so the runner reaps them. A caller's
+// reap-window preference (add-caller-preferences) rides IN the derived id as
 // `<minutes>x-` — the runner's reap pass resolves the per-session TTL from
 // the identifier itself (encodeReapWindow/parseReapWindow below, mirrored
 // runner-side; `x` cannot occur in the hex digest, so the segment is
@@ -190,13 +210,49 @@ export function parseReapWindow(value) {
   return m ? Number(m[1]) : null;
 }
 
-export function contextIdFor(message, idemKey, reapMinutes = null) {
+// A caller's opaque namespace tag for context ids. Hex so it can never be
+// mistaken for the `<minutes>x` reap-window segment (which is digits + `x`).
+export function callerContextTag(callerId) {
+  return sha256(`caller|${callerId}`).slice(0, 16);
+}
+
+// Is `contextId` already scoped to `tag`? Strip the external prefix and an
+// optional reap-window segment, then require the caller tag as the next part.
+function isOwnScoped(contextId, tag) {
+  const body = String(contextId).replace(/^wx:/, "").replace(/^\d{1,6}x-/, "");
+  return body.startsWith(`${tag}-`);
+}
+
+// Context derivation — SCOPED BY CALLER (fix-a2a-context-caller-scoping).
+//
+// The context id becomes the runner's real session name (`sessionKeyFor`), so
+// it is a tenancy boundary: two callers must never land in one session. Both
+// the derived ids and any caller-supplied `context_id` carry `wx:<tag>-…`
+// where `tag` is derived from the authenticated caller. A supplied id that is
+// not already in THIS caller's namespace is re-scoped into it — an id handed
+// over by another tenant therefore opens a fresh, empty session rather than
+// theirs. Same caller + agent + key still derives the SAME id, so replay
+// continuity holds (task 3.1 negative case).
+//
+// A caller's reap-window preference still rides as `<minutes>x-` right after
+// `wx:`; the runner's mirrored parser and reap pass are unchanged.
+export function contextIdFor(message, idemKey, reapMinutes, { callerId, slug } = {}) {
+  if (callerId == null) throw new Error("contextIdFor requires a caller scope");
+  const tag = callerContextTag(callerId);
   const supplied = message?.context_id ?? message?.contextId ?? null;
-  if (supplied) return String(supplied);
   const seg = encodeReapWindow(reapMinutes);
   const prefix = `${EXTERNAL_CONTEXT_PREFIX}${seg ? `${seg}-` : ""}`;
-  if (idemKey) return `${prefix}${sha256(idemKey).slice(0, 16)}`;
-  return `${prefix}${randomBytes(8).toString("hex")}`;
+  if (supplied) {
+    const s = String(supplied);
+    if (isOwnScoped(s, tag)) return s;
+    // Foreign (or legacy bare) id: re-scope under this caller, keeping any
+    // reap window it carried. Never pass a foreign session name through.
+    const sSeg = encodeReapWindow(parseReapWindow(s));
+    const sPrefix = `${EXTERNAL_CONTEXT_PREFIX}${sSeg ? `${sSeg}-` : ""}`;
+    return `${sPrefix}${tag}-${sha256(`${slug ?? ""}|${s}`).slice(0, 16)}`;
+  }
+  if (idemKey) return `${prefix}${tag}-${sha256(`${slug ?? ""}|${idemKey}`).slice(0, 16)}`;
+  return `${prefix}${tag}-${randomBytes(8).toString("hex")}`;
 }
 
 // The cluster index entry of one pack (add-cluster-catalog-grouping): null
@@ -983,7 +1039,7 @@ export function createA2aFace({
   // outcome, and the finish/exit semantics by slot ownership. A flight error
   // is RETURNED as the JSON-RPC error response, never thrown — the route and
   // the cluster face render it identically either way.
-  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
+  const runSendFlight = async ({ caller, slug, state, text, contextId, idemKey, ledgerKey = idemKey, requestHash = null, taskId = null, startedAt, rpcId = null, holdsSlot, clusterTurnId = null, exec = null, timeoutMs = null, artifacts = [] }) => {
     const body = JSON.stringify({
       jsonrpc: "2.0",
       id: rpcId,
@@ -1031,9 +1087,10 @@ export function createA2aFace({
       const out = await core.idempotentSend({
         callerId: caller.userId,
         slug,
-        idemKey,
+        idemKey: ledgerKey,
         requestHash,
         taskId,
+        contextId,
         exec: exec ?? forward,
       });
       // message/send: replay/join land here without a slot of their own —
@@ -1417,18 +1474,46 @@ export function createA2aFace({
           return res.status(200).json({
             jsonrpc: "2.0",
             id: id ?? null,
-            result: { task_id: taskId, state: "unknown", note: "this caller has no task with that id for this agent" },
+            // A2A-standard shape (tasks/get expects {id, status:{state}}) with
+            // the legacy flat fields kept as extensions.
+            result: { kind: "task", id: taskId, status: { state: "unknown" }, task_id: taskId, state: "unknown", note: "this caller has no task with that id for this agent" },
           });
         }
-        const describe = (r) => ({
-          task_id: r.task_id,
-          state: r.state === "done" ? "done" : r.state === "error" ? "error" : r.state === "cancelled" ? "cancelled" : "running",
-          opened_at: r.created_at,
-          closed_at: r.closed_at ?? null,
-          ...(r.state === "done" && r.response ? { result: safeParse(r.response) } : {}),
-        });
+        const describe = (r) => {
+          const legacyState = r.state === "done" ? "done" : r.state === "error" ? "error" : r.state === "cancelled" ? "cancelled" : "running";
+          return {
+            // A2A-standard task shape.
+            kind: "task",
+            id: r.task_id,
+            ...(r.context_id ? { contextId: r.context_id } : {}),
+            status: { state: a2aTaskState(legacyState) },
+            // Extensions (internal vocabulary retained for existing clients).
+            task_id: r.task_id,
+            state: legacyState,
+            opened_at: r.created_at,
+            closed_at: r.closed_at ?? null,
+            ...(r.state === "done" && r.response ? { result: safeParse(r.response) } : {}),
+          };
+        };
         if (method === "tasks/get") {
-          return res.status(200).json({ jsonrpc: "2.0", id: id ?? null, result: describe(row) });
+          const described = describe(row);
+          // Desktop seat: the ledger row proves ownership; join its mailbox row
+          // so an external sk- caller can actually retrieve the seat's result
+          // (fix-a2a-task-address-lifecycle 2.2). The mailbox truth supersedes
+          // the queued-ack the send returned.
+          const seat = core.taskSeat({ taskId });
+          if (seat) {
+            const done = seat.status === "done";
+            described.seat = {
+              status: seat.status,
+              result: seat.ok === 1 ? seat.result_text : null,
+              error: seat.ok === 0 ? seat.result_text : null,
+            };
+            const seatState = !done ? "working" : seat.ok === 1 ? "completed" : "failed";
+            described.status = { state: seatState };
+            described.state = !done ? "running" : seat.ok === 1 ? "done" : "error";
+          }
+          return res.status(200).json({ jsonrpc: "2.0", id: id ?? null, result: described });
         }
         if (method === "tasks/cancel") {
           if (row.state !== "running") {
@@ -1529,12 +1614,17 @@ export function createA2aFace({
       // — the JSON-RPC `id` is transport (a network retry regenerates it) and
       // carries no request identity. contextId is derived below from the same
       // inputs, so the fingerprint and the flight body can never disagree.
-      const contextId = contextIdFor(message, idemKey, getReapWindow ? getReapWindow(caller, slug) : null);
+      const contextId = contextIdFor(message, idemKey, getReapWindow ? getReapWindow(caller, slug) : null, { callerId: caller.userId, slug });
       // Task handle (a2a-task-handle 4.2/4.3): the address exists at ACCEPT.
       // Derived from the idempotency key when there is one (so a replay keeps
       // it) and minted otherwise. Bound write-once to the ledger row BEFORE the
       // flight so a `tasks/get` arriving mid-turn finds a real address.
       const taskId = idemKey ? `t-${sha256(`task|${caller.userId}|${slug}|${idemKey}`).slice(0, 24)}` : `t-${sha256(`anon|${caller.userId}|${slug}|${Date.now()}|${Math.random()}`).slice(0, 24)}`;
+      // The ledger key for a NO-Key send: a per-call synthetic key so the row
+      // is still created (and addressable by task id) without pretending the
+      // turn is idempotent — `idempotencyState` only treats real keys as
+      // replayable (fix-a2a-task-address-lifecycle 1.1).
+      const ledgerKey = idemKey ?? (taskId ? `#task:${taskId}` : null);
       // The id is bound by the flight's own `requestStart` (row creation).
       // Binding before that updates zero rows — a silent drop that made a
       // cancel look up a task nobody had recorded.
@@ -1598,16 +1688,28 @@ export function createA2aFace({
 
       try {
         if (method === "message/stream") {
+          // Streams never replay, but the task address must still resolve: a
+          // synthetic per-call ledger key registers a running row, the id is
+          // forwarded so BOTH sides name the same task, and the row closes
+          // with the stream's true outcome (fix-a2a-task-address-lifecycle 1.2).
+          const streamKey = `#stream:${taskId}`;
+          core.taskStart({ callerId: caller.userId, slug, ledgerKey: streamKey, taskId, contextId });
+          const settleStream = (outcome) => core.taskFinish({
+            callerId: caller.userId, slug, ledgerKey: streamKey,
+            state: outcome === "error" ? "error" : "done",
+            response: { jsonrpc: "2.0", id, result: { task_id: taskId, state: outcome === "error" ? "error" : "done" } },
+          });
           // Raw SSE passthrough: frames flow unmodified; the ledger closes
           // when the upstream stream ends (done or error).
           const upstream = await upstreamFetch(config.agentUrlFor(state.agentPath), {
             method: "POST",
-            headers: { ...forwardHeaders(), "Content-Type": "application/json" },
+            headers: { ...forwardHeaders(), "Content-Type": "application/json", ...(taskId ? { "x-task-id": taskId } : {}) },
             body: rpcBody("message/stream"),
           });
           const ctype = upstream.headers.get("content-type") || "";
           if (!upstream.ok || !ctype.includes("text/event-stream")) {
             const body = await upstream.text().catch(() => "");
+            settleStream("error");
             finish("error");
             return res.status(502).json({ error: { code: "UPSTREAM_FAILED", message: `agent route refused the turn: ${body.slice(0, 200) || upstream.status}` } });
           }
@@ -1636,6 +1738,7 @@ export function createA2aFace({
             outcome = "error";
           } finally {
             res.end();
+            settleStream(outcome);
             finish(outcome, streamUsage);
           }
           return;
@@ -1665,7 +1768,11 @@ export function createA2aFace({
             }
           : null;
         const out = await runSendFlight({
-          caller, slug, state, text, contextId, idemKey, taskId, requestHash, startedAt, rpcId: id, holdsSlot, exec: mailboxExec, artifacts,
+          caller, slug, state, text, contextId, idemKey, ledgerKey, requestHash, startedAt, rpcId: id, holdsSlot, exec: mailboxExec, artifacts,
+          // A seat mints its own (mailbox ULID) address inside exec, so the
+          // ledger row must NOT pre-bind the facade's `t-…`; bind the ULID
+          // after the deposit instead.
+          taskId: seatRunnerId ? null : taskId,
           // The public/pack send path used to pass NO budget at all, so the
           // turn died on undici's 300 s default and was reported as -32032.
           // The budget is the turn's own (WANXING_TURN_TIMEOUT_MS).
@@ -1673,10 +1780,19 @@ export function createA2aFace({
         });
         // A replay/join leaves without recording anything of its own.
         if (out.replayed) exitReadonly();
+        // Seat: the address the caller and the mailbox hold is the ULID. Bind
+        // it to the ledger row so `tasks/get` resolves it (fix-a2a-task-
+        // address-lifecycle 2.1).
+        if (seatRunnerId) {
+          const ulid = out.response?.result?.task_id;
+          if (ulid) core.taskBind({ callerId: caller.userId, slug, idemKey: ledgerKey, taskId: ulid });
+        }
         // The address rides the answer on BOTH the fresh and the replayed
         // paths — a caller must never have to guess the id of the call they
         // just made, and a replay must address the SAME task (spec 4.3).
-        res.status(200).json(withTaskId(out.response, taskId));
+        // Standard camelCase message fields ride alongside the legacy snake
+        // ones (fix-a2a-wire-shape 1.2).
+        res.status(200).json(withA2aMessageFields(withTaskId(out.response, seatRunnerId ? null : taskId)));
       } catch (e) {
         // Key reuse is an admission refusal, not a turn outcome (paas
         // fix-agent-serving-stability D2): HTTP 409 like TURN_IN_FLIGHT, no

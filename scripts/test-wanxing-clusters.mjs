@@ -678,7 +678,16 @@ test("B contexts: a caller's context_id continues every member conversation", as
     assert.equal(r.status, 200);
     assert.equal(r.body.result.message.metadata.cluster.members.length >= 2, true);
     const ctxs = h.upstream.calls.map((c) => c.body.params.message.context_id).sort();
-    assert.deepEqual(ctxs, ["wx:ctx-42--a", "wx:ctx-42--b"]);
+    // A supplied context is re-scoped into the caller's namespace
+    // (fix-a2a-context-caller-scoping), so it is NOT the raw passthrough — but
+    // every member shares ONE base, which is what "continues the conversation"
+    // means here.
+    assert.equal(ctxs.length, 2);
+    const bases = ctxs.map((c) => c.replace(/--[ab]$/, ""));
+    assert.equal(bases[0], bases[1], "all members derive from one caller-scoped base");
+    assert.notEqual(bases[0], "wx:ctx-42", "a bare supplied id is not trusted as-is");
+    assert.match(ctxs[0], /^wx:[0-9a-f]{16}-[0-9a-f]{16}--a$/);
+    assert.match(ctxs[1], /^wx:[0-9a-f]{16}-[0-9a-f]{16}--b$/);
   } finally {
     await h.close();
   }

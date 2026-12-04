@@ -208,7 +208,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
   // Concurrent duplicates join the single in-process flight. The ledger row
   // is written before execution, so a crash mid-turn still leaves `running` —
   // treated as absent after the window, never replayed half-done.
-  async function idempotentSend({ callerId, slug, idemKey, requestHash = null, taskId = null, exec }) {
+  async function idempotentSend({ callerId, slug, idemKey, requestHash = null, taskId = null, contextId = null, exec }) {
     if (!idemKey) return { replayed: false, ...(await exec()) };
     const existing = store.requestGet(callerId, slug, idemKey);
     const inWindow = existing && Date.now() - existing.created_at < cfg.idemWindowMs;
@@ -232,7 +232,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       const row = store.requestGet(callerId, slug, idemKey);
       return { replayed: true, response: row?.response ? JSON.parse(row.response) : null };
     }
-    if (!store.requestStart(callerId, slug, idemKey, requestHash, taskId)) {
+    if (!store.requestStart(callerId, slug, idemKey, requestHash, taskId, contextId)) {
       // Lost an insert race (only possible across processes; keep symmetric).
       await Promise.resolve();
     }
@@ -638,12 +638,36 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     return store.taskBind(callerId, slug, idemKey, taskId);
   }
 
+  /**
+   * Register an address that did NOT go through the idempotency ledger (the
+   * `message/stream` lane never replays). `ledgerKey` is a synthetic,
+   * per-call key so the row is addressable by task id but never collides with
+   * a caller Idempotency-Key.
+   */
+  function taskStart({ callerId, slug, ledgerKey, taskId, contextId = null }) {
+    return store.requestStart(callerId, slug, ledgerKey, null, taskId, contextId);
+  }
+
+  /** Close a stream-registered row with the turn's true terminal state. */
+  function taskFinish({ callerId, slug, ledgerKey, state, response = null }) {
+    return store.requestFinish(callerId, slug, ledgerKey, state, response == null ? null : JSON.stringify(response));
+  }
+
   /** Scope check happens HERE: a caller may only address their own tasks. */
   function taskLookup({ callerId, slug, taskId }) {
     const row = store.requestByTask(taskId);
     if (!row) return null;
     if (Number(row.caller_id) !== Number(callerId) || row.agent_slug !== slug) return null;
     return { ...row, task_id: row.task_id };
+  }
+
+  /**
+   * The seat mailbox row for a task id, if any. Callers MUST gate this behind
+   * taskLookup (the ledger row proves ownership); a mailbox row alone is not
+   * caller-scoped.
+   */
+  function taskSeat({ taskId }) {
+    return store.mailboxGet(taskId);
   }
 
   /**
@@ -663,8 +687,13 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       stopped = "error";
     }
     if (stopped === "unsupported") return { stopped: "unsupported", row };
-    if (stopped !== "cancelled" && stopped !== "not-running") {
-      return { stopped: stopped === "error" ? "error" : "unknown", row };
+    // ONLY a confirmed stop lands `cancelled`. `not-running` means the runner
+    // no longer has the turn — it may have FINISHED, not stopped; writing
+    // `cancelled` there rewrote a completed row and then blocked the flight's
+    // own terminal write (fix-a2a-task-address-lifecycle 3.1). Leave it to the
+    // flight to record what actually happened.
+    if (stopped !== "cancelled") {
+      return { stopped: stopped === "error" ? "error" : stopped === "not-running" ? "not-running" : "unknown", row: store.requestByTask(taskId) };
     }
     store.taskCancel(taskId);
     return { stopped, row: store.requestByTask(taskId) };
@@ -680,7 +709,10 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
     idempotentSend,
     idempotencyState,
     taskBind,
+    taskStart,
+    taskFinish,
     taskLookup,
+    taskSeat,
     taskCancel,
     recordUsage,
     trySettle,

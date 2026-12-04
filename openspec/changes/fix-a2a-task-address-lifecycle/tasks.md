@@ -2,20 +2,20 @@
 
 ## 1. task 行与幂等解耦
 
-- [ ] 1.1 `core.js` 的 `idempotentSend`/`exec`：无 `idemKey` 的 send 也建/登记 `wanxing_requests` 行（taskId 主键），终态写回。验证：无 Key 的 send 返回的 task_id 可被 `tasks/get` 查到、可 `tasks/cancel`。
-- [ ] 1.2 `a2a.js` stream 分支：转发并登记 `x-task-id`；`done` 帧的 id 与 ledger 一致。验证：stream 后 `tasks/get` 命中、可取消。
+- [x] 1.1 `core.js` 的 `idempotentSend`/`exec`：无 `idemKey` 的 send 用 per-call 合成 ledger key（`#task:<taskId>`）也建/登记 `wanxing_requests` 行（taskId 落行），终态写回。验证：无 Key 的 send 返回的 task_id 可被 `tasks/get` 查到（"FIX #2 a no-Key send…"）。
+- [x] 1.2 `a2a.js` stream 分支：转发 `x-task-id` 并登记 running 行（`core.taskStart`），stream 结束按真实 outcome 关闭（`core.taskFinish`）。验证：stream 后 `tasks/get` 命中（"FIX #2 message/stream forwards x-task-id…"）。
 
 ## 2. seat 绑定
 
-- [ ] 2.1 `mailbox.js`/ledger：座位 mailbox ULID 绑进 `wanxing_requests`（`taskBind`），`tasks/get` 能命中。验证：seat 回合返回的 task_id 可查。
-- [ ] 2.2 给 A2A 调用者一个按 caller 作用域的 mailbox 结果读面（非 console 身份也可取回）。验证：外部 sk- 调用者可取回座位结果。
+- [x] 2.1 seat 回合：门面先不绑 `t-…`（`taskId: null`），入队拿到 mailbox ULID 后 `core.taskBind` 绑进 ledger，`tasks/get` 以 ULID 命中。验证：seat 返回的 task_id 可查（"FIX #2 a desktop seat's mailbox ULID…"）。
+- [x] 2.2 按 caller 作用域的 mailbox 结果读面：`tasks/get` 在 ledger 归属校验通过后 join mailbox 行（`core.taskSeat`），把 `seat.status/result/error` 与标准 `status.state` 回给调用者。验证：外部 sk- 调用者可取回座位结果（同上用例，`seat.result === "巡检完成"`）。
 
 ## 3. cancel 诚实
 
-- [ ] 3.1 `core.taskCancel`：仅 `stopped==="cancelled"` 落 cancelled；`not-running` 回读 runner 终态、让 flight 收尾，不覆盖。验证：cancel 与完成赛跑，两侧终态一致、原 send 结果不被吞。
-- [ ] 3.2 最低底线：任何返回给客户端的 task_id 都必须能被 `tasks/get` 解析（否则不返回）。验证：三种路径返回的 task_id 全部可查。
+- [x] 3.1 `core.taskCancel`：仅 `stopped === "cancelled"` 落 cancelled；`not-running` 不改写，交由 flight 写真实终态。验证："FIX #2 cancel honesty…"（not-running 后行仍 running，flight 收尾为 done）。
+- [x] 3.2 最低底线：三种路径返回的 task_id 全部可被 `tasks/get` 解析（1.1/1.2/2.1 用例共同证明）。
 
 ## 4. 验收
 
-- [ ] 4.1 单测红绿对照：无 Key send / stream / seat 的 task_id 查不到、cancel 覆盖完成——先红后绿。
-- [ ] 4.2 真机/沙箱：三种路径各发一次，`tasks/get` 命中终态；cancel 赛跑不产生「已完成却 cancelled」。
+- [x] 4.1 单测红绿对照：pre-fix 下 "FIX #2" 4 条全红（unknown / 未转发 / ULID 孤儿 / not-running 覆盖），修后全绿。
+- [ ] 4.2 真机/沙箱：三种路径各发一次、`tasks/get` 命中终态——本地用例已覆盖形态，未上真机取证据。

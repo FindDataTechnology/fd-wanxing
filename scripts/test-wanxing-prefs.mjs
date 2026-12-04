@@ -223,17 +223,23 @@ test("callbacks: window exhaustion logs a final failure without throwing", async
 
 // ── 3.1 reap-window encoding ────────────────────────────────────────────────
 
-test("context encoding: preference rides the derived id; supplied ids untouched", () => {
+test("context encoding: preference rides the derived id; ids are caller-scoped", () => {
   assert.equal(encodeReapWindow(30), "30x");
   assert.equal(encodeReapWindow(null), null);
   assert.equal(encodeReapWindow(0), null);
 
-  const withPref = contextIdFor({ parts: [{ kind: "text", text: "hi" }] }, "idem-1", 30);
-  assert.match(withPref, /^wx:30x-[0-9a-f]{16}$/);
-  const noPref = contextIdFor({ parts: [{ kind: "text", text: "hi" }] }, "idem-1");
-  assert.match(noPref, /^wx:[0-9a-f]{16}$/);
-  const supplied = contextIdFor({ context_id: "wx:mine-123", parts: [] }, "idem-1", 30);
-  assert.equal(supplied, "wx:mine-123", "caller-supplied context passes through unencoded");
+  const scope = { callerId: 7, slug: "packs-p1-heal" };
+  const withPref = contextIdFor({ parts: [{ kind: "text", text: "hi" }] }, "idem-1", 30, scope);
+  assert.match(withPref, /^wx:30x-[0-9a-f]{16}-[0-9a-f]{16}$/);
+  const noPref = contextIdFor({ parts: [{ kind: "text", text: "hi" }] }, "idem-1", null, scope);
+  assert.match(noPref, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  // A caller-supplied bare id is re-scoped into this caller's namespace, and
+  // the reap window it carried is preserved (fix-a2a-context-caller-scoping).
+  const supplied = contextIdFor({ context_id: "wx:mine-123", parts: [] }, "idem-1", 30, scope);
+  assert.notEqual(supplied, "wx:mine-123", "a bare supplied id is never passed through");
+  assert.match(supplied, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  const supplied30 = contextIdFor({ context_id: "wx:30x-mine-123", parts: [] }, "idem-1", null, scope);
+  assert.match(supplied30, /^wx:30x-[0-9a-f]{16}-[0-9a-f]{16}$/, "a supplied reap window survives re-scoping");
 
   // Parse round-trip through both surfaces (context id and runner session name).
   assert.equal(parseReapWindow(withPref), 30);

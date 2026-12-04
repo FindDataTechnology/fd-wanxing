@@ -13,21 +13,28 @@
 | 幂等 | `Idempotency-Key` 请求头（仅 `message/send`；24h 重放窗）。**注意**：24h 是「能不能重放」的窗口，不是任务句柄的有效期——见下节 |
 | 计费 | 按时长，分钟向上取整 × 档位单价；回合结束即时结算到你的 key |
 | 限流 | 每（调用者, agent）并发回合=1（超发返回 409+`Retry-After`）；调用者级 RPM |
-| 会话 | 不带 `context_id` 时每请求独立（外部会话 24h 空闲回收）；跨请求状态请走 agent 自有文件（工单 inbox 约定） |
+| 会话 | `context_id`（或 `contextId`）绑定**调用者**：派生 id 与回填 id 都落在本调用者的命名空间（`wx:<caller-tag>-…`），跨租户永不共用同一 runner 会话；不带 `context_id` 时每请求独立（外部会话 24h 空闲回收）；跨请求状态请走 agent 自有文件（工单 inbox 约定） |
 
 ## 任务句柄（`task_id`）
 
-每次受理的调用都会返回一个 `task_id`（形如 `t-<24 hex>`），它是这次调用**唯一**的地址：
+每次受理的调用都会返回一个 `task_id`（形如 `t-<24 hex>`；**桌面机位（desktop_seat）目标返回 mailbox 的 ULID**），它是这次调用**唯一**的地址：
 
 - 同一 `Idempotency-Key` 的重放返回**同一个** `task_id`（不会为一次逻辑调用产生两个句柄）；
+- 不带 `Idempotency-Key` 的 `message/send` 也会返回一个可被 `tasks/get` 解析的句柄（只是不可重放）；
+- `message/stream` 通过 `x-task-id` 与执行侧对齐，返回的句柄同样可查；
 - 被拒绝的调用（准入/配额/暂停）**不返回**伪句柄——拒绝就是拒绝；
 - 句柄永不过期：24 小时重放窗关闭后，`tasks/get` 仍能回答这个任务最后怎么结束的。
   这是「能不能重放」与「那次跑得怎么样」两件不同的事，句柄只服务后者。
 
+**出站形状遵循 A2A 标准**：`tasks/get|cancel|resubscribe` 的 `result` 同时带标准字段
+`{ kind: "task", id, contextId?, status: { state } }`（`state ∈ completed|failed|canceled|working|unknown`）
+与等价的历史扁平字段 `task_id`/`state`（词表 `done|error|cancelled|running|unknown`，保留以兼容旧客户端）。
+`message/send` 的回复同时带 camelCase `messageId`/`contextId` 与执行侧原始的 `message_id`/`context_id`。
+
 | 方法 | 作用 | 关键返回 |
 |---|---|---|
-| `tasks/get` | 查当前状态与结果 | `state`：`running` / `done` / `error` / `cancelled` / **`unknown`** |
-| `tasks/cancel` | 请求停止 | 停止**真到达执行侧**才报 `cancelled`；已结束的任务返回其原终态，不覆盖 |
+| `tasks/get` | 查当前状态与结果 | 标准 `status.state`：`working` / `completed` / `failed` / `canceled` / **`unknown`**（扩展字段 `state` 用内部词表） |
+| `tasks/cancel` | 请求停止 | 停止**真到达执行侧**才报取消；执行侧答 `not-running`（可能其实已完成）时**不**改写记录，交由原回合写入真实终态 |
 | `tasks/resubscribe` | 续看 | `replay: "terminal-only"` + 说明；终态结果整句返回 |
 
 三种必须知道的边界：

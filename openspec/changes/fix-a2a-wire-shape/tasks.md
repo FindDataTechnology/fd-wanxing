@@ -2,16 +2,16 @@
 
 ## 1. 出站 shape 映射
 
-- [ ] 1.1 `a2a.js` 的 `tasks/get|resubscribe|cancel` 出口：映射为 A2A 标准 `{ id, contextId, status: { state } }`，state 用 `completed|canceled|failed|working|unknown`；保留内部字段为可选扩展。验证：标准 SDK/按规范解析能取到 `status.state`。
-- [ ] 1.2 message 回包出口：`messageId`/`contextId`（camelCase）随回复返回；内部 snake 字段保留不变。验证：客户端用 `contextId` 续话成功。
-- [ ] 1.3 映射集中在门面一层（不散落），入站兼容不动。
+- [x] 1.1 `tasks/get|resubscribe|cancel` 出口：映射为 A2A 标准 `{ kind:"task", id, contextId?, status:{ state } }`，state 用 `completed|canceled|failed|working|unknown`；内部扁平字段（`task_id`/`state`/`opened_at`/`closed_at`/`result`）保留为扩展。验证："FIX #3 tasks/get emits A2A…"。
+- [x] 1.2 message 回包出口：`messageId`/`contextId`（camelCase）随回复返回；执行侧 snake 字段保留不变。验证：同上用例断言 `messageId/contextId`。
+- [x] 1.3 映射集中在门面一层（`a2a.js` 的 `a2aTaskState`/`withA2aMessageFields`），入站兼容不动。
 
 ## 2. 契约与文档
 
-- [ ] 2.1 对外 `wanxing-api.md` 与出站 shape 对齐；无标准对应的字段标为扩展。
-- [ ] 2.2 补一条 shape 断言测试：tasks/* 响应含 `status.state ∈ 词表`、message 回包含 `messageId/contextId`。
+- [x] 2.1 `docs/wanxing-serving-api.md` 与出站 shape 对齐；无标准对应的扁平字段明确标为扩展；补记 seat ULID 例外与 cancel 诚实规则。
+- [x] 2.2 shape 断言测试：tasks/* 响应含 `status.state ∈ 词表`、message 回包含 `messageId/contextId`（"FIX #3" 用例）。
 
 ## 3. 验收
 
-- [ ] 3.1 用标准 A2A 客户端/规范解析对一条 send 的回复与 tasks/get 验证：`status.state` 非 undefined、`contextId` 可续话。
-- [ ] 3.2 真机/沙箱证据；入站老客户端不回归。
+- [x] 3.1 按规范解析 send 回复与 `tasks/get`：`status.state` 非 undefined、`contextId` 可取（单测断言）；入站老客户端不回归（既有 facade/prefs/clusters/public-contract 用例全绿）。
+- [ ] 3.2 真机/沙箱证据——本地已覆盖标准字段解析，未上真机。

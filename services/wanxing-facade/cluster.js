@@ -297,7 +297,7 @@ export function createClusterFace({
       // member contexts derive from it (and from the idempotency key when
       // the caller supplied none) so a caller's context_id continues every
       // member's conversation.
-      const contextId = contextIdFor(message, idemKey, null);
+      const contextId = contextIdFor(message, idemKey, null, { callerId: caller.userId, slug: unitSlug });
       const clusterTurnId = `wc_${randomBytes(12).toString("hex")}`;
       const startedAt = Date.now();
       note("admitted", unitSlug, {

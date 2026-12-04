@@ -686,14 +686,40 @@ test("2.5/D2 slug derivation is stable and collision-shaped like the runner key"
   assert.equal(slugFor("/packs/AbC.x/Heal.y"), "packs-abc.x-heal.y");
 });
 
-test("D5 context derivation: supplied passes through; keyed send is replay-stable; keyless stream is one-shot", () => {
-  assert.equal(contextIdFor({ context_id: "ctx-9" }, null), "ctx-9");
-  const a = contextIdFor({}, "fd-001");
-  const b = contextIdFor({}, "fd-001");
-  assert.equal(a, b);
-  assert.match(a, /^wx:[0-9a-f]{16}$/);
-  assert.match(contextIdFor({}, null), /^wx:[0-9a-f]{16}$/);
-  assert.notEqual(contextIdFor({}, null), contextIdFor({}, null));
+test("D5 context derivation: keyed send is replay-stable; keyless stream is one-shot; ids are caller-scoped", () => {
+  const A = { callerId: 7, slug: "packs-p1-heal" };
+  const B = { callerId: 99, slug: "packs-p1-heal" };
+  const a = contextIdFor({}, "fd-001", null, A);
+  const b = contextIdFor({}, "fd-001", null, A);
+  assert.equal(a, b, "same caller + agent + key continues one context (idempotent replay)");
+  assert.match(a, /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  assert.match(contextIdFor({}, null, null, A), /^wx:[0-9a-f]{16}-[0-9a-f]{16}$/);
+  assert.notEqual(contextIdFor({}, null, null, A), contextIdFor({}, null, null, A));
+});
+
+test("FIX #1 context tenancy: same Idempotency-Key under two callers derives DIFFERENT sessions", () => {
+  // The cross-tenant hole: before the fix contextIdFor hashed ONLY the key, so
+  // two tenants reusing `k` landed in one runner session (`sessionKeyFor`).
+  const A = { callerId: 7, slug: "packs-p1-heal" };
+  const B = { callerId: 99, slug: "packs-p1-heal" };
+  const ca = contextIdFor({}, "shared-key", null, A);
+  const cb = contextIdFor({}, "shared-key", null, B);
+  assert.notEqual(ca, cb, "different callers must never share a context");
+  assert.equal(ca, contextIdFor({}, "shared-key", null, A), "same caller is still stable");
+
+  // A caller supplying ANOTHER caller's context id must not enter it: the id
+  // is re-scoped into the supplier's own namespace (different real session).
+  const foreign = contextIdFor({}, "shared-key", null, B);
+  const resupplied = contextIdFor({ context_id: foreign }, null, null, A);
+  assert.notEqual(resupplied, foreign, "a foreign context id never passes through");
+  assert.equal(resupplied, contextIdFor({ context_id: foreign }, null, null, A), "re-scoping is deterministic for the supplier");
+
+  // A caller resupplying their OWN derived id continues the same session.
+  const own = contextIdFor({}, "shared-key", null, A);
+  assert.equal(contextIdFor({ context_id: own }, null, null, A), own, "own context continues untouched");
+
+  // A bare legacy id (no caller tag) is not trusted as anyone's own.
+  assert.notEqual(contextIdFor({ context_id: "wx:deadbeefdeadbeef" }, null, null, A), "wx:deadbeefdeadbeef");
 });
 
 // ── Task 4.1: runner external-context reap ──────────────────────────────────
@@ -2802,4 +2828,122 @@ test("attributeResourceUsage: workspace rows bill to their own deployer; agent r
   assert.equal(agentOwner.storageGbDays, 2);
   assert.equal(agentOwner.memGbHours, 3);
   assert.equal(byDep.size, 2, "the orphan workspace row is dropped, not billed to anyone");
+});
+
+// ── fix-a2a-task-address-lifecycle: every returned id must resolve ──────────
+//
+// The premise (verified against the pre-fix code): a no-Key send skipped
+// requestStart entirely, `message/stream` never registered a row nor forwarded
+// x-task-id, and a desktop seat returned the mailbox ULID while the ledger
+// held the facade's `t-…`. Each left the caller with a `task_id` that
+// `tasks/get` answered `unknown`.
+
+const msgReply = () => new Response(
+  JSON.stringify({ jsonrpc: "2.0", id: 1, result: { message_id: "m-runner-1", context_id: "ctx-runner-1", kind: "message", parts: [{ kind: "text", text: "ok" }] } }),
+  { headers: { "Content-Type": "application/json" } },
+);
+
+test("FIX #2 a no-Key send returns a tasks/get-resolvable address (red before: unknown)", async () => {
+  const h = faceHarness({ entry: { visibility: "public" }, upstream: () => jsonReply(), store: ownStore() });
+  const sent = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(sendBody("no key")),
+  });
+  const taskId = sent.body.result.task_id;
+  assert.match(String(taskId), /^t-[0-9a-f]{24}$/, "an address is still minted without a key");
+  const got = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", taskId)),
+  });
+  assert.notEqual(got.body.result.state, "unknown", "the no-Key address must resolve");
+  assert.ok(["completed", "failed", "working", "canceled"].includes(got.body.result.status?.state), `A2A state is in the standard vocabulary, got ${got.body.result.status?.state}`);
+  await h.close();
+});
+
+test("FIX #2 message/stream forwards x-task-id and that id resolves (red before: unknown)", async () => {
+  const sse = () => new Response('event: done\ndata: {"task_id":"x"}\n\n', { headers: { "Content-Type": "text/event-stream" } });
+  const h = faceHarness({ entry: { visibility: "public", capabilities: { streaming: true } }, upstream: sse, store: ownStore() });
+  const r = await h.callText("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("idem-stream"), body: JSON.stringify({ ...sendBody("stream"), method: "message/stream" }),
+  });
+  assert.equal(r.status, 200);
+  const forwardedId = h.upstreamCalls[0]?.init?.headers?.["x-task-id"];
+  assert.match(String(forwardedId), /^t-[0-9a-f]{24}$/, "the stream carries the task address to the runner");
+  const got = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", forwardedId)),
+  });
+  assert.notEqual(got.body.result.state, "unknown", "the streamed task is queryable");
+  await h.close();
+});
+
+test("FIX #2 a desktop seat's mailbox ULID resolves via tasks/get, and its result is retrievable", async () => {
+  const ULID = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const store = ownStore();
+  const h = faceHarness({
+    entry: { metadata: { desktop_seat: true, runner_id: "desktop-seat0001" } },
+    seat: {
+      runnerId: "desktop-seat0001",
+      enqueue: ({ runnerId, agentPath, text, callerEmail }) => {
+        store.mailboxEnqueue({ id: ULID, runnerId, agentPath, text, callerEmail, now: Date.now() });
+        return ULID;
+      },
+    },
+    store,
+  });
+  const sent = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(sendBody("seat")),
+  });
+  assert.equal(sent.body.result.task_id, ULID);
+  // Before the seat runs: the address resolves and reads as still working.
+  const queued = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", ULID)),
+  });
+  assert.equal(queued.body.result.id, ULID, "the ULID is the ledger address, not an orphan");
+  assert.equal(queued.body.result.status.state, "working", "a queued seat task is not yet completed");
+  // Simulate the seat: pull (marks delivered) then settle with a result.
+  store.mailboxPull("desktop-seat0001", Date.now());
+  store.mailboxSettle(ULID, "desktop-seat0001", true, "巡检完成", Date.now());
+  const done = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", ULID)),
+  });
+  assert.equal(done.body.result.status.state, "completed", "the seat's terminal state is reflected");
+  assert.equal(done.body.result.seat?.result, "巡检完成", "an external sk- caller can retrieve the seat result");
+  await h.close();
+});
+
+test("FIX #2 cancel honesty: a `not-running` relay answer never rewrites a running row to cancelled", async () => {
+  const store = ownStore();
+  const core = createWanxingCore({ store, sub2api: stubSub2api() });
+  store.requestStart(1, "a", "k", null, "t-race");
+  const out = await core.taskCancel({ taskId: "t-race", row: store.requestByTask("t-race"), relay: async () => "not-running" });
+  assert.equal(out.stopped, "not-running");
+  assert.equal(store.requestByTask("t-race").state, "running", "the flight still owns the terminal write");
+  store.requestFinish(1, "a", "k", "done", JSON.stringify({ ok: true }));
+  assert.equal(store.requestByTask("t-race").state, "done", "the真实 outcome lands");
+  // A CONFIRMED stop still cancels.
+  store.requestStart(1, "a", "k2", null, "t-cancel");
+  await core.taskCancel({ taskId: "t-cancel", row: store.requestByTask("t-cancel"), relay: async () => "cancelled" });
+  assert.equal(store.requestByTask("t-cancel").state, "cancelled");
+});
+
+// ── fix-a2a-wire-shape: A2A-standard outbound fields ───────────────────────
+
+test("FIX #3 tasks/get emits A2A {id, contextId, status.state} and message replies carry camelCase", async () => {
+  const h = faceHarness({ entry: { visibility: "public" }, upstream: msgReply, store: ownStore() });
+  const sent = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: withKey("idem-shape"), body: JSON.stringify(sendBody("shape")),
+  });
+  // Message reply: standard camelCase beside the runner's snake fields.
+  assert.equal(sent.body.result.messageId, "m-runner-1", "messageId is present for SDKs");
+  assert.equal(sent.body.result.contextId, "ctx-runner-1", "contextId is present for continuation");
+  const taskId = sent.body.result.task_id;
+  const got = await h.call("/api/wanxing/v1/a2a/packs-p1-heal", {
+    method: "POST", headers: AUTH, body: JSON.stringify(taskBody("tasks/get", taskId)),
+  });
+  const t = got.body.result;
+  assert.equal(t.id, taskId, "standard id");
+  assert.deepEqual(t.status, { state: "completed" }, "standard status.state");
+  assert.ok(t.contextId, "contextId returned on the task");
+  // Legacy fields stay for existing clients.
+  assert.equal(t.task_id, taskId);
+  assert.equal(t.state, "done");
+  await h.close();
 });
