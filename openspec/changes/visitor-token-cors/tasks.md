@@ -22,3 +22,10 @@
 - [ ] 4.3 负例：`Origin: https://evil.example` → 无 `Access-Control-Allow-Origin`（浏览器拦），且服务端 origin-gate 拒。
 - [ ] 4.4 全 embed lane：启动后发一轮对话、触发一个 ask，均跨域成功（不只启动）；`lines/copilot` 的 `*` 保持不变。
 - [ ] 4.5 回归：非 embed 的 same-origin 调用、其它 facade 端点行为不变。
+
+## 5. 边缘（Caddy）转发了 CORS 头（真机追加取证）
+
+- [ ] 5.1 真机复现：浏览器里 `GET /lines/official/copilot` 返回 200，但响应头 **`access-control-allow-origin` 读到 null**；`POST /visitor-token` 直接 `TypeError: Failed to fetch`（CORS 拦）。说明**不仅** facade 缺 CORS，**wanxing.finddatatech.cloud 前面的 Caddy 也可能没把 `Access-Control-*` 透传给浏览器**（反代默认不保证透传）。
+- [ ] 5.2 核对 `fd-infra-deploy/edge/Caddyfile` 的 `wanxing.finddatatech.cloud` block：`reverse_proxy` 是否剥掉/不转发 `Access-Control-Allow-Origin` 等头。若剥掉，需显式透传或在该 block 注入 CORS 头。
+- [ ] 5.3 验证：修复后浏览器跨域 `GET lines/copilot` 与 `POST visitor-token` 的响应都带 `access-control-allow-origin: https://finddatatech.cloud`，`Failed to fetch` 消失、副驾渲染。
+- [ ] 5.4 与 fd-infra-deploy 侧协同：若需改 Caddy，另提 infra change 或并入 `restore-site-demo-api-route` 的 Caddy 改动一并做。
