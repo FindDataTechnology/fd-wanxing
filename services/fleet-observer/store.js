@@ -70,6 +70,11 @@ export const EVENT_KINDS = [
   // reports count+usd every sweep; the board reads the latest instead of
   // deriving pending from a bounded event window that silently dropped rows.
   "settlement_pending",
+  // Live mission-spend aggregate (same change, review follow-up): the facade
+  // reports every mission's settled+pending ledger total, all-time, so the
+  // board's cost column matches the cap enforced by missionSpent() instead of
+  // freezing on the dispatch snapshot or dropping turns older than 24h.
+  "mission_spend",
   // Cell short-term telemetry (add-fleet-cell-views, fed by paas's gateway
   // cell sampler): periodic snapshots, one per live cell per tick — pure
   // counts, addressed as cell:<userId>.

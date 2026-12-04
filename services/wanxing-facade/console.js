@@ -19,6 +19,7 @@ export function registerConsoleRoutes(app, {
   logtoAuth = null, // createLogtoAuth() — the identity gate (⑤ increment 2)
   bookkeeping, // { rows(), resolve(slug) } — the snapshot cache
   store, // wanxing store (allowlist*)
+  rates = {}, // pricing defaults for pending rows without frozen rates (core.config)
   sub2api, // client or null
   registryFetch, // (path, init) → Response against the registry
   // Enumeration reads (root-cause-catalog-fanout): the registry entry snapshot
@@ -238,6 +239,7 @@ export function registerConsoleRoutes(app, {
       // rule as /console/deployments — without it this endpoint would leak
       // other deployers' usage.
       let allowed = null;
+      let allowedSlugs = null;
       let viewerEmail = "";
       if (req.consoleIdentity) {
         let deps;
@@ -245,7 +247,12 @@ export function registerConsoleRoutes(app, {
           return res.status(503).json({ error: { code: "DEPLOYMENT_SOURCE_UNAVAILABLE", message: String(e?.message || e) } });
         }
         viewerEmail = String(req.consoleIdentity.email || "").toLowerCase();
-        allowed = new Set(deps.filter((d) => String(d.deployedBy || "").toLowerCase() === viewerEmail).map((d) => d.agentPath));
+        const mine = deps.filter((d) => String(d.deployedBy || "").toLowerCase() === viewerEmail);
+        allowed = new Set(mine.map((d) => d.agentPath));
+        // Usage rows key on the catalog slug, not the agentPath — same tenant,
+        // different shape. Without this the pending block leaked every
+        // deployer's unsettled turns to any verified identity.
+        allowedSlugs = new Set(mine.map((d) => d.slug ?? slugFor(d.agentPath)));
       }
       // Hosted-workspace storage rows carry their deployer directly (they are
       // not agents, so the agentPath allowlist cannot match them). Include
@@ -284,14 +291,15 @@ export function registerConsoleRoutes(app, {
           return [k, { have: agents.filter((a) => a[key] != null).length, total: agents.length }];
         }),
       );
-      // Turn-settlement pending: the SAME ledger the board and facade read
-      // (wanxing_usage.settlement_status='pending'), labeled as unsettled.
-      const pendingRows = store.usagePending();
-      const pending = {
-        count: pendingRows.length,
-        usd: round(pendingRows.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0)),
-        status: "pending",
-      };
+      // Turn-settlement pending: the SAME ledger, pricing helper and caliber as
+      // /status (settledUsdFor → minutes + tokens + cpu, unpriced counted
+      // separately), scoped to the viewer's own agents. Ops (token, no actor)
+      // keeps the fleet view.
+      const pendingUsd = store.usagePendingUsd(
+        rates,
+        allowedSlugs ? (r) => allowedSlugs.has(r.agent_slug) : null,
+      );
+      const pending = { ...pendingUsd, status: "pending" };
       return res.json({
         from, to, memRate, cpuRate, storageRate, agents, totalUsd, coverage, pending,
         collectEnabled: String(process.env.WANXING_BILL_COLLECT || "0") === "1",

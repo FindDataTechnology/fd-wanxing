@@ -221,6 +221,9 @@ export function registerWanxingRoutes(app, {
     logtoAuth,
     bookkeeping,
     store,
+    // Pricing defaults for pending rows that predate frozen per-row rates; the
+    // SAME config /status and the settlement path use.
+    rates: core.config,
     sub2api,
     registryFetch: doFetch,
     // Enumeration snapshot (root-cause-catalog-fanout): late-bound below, after
@@ -731,13 +734,24 @@ export function registerWanxingRoutes(app, {
     }
     // Pending settlement is a LIVE fact, not a 24h event window: report the
     // whole ledger's pending aggregate every pass so the observer never drops
-    // a row that merely outlived the board's event window.
-    const pending = store.usagePending();
+    // a row that merely outlived the board's event window. One pricing truth
+    // (usagePendingUsd) with /status and the console bill.
+    const pending = store.usagePendingUsd(core.config);
     fleetReporter.report({
       kind: "settlement_pending",
       agent: "facade",
-      payload: { count: pending.length, usd: Number(pending.reduce((s, r) => s + (Number(r.minutes_billed) || 0) * (Number(r.rate_usd) || 0), 0).toFixed(4)) },
+      payload: { count: pending.count, usd: pending.usd, unpriced: pending.unpriced },
       id: `pending-${Math.floor(Date.now() / 60_000)}`,
+    });
+    // Mission spend is the same live ledger fact: settled+pending, deduped by
+    // idempotency key, all-time — the caliber the cost cap enforces. The board
+    // reads the latest aggregate so a >24h mission cannot under-report.
+    const missionSpend = store.missionSpentByMission();
+    fleetReporter.report({
+      kind: "mission_spend",
+      agent: "facade",
+      payload: { missions: missionSpend },
+      id: `mspend-${Math.floor(Date.now() / 60_000)}`,
     });
   };
   const sweep = setInterval(() => void sweepOnce().catch(() => {}), 60_000);

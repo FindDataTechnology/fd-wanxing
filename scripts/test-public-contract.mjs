@@ -37,7 +37,7 @@ const mkEntry = (over = {}) => ({
   tags: ["t"], skills: [], capabilities: { streaming: true }, metadata: {}, ...over,
 });
 
-function harness({ deployments, entries, turns = {}, chatable = () => true, packs = null }) {
+function harness({ deployments, entries, turns = {}, turnsFail = false, chatable = () => true, packs = null }) {
   const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
   const sub2api = {
     userId: 7, email: "platform@finddata.tech", degraded: () => false,
@@ -62,7 +62,10 @@ function harness({ deployments, entries, turns = {}, chatable = () => true, pack
       const entry = hit ? entries[hit.slug] : null;
       return new Response(entry ? JSON.stringify(entry) : "{}", { status: entry ? 200 : 404 });
     },
-    usageTurnsByAgent: async () => new Map(Object.entries(turns)),
+    usageTurnsByAgent: async () => {
+      if (turnsFail) throw new Error("usage ledger unreadable");
+      return new Map(Object.entries(turns));
+    },
     chatability: chatable,
     ...(packs ? { packsBrowseFetch: packs.browse, packsDetailFetch: packs.detail } : {}),
     config: { agentUrlFor: (p) => `http://upstream${p}/` },
@@ -116,6 +119,27 @@ test("contract: GET /agents conforms — full list and paged+facets form", async
           `entry ${e.slug} emits undeclared fields`);
       }
     }
+  } finally {
+    srv.close();
+  }
+});
+
+// A ledger read failure is an UNKNOWN turn count, not zero. The catalog emits
+// `turns7d: null` in that case, so the contract must declare null (or omit the
+// field) — a number-only declaration made every honest-zero entry red.
+test("contract: turns7d null (unreadable ledger) is a declared value", async () => {
+  const dep = { slug: "packs-p1-a", agentPath: "/packs/p1/deployments/a", packId: "p1" };
+  const { srv, base } = await harness({
+    deployments: [dep],
+    entries: { [dep.slug]: mkEntry() },
+    turnsFail: true,
+  });
+  try {
+    const doc = await (await fetch(`${base}/api/wanxing/v1/agents`)).json();
+    assert.equal(doc.agents.length, 1);
+    assert.equal(doc.agents[0].turns7d, null, "unreadable ledger stays unknown");
+    assert.deepEqual(contract.check("catalogEntry", doc.agents[0]), [], "turns7d:null violates the contract");
+    assert.deepEqual(contract.coverage("catalogEntry", doc.agents[0]), [], "null entry emits undeclared fields");
   } finally {
     srv.close();
   }

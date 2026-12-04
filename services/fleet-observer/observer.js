@@ -681,16 +681,39 @@ export function createObserver({
       if (!mid) continue;
       missionMinutes.set(mid, (missionMinutes.get(mid) ?? 0) + (Number(e.payload?.minutes_billed) || 0));
     }
+    // Spend caliber = the cap's: the facade's live settled+pending, all-time,
+    // deduped ledger aggregate. The 24h event sum above stays as the fallback
+    // for an older facade or the minute before the next sweep.
+    const spendEv = store.kindSince(["mission_spend"], since24).at(-1);
+    const liveMissions = spendEv?.payload?.missions && typeof spendEv.payload.missions === "object"
+      ? spendEv.payload.missions
+      : null;
     // Pending is live, not window-bounded: prefer the facade's latest pending
-    // aggregate; the window scan is the fallback for an older facade.
-    const pendingAgg = store.kindSince(["settlement_pending"], since24).at(-1)?.payload ?? null;
+    // aggregate; the window scan is the fallback for an older facade. The
+    // report instant rides along so a dead facade (23h-old value) reads as
+    // stale instead of real-time.
+    const LIVE_FRESH_MS = 10 * 60_000;
+    const pendingEv = store.kindSince(["settlement_pending"], since24).at(-1);
+    const pendingAgg = pendingEv?.payload ?? null;
     const settledPending = pendingAgg && Number.isFinite(Number(pendingAgg.count))
-      ? { count: Number(pendingAgg.count), usd: Number(pendingAgg.usd) || 0, source: "facade_live" }
+      ? {
+          count: Number(pendingAgg.count),
+          usd: Number(pendingAgg.usd) || 0,
+          unpriced: Number(pendingAgg.unpriced) || 0,
+          source: "facade_live",
+          at: pendingEv.ts,
+          stale: t - pendingEv.ts > LIVE_FRESH_MS,
+        }
       : (() => {
-          const agg = { count: 0, usd: 0, source: "event_window" };
+          const agg = { count: 0, usd: 0, unpriced: 0, source: "event_window", at: null, stale: true };
           for (const e of settledRows) {
-            if (e.payload?.settlement_status === "pending") { agg.count += 1; agg.usd += Number(e.payload?.usd) || 0; }
+            if (e.payload?.settlement_status === "pending") {
+              agg.count += 1;
+              agg.usd += Number(e.payload?.usd) || 0;
+              agg.at = Math.max(agg.at ?? 0, e.ts);
+            }
           }
+          agg.stale = agg.at == null || t - agg.at > LIVE_FRESH_MS;
           return agg;
         })();
     const reaped = store.kindSince(["reaped"], since24).length;
@@ -718,20 +741,34 @@ export function createObserver({
       if (Number.isFinite(Number(e.payload?.spent))) m.spent = Number(e.payload.spent);
     }
     const missions = [...missionsById.values()]
-      .map(({ _rank, ...m }) => ({
-        ...m,
-        // Legacy rank-ordered (deduped) trail stays for existing readers.
-        trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)),
-        // Real event order: repeated states (planner overwriting a human
-        // approval) survive; only same-instant same-state rows collapse.
-        trailByTime: m.trailByTime
-          .slice()
-          .sort((a, b) => a.at - b.at)
-          .filter((x, i, arr) => i === 0 || x.at !== arr[i - 1].at || x.to !== arr[i - 1].to),
-        // Ledger-truth spend: settled turns by mission_id outrank the
-        // dispatch-time snapshot carried on mission events.
-        ...(missionMinutes.has(m.id) ? { spent: missionMinutes.get(m.id) } : {}),
-      }))
+      .map(({ _rank, ...m }) => {
+        // Best available total: the live aggregate when it exists (even a
+        // stale one — it still covers turns the event window dropped), else
+        // the bounded ledger sum. Both are settled+pending and deduped.
+        const live = liveMissions && Object.prototype.hasOwnProperty.call(liveMissions, m.id)
+          ? Number(liveMissions[m.id]) || 0
+          : null;
+        const win = missionMinutes.has(m.id) ? missionMinutes.get(m.id) : null;
+        const derived = {};
+        if (live != null || win != null) {
+          const liveWins = live != null && live >= (win ?? -1);
+          derived.spent = liveWins ? live : win;
+          derived.spent_source = liveWins ? "facade_live" : "event_window";
+          derived.spent_stale = liveWins ? !spendEv || t - spendEv.ts > LIVE_FRESH_MS : true;
+        }
+        return {
+          ...m,
+          // Legacy rank-ordered (deduped) trail stays for existing readers.
+          trail: m.trail.slice().sort((x, y) => rank(x) - rank(y)),
+          // Real event order: repeated states (planner overwriting a human
+          // approval) survive; only same-instant same-state rows collapse.
+          trailByTime: m.trailByTime
+            .slice()
+            .sort((a, b) => a.at - b.at)
+            .filter((x, i, arr) => i === 0 || x.at !== arr[i - 1].at || x.to !== arr[i - 1].to),
+          ...derived,
+        };
+      })
       .sort((a, b) => b.at - a.at).slice(0, 100);
     const dist = { serving: 0, resident: 0, paused: 0, starting: 0, draining: 0, warm: 0, unknown: 0 };
     let pausedWithOpenTurn = 0;

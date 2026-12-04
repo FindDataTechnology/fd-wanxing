@@ -697,9 +697,17 @@ test("resource bill: an identity sees its own workspace:<id> storage row (visibl
   const { createWanxingStore } = await import("../services/wanxing-facade/store.js");
   const { registerConsoleRoutes } = await import("../services/wanxing-facade/console.js");
   const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "rb-")), "wanxing.db") });
+  // The viewer's own agent slug is slugFor("/packs/P/agent") = packs-p-agent.
+  // Two of its turns are pending: one fully priced (tokens+cpu at the frozen
+  // rates), one missing its token counts (unpriced, never folded in as 0).
+  store.usageInsert({ id: "wu_own_1", callerId: 7, agentSlug: "packs-p-agent", startedAt: 0, endedAt: 120_000, durationMs: 120_000, outcome: "ok", minutesBilled: 2, rateUsd: 0.5, settlementStatus: "pending", tokensIn: 50, tokensOut: 50, cpuMs: 1000 });
+  store.usageInsert({ id: "wu_own_2", callerId: 7, agentSlug: "packs-p-agent", startedAt: 0, endedAt: 60_000, durationMs: 60_000, outcome: "ok", minutesBilled: 1, rateUsd: 0.5, settlementStatus: "pending" });
+  // Another tenant's pending row: the identity must not see it.
+  store.usageInsert({ id: "wu_other", callerId: 9, agentSlug: "packs-other-agent", startedAt: 0, endedAt: 60_000, durationMs: 60_000, outcome: "ok", minutesBilled: 10, rateUsd: 0.5, settlementStatus: "pending" });
   const app = express();
   registerConsoleRoutes(app, {
     requireToken: () => false,
+    rates: { tokenRateUsd: 0.01, cpuRateUsd: 0.02 },
     logtoAuth: { configured: true, verifyIdToken: async (t) => (t === "dep-token" ? { email: "Dep@X.test" } : null) },
     bookkeeping: { rows: async () => [{ agentPath: "/packs/P/agent", deployedBy: "dep@x.test" }], resolve: async () => null },
     store,
@@ -724,6 +732,10 @@ test("resource bill: an identity sees its own workspace:<id> storage row (visibl
     // Negative arms: the orphan workspace row and another deployer's agent stay hidden.
     assert.equal(b.agents.some((a) => a.agent === "workspace:ws-orphan"), false);
     assert.equal(b.agents.some((a) => a.agent === "/packs/Other/agent"), false);
+    // Pending is tenant-scoped and priced by the same helper as /status:
+    // 2 min × $0.5 + 100 tokens × $0.01 + 1 CPU-second × $0.02 = $2.02.
+    // The second own row has no token counts → counted as unpriced, not $0.
+    assert.deepEqual(b.pending, { count: 2, usd: 2.02, unpriced: 1, status: "pending" });
   } finally {
     await new Promise((res) => srv.close(res));
     store.close();
@@ -762,7 +774,7 @@ test("resource bill: totalUsd skips unsampled SKUs and reports coverage + pendin
     assert.deepEqual(b.coverage.mem, { have: 1, total: 2 });
     assert.deepEqual(b.coverage.cpu, { have: 1, total: 2 });
     assert.deepEqual(b.coverage.storage, { have: 1, total: 2 });
-    assert.deepEqual(b.pending, { count: 1, usd: 1, status: "pending" });
+    assert.deepEqual(b.pending, { count: 1, usd: 1, unpriced: 0, status: "pending" });
   } finally {
     for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await new Promise((res) => srv.close(res));

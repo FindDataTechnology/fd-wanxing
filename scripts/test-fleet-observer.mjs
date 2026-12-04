@@ -941,26 +941,51 @@ test("mission board: trailByTime preserves real order (a human approval overwrit
 
 // ── unify-wanxing-cost-truth: ledger-truth mission spend + live pending ─────
 
-test("unify-wanxing-cost-truth: mission spent follows settled ledger turns, pending is live", async () => {
+test("unify-wanxing-cost-truth: mission spent is the live settled+pending aggregate, pending carries freshness", async () => {
   const { obs, srv, base } = await harness();
   try {
     const at = now();
     const ok = await post(base, { events: [
       ev({ id: ulid(at), kind: "mission.submitted", agent: "planner", payload: { mission: "msn_c", owner: "o@x.y", spent: 1 } }),
       ev({ id: ulid(at), kind: "mission.executing", agent: "planner", payload: { mission: "msn_c", owner: "o@x.y", spent: 1 } }),
-      // Dispatch row + two execution turns all settled: ledger total = 1+2+3 = 6.
-      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 1, usd: 0.1, settlement_status: "settled" } }),
-      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 2, usd: 0.2, settlement_status: "settled" } }),
-      ev({ id: ulid(at), kind: "settled", agent: "planner", payload: { mission_id: "msn_c", minutes_billed: 3, usd: 0.3, settlement_status: "settled" } }),
-      // A LIVE pending aggregate that outlived the event window.
-      ev({ id: ulid(at), kind: "settlement_pending", agent: "facade", payload: { count: 4, usd: 1.5 } }),
+      // Ledger: settled 2 + pending 3 in the window + settled 4 OUTSIDE 24h.
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 3600_000, payload: { mission_id: "msn_c", minutes_billed: 2, usd: 0.2, settlement_status: "settled" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 3600_000, payload: { mission_id: "msn_c", minutes_billed: 3, usd: 0.3, settlement_status: "pending" } }),
+      ev({ id: ulid(at), kind: "settled", agent: "planner", ts: at - 25 * 3600_000, payload: { mission_id: "msn_c", minutes_billed: 4, usd: 0.4, settlement_status: "settled" } }),
+      // The facade's live aggregate: settled+pending, all-time, one row each.
+      ev({ id: ulid(at), kind: "mission_spend", agent: "facade", ts: at - 60_000, payload: { missions: { msn_c: 9 } } }),
+      ev({ id: ulid(at), kind: "settlement_pending", agent: "facade", ts: at - 60_000, payload: { count: 4, usd: 1.5, unpriced: 1 } }),
     ] });
     assert.equal(ok.status, 200, JSON.stringify(await ok.json().catch(() => null)));
     const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
-    assert.equal(board.missions[0].spent, 6);
-    assert.equal(board.settled_pending.count, 4);
-    assert.equal(board.settled_pending.usd, 1.5);
-    assert.equal(board.settled_pending.source, "facade_live");
+    assert.equal(board.missions[0].spent, 9, "the live aggregate includes pending and turns older than the event window");
+    assert.equal(board.missions[0].spent_source, "facade_live");
+    assert.equal(board.missions[0].spent_stale, false);
+    assert.deepEqual(
+      { count: board.settled_pending.count, usd: board.settled_pending.usd, unpriced: board.settled_pending.unpriced, source: board.settled_pending.source },
+      { count: 4, usd: 1.5, unpriced: 1, source: "facade_live" },
+    );
+    assert.equal(board.settled_pending.at, at - 60_000, "pending carries the report instant");
+    assert.equal(board.settled_pending.stale, false);
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
+test("unify-wanxing-cost-truth: a stale facade aggregate is labeled, never passed off as live", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const at = now();
+    await post(base, { events: [
+      ev({ id: ulid(at), kind: "mission.submitted", agent: "planner", payload: { mission: "msn_s", owner: "o@x.y", spent: 1 } }),
+      ev({ id: ulid(at), kind: "mission_spend", agent: "facade", ts: at - 20 * 60_000, payload: { missions: { msn_s: 9 } } }),
+      ev({ id: ulid(at), kind: "settlement_pending", agent: "facade", ts: at - 20 * 60_000, payload: { count: 2, usd: 0.5 } }),
+    ] });
+    const board = await (await fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.equal(board.missions[0].spent, 9);
+    assert.equal(board.missions[0].spent_stale, true, "an old aggregate must not read as real-time");
+    assert.equal(board.settled_pending.stale, true);
+    assert.equal(board.settled_pending.at, at - 20 * 60_000);
   } finally {
     obs.close(); srv.close();
   }

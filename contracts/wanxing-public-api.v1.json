@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wanxing.finddatatech.cloud/contracts/wanxing-public-api.v1.json",
   "title": "Wanxing public read surfaces — consumer contract",
-  "x-contract-rev": "3",
+  "x-contract-rev": "4",
   "description": "The response shapes that sibling lines rely on. Only consumed fields are constrained; anything else may be added freely (additive changes do not bump the revision). Bumping x-contract-rev is required for any rename, removal, or semantic change of a field named here. Consumers: paas/scripts/plaza-export.mjs (catalog export — reads the projection counters below as a hard gate), paas/facet/supply-catalog.js (spine), paas/server/routes/fleets.js (owner cross-line), paas/services/ops-console (fleet board), fd-lex (copilot loader — not covered here, see copilot.js contract), fd-wire (A2A receipt — covered by /turn below), wanxing-ops-mcp (catalog + card), fd-industry-data (A2A work-order dispatch).",
   "$defs": {
     "facadeCatalogResponse": {
@@ -193,8 +193,11 @@
           "description": "Curation label; only ever present as true."
         },
         "turns7d": {
-          "type": "number",
-          "description": "External turns (api+chat) in the last 7 days. Honest zero."
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "External turns (api+chat) in the last 7 days. An honest zero is a number; null means the usage ledger could not be read (unknown) and must never be rendered as 0. Consumers may treat absent the same as null."
         },
         "cluster": {
           "type": "object",
@@ -531,8 +534,23 @@
             "usd": {
               "type": "number"
             },
+            "unpriced": {
+              "type": "number",
+              "description": "Pending rows whose amount could not be priced (missing rate/field); excluded from usd, never counted as 0."
+            },
             "source": {
               "type": "string"
+            },
+            "at": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "The instant the facade reported this aggregate. Null when no report landed."
+            },
+            "stale": {
+              "type": "boolean",
+              "description": "True when the aggregate is older than the freshness window — a dead facade must not read as real-time."
             }
           }
         },
@@ -807,6 +825,18 @@
                   "number",
                   "null"
                 ]
+              },
+              "spent_source": {
+                "type": "string",
+                "enum": [
+                  "facade_live",
+                  "event_window"
+                ],
+                "description": "facade_live = the facade's settled+pending, all-time ledger aggregate; event_window = the observer's bounded fallback."
+              },
+              "spent_stale": {
+                "type": "boolean",
+                "description": "True when the spend figure could not be refreshed within the freshness window."
               },
               "at": {
                 "type": [

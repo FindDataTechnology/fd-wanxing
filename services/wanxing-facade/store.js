@@ -793,8 +793,10 @@ export function createWanxingStore({ file }) {
     // Pending-settlement read (routes settlementPending): count + the SAME
     // priced sum as the other two faces. Rows that cannot be priced (missing
     // rate/field) are counted separately and never folded in as 0.
-    usagePendingUsd(rates = {}) {
-      const rows = this.usagePending();
+    // `filter` scopes the rows to the viewer's tenant (console bills); the
+    // public /status aggregate passes none.
+    usagePendingUsd(rates = {}, filter = null) {
+      const rows = filter ? this.usagePending().filter(filter) : this.usagePending();
       let usd = 0;
       let unpriced = 0;
       for (const r of rows) {
@@ -1077,6 +1079,18 @@ export function createWanxingStore({ file }) {
         GROUP BY CASE WHEN idem_key <> '' THEN idem_key ELSE id END
       )`).get(String(id || ""));
       return r.m;
+    },
+    // The same ledger truth for EVERY mission in one read, reported to the
+    // board so its cost column matches the cap: settled+pending, one row per
+    // turn (same idempotency-key dedupe as missionSpent), all-time. A 24h
+    // event window silently under-reports a mission that outlives it.
+    missionSpentByMission() {
+      const rows = db.prepare(`SELECT mission_id, COALESCE(SUM(m), 0) AS minutes FROM (
+        SELECT mission_id, MAX(minutes_billed) AS m FROM wanxing_usage
+        WHERE mission_id IS NOT NULL AND mission_id != ''
+        GROUP BY mission_id, CASE WHEN idem_key <> '' THEN idem_key ELSE id END
+      ) GROUP BY mission_id`).all();
+      return Object.fromEntries(rows.map((r) => [r.mission_id, Number(r.minutes) || 0]));
     },
     // Test/audit seam: how many ledger rows carry this mission (spent alone
     // cannot tell "one row" from "N deduped rows").

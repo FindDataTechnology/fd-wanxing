@@ -493,6 +493,14 @@ test("detail reads the catalog row by ?slug= and the agent card; no full-catalog
   assert.ok(src.includes(".well-known/agent-card.json"), "技能描述与已发布版本来自卡片面");
 });
 
+test("detail activity: an unknown turn count renders 未知, never a fabricated zero", async () => {
+  const { activityText } = await import("../src/views/AgentDetailView.jsx");
+  assert.equal(activityText(9), "近 7 天 9 回合");
+  assert.equal(activityText(0), "近 7 天 0 回合", "honest zero is still a number");
+  assert.equal(activityText(null), "近 7 天回合数未知");
+  assert.equal(activityText(undefined), "近 7 天回合数未知");
+});
+
 test("mergeDetail: 目录行定状态字段，卡片定技能描述与已发布版本", async () => {
   const { mergeDetail } = await import("../src/views/AgentDetailView.jsx");
   const row = { slug: "s1", name: "甲", status: "serving", turns7d: 9, version: "9", skills: ["a"], chatable: true };

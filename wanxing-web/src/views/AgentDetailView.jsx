@@ -242,6 +242,12 @@ function curlFor(slug) {
 // docs: "直连 …/#/embed/<agentSlug> 仍然可用"), so that is what we print.
 const embedFor = (slug) => `<iframe src="${WANXING_BASE}/#/embed/${slug}"\n        style="width:380px;height:560px;border:0" title="萬星助手"></iframe>`;
 
+// turns7d is null when the usage ledger could not be read — an unknown count,
+// not a zero. Never let `?? 0` fabricate an honest-looking number.
+export function activityText(turns7d) {
+  return turns7d == null ? "近 7 天回合数未知" : `近 7 天 ${turns7d} 回合`;
+}
+
 export function AgentDetailView({ focusSlug }) {
   const [agent, setAgent] = useState(null); // entry object once found
   const [err, setErr] = useState(null); // { status } when the read failed
@@ -446,7 +452,7 @@ export function AgentDetailView({ focusSlug }) {
           >
             {fact.label}
           </span>
-          <span className="text-slate-600 dark:text-slate-400" data-testid="detail-activity">近 7 天 {agent.turns7d ?? 0} 回合</span>
+          <span className="text-slate-600 dark:text-slate-400" data-testid="detail-activity">{activityText(agent.turns7d)}</span>
           {agent.cluster && (
             <span className="text-slate-500 dark:text-slate-400">
               {agent.cluster.role === "default" ? "集群默认成员" : "集群可选成员"}{agent.cluster.name ? ` · ${agent.cluster.name}` : ""}
