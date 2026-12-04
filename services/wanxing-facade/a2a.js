@@ -504,11 +504,14 @@ export function createA2aFace({
   async function snapshotEntries() {
     if (!entrySnapshot.ready) return refreshEntrySnapshot();
     const age = Date.now() - entrySnapshot.at;
+    // Past the hard window the last-good snapshot is no longer honest, so a
+    // successful re-read — not the clock alone — decides: blocking (and
+    // single-flight) means a healthy registry after an idle gap serves fresh
+    // instead of 503-ing the first visitor, while a registry still unreadable
+    // throws source-unavailable. Within the window the stale map is served
+    // while the background refresh runs.
+    if (age >= entryHardTtlMs) return refreshEntrySnapshot();
     if (age >= entryTtlMs) void refreshEntrySnapshot().catch(() => {});
-    // Past the hard window the last-good snapshot is no longer honest: a
-    // registry that has been unreadable this long is source-unavailable, not an
-    // empty or frozen catalog. Within the window the stale map is served.
-    if (age >= entryHardTtlMs) throw registryUnavailable();
     return entrySnapshot.byPath;
   }
 

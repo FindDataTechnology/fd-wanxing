@@ -892,6 +892,24 @@ test("degrade honest: a warm catalog is served last-good through a registry fail
   } finally { await h.close(); }
 });
 
+test("degrade honest: past the hard window an idle-then-healthy registry is re-read, not 503'd", async () => {
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  const h = registryFace({
+    registryFetch: async () => new Response(JSON.stringify({ name: "S", visibility: "public", metadata: {} }), { headers: { "Content-Type": "application/json" } }),
+  });
+  try {
+    assert.equal((await h.call("/api/wanxing/v1/agents")).status, 200);
+    // No traffic for longer than the hard window: age alone is not evidence the
+    // registry is down, so the next reader must re-read instead of 503.
+    now += 301_000;
+    const again = await h.call("/api/wanxing/v1/agents");
+    assert.equal(again.status, 200);
+    assert.equal(again.body.agents[0].slug, "packs-p1-heal");
+  } finally { Date.now = realNow; await h.close(); }
+});
+
 test("degrade honest: A2A cold cache distinguishes unreadable (503) from nonexistent (404)", async () => {
   const unreadable = registryFace({ registryFetch: async () => { throw new Error("ECONNREFUSED"); } });
   try {
