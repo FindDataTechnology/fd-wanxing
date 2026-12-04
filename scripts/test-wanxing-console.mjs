@@ -57,10 +57,12 @@ function harness() {
       return new Response("{}", { status: 404 });
     };
     const app = express();
+    const logs = [];
     const wired = registerWanxingRoutes(app, {
       dataRoot: path.join(tmp, `d-${Math.random().toString(36).slice(2)}`),
       env,
       fetchImpl,
+      log: (m) => logs.push(String(m)),
       sub2api: {
         degraded: () => false,
         deleted: [],
@@ -79,7 +81,7 @@ function harness() {
       },
     });
     const srv = http.createServer(app).listen(0);
-    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv }));
+    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv, logs }));
   }));
 }
 
@@ -587,7 +589,8 @@ test("3.4 two doors observe one fact: whatever the registry says, the console re
 });
 
 test("ops key lifecycle: list a deployer's keys, mark auto-minted, delete; identity refused", async () => {
-  const { srv, base, packsSrv } = await harness();
+  const { srv, base, packsSrv, logs } = await harness();
+  const del = (path, headers = H) => fetch(`${base}/api/wanxing/v1/console/ops/keys/${path}`, { method: "DELETE", headers }).then(async (r) => ({ status: r.status, body: await r.json() }));
   try {
     const listed = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: H }).then(async (r) => ({ status: r.status, body: await r.json() }));
     assert.equal(listed.status, 200, JSON.stringify(listed.body));
@@ -595,11 +598,33 @@ test("ops key lifecycle: list a deployer's keys, mark auto-minted, delete; ident
     assert.equal(listed.body.keys.find((k) => k.id === 11).autoMinted, true);
     assert.equal(listed.body.keys.find((k) => k.id === 12).autoMinted, false);
 
-    const del = await fetch(`${base}/api/wanxing/v1/console/ops/keys/11`, { method: "DELETE", headers: H }).then(async (r) => ({ status: r.status, body: await r.json() }));
-    assert.equal(del.status, 200, JSON.stringify(del.body));
+    // The id alone is not authority: no email scope is refused.
+    assert.equal((await del("11")).status, 400, "an unscoped id delete is refused");
+    // An id outside the named account (or an unknown account) is 404, not a delete.
+    assert.equal((await del("11?email=nobody%40x.test")).status, 404, "unknown account");
+    assert.equal((await del("999?email=known%40x.test")).status, 404, "id not in the account");
+    const asIdentity = await del("11?email=known%40x.test", { Authorization: "Bearer some-id-token" });
+    assert.ok([401, 403].includes(asIdentity.status), `identity must be refused, got ${asIdentity.status}`);
 
-    const asIdentity = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: { Authorization: "Bearer some-id-token" } }).then(async (r) => ({ status: r.status }));
-    assert.ok(asIdentity.status === 401 || asIdentity.status === 403, `identity must be refused, got ${asIdentity.status}`);
+    // A user-created key is refused without force, and none of the above deleted anything.
+    const refused = await del("12?email=known%40x.test");
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, "KEY_NOT_AUTO_MINTED");
+    const still = await fetch(`${base}/api/wanxing/v1/console/ops/keys?email=known%40x.test`, { headers: H }).then((r) => r.json());
+    assert.deepEqual(still.keys.map((k) => k.id), [11, 12], "refusals delete nothing");
+
+    // Force is explicit and audited.
+    const forced = await del("12?email=known%40x.test&force=1");
+    assert.equal(forced.status, 200, JSON.stringify(forced.body));
+    assert.equal(forced.body.audit.autoMinted, false);
+    assert.equal(forced.body.audit.email, "known@x.test");
+    assert.equal(forced.body.audit.userId, 7);
+    assert.equal(forced.body.audit.keyId, 12);
+
+    const automatic = await del("11?email=known%40x.test");
+    assert.equal(automatic.status, 200, JSON.stringify(automatic.body));
+    assert.equal(automatic.body.audit.autoMinted, true);
+    assert.ok(logs.some((m) => m.includes("ops deleted key 11") && m.includes("known@x.test")), "successful delete is audited");
   } finally {
     await new Promise((res) => srv.close(res));
     await new Promise((res) => packsSrv.close(res));

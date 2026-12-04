@@ -430,6 +430,7 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       store.earningsInsertOrIgnore({
         usageId: row.id, deployerUserId: deployer.userId, deployerEmail: deployer.email,
         agentSlug: row.agentSlug, revenueUsd: revenue, amountUsd: amount, commission,
+        serviceRevenueUsd: serviceRevenue, tokenCostUsd: tokenCost,
       });
       // A fresh 200 landed now; a replayed 200 landed on the earlier attempt.
       // Any error (IN_PROGRESS/CONFLICT/…) is NOT landed — the outer catch

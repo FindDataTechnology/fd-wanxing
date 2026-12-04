@@ -1644,6 +1644,50 @@ test("resource billing: the token pass-through charges the caller and credits th
   const earn = h.store.earningsGet(row.id);
   assert.equal(earn.revenueUsd, 0.25);
   assert.equal(earn.amountUsd, 0.22, "tokens 0.15 back + service 0.10 × 0.70");
+  assert.equal(earn.serviceRevenueUsd, 0.1, "the commission base is the service fee alone");
+  assert.equal(earn.tokenCostUsd, 0.15, "the model pass-through, returned in full");
+});
+
+test("earnings display: mixed service+token reports commission on the service base", async () => {
+  // service 0.2 + token 0.1 at 30%: revenue 0.30, amount 0.24. The displayed
+  // percentage is commission on 0.2, NOT amount/revenue (0.24/0.30 = 80%).
+  const h = shareHarness({ config: { tokenRateUsd: 0.001 } });
+  const row = h.core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 90_000, outcome: "ok",
+    usage: { input_tokens: 60, output_tokens: 40 },
+  });
+  assert.equal(await h.core.trySettle(row), true);
+  const earn = h.store.earningsGet(row.id);
+  assert.equal(earn.serviceRevenueUsd, 0.2);
+  assert.equal(earn.tokenCostUsd, 0.1);
+  assert.equal(earn.revenueUsd, 0.3);
+  assert.equal(earn.amountUsd, 0.24);
+  assert.equal(earn.commission, 0.3);
+  // Derived: commission applies to the service base only; the mix ratio is 80%.
+  assert.equal(Number(((earn.amountUsd - earn.tokenCostUsd) / earn.serviceRevenueUsd).toFixed(4)), 0.7);
+  assert.equal(Number((earn.amountUsd / earn.revenueUsd).toFixed(4)), 0.8);
+
+  // Pure service (no tokens): unchanged, and the split is honestly 0 pass-through.
+  const hs = shareHarness();
+  const srow = hs.core.recordUsage({ caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 60_000, outcome: "ok" });
+  await hs.core.trySettle(srow);
+  const se = hs.store.earningsGet(srow.id);
+  assert.equal(se.serviceRevenueUsd, 0.1);
+  assert.equal(se.tokenCostUsd, 0);
+  assert.equal(se.amountUsd, 0.07);
+
+  // Pure token (no service fee): commission on the base is 0 and the
+  // pass-through is returned in full.
+  const ht = shareHarness({ config: { ratePerMin: 0, tokenRateUsd: 0.001 } });
+  const trow = ht.core.recordUsage({
+    caller: CALLER, slug: "a", idemKey: "k", startedAt: 0, endedAt: 60_000, outcome: "ok",
+    usage: { input_tokens: 60, output_tokens: 40 },
+  });
+  await ht.core.trySettle(trow);
+  const te = ht.store.earningsGet(trow.id);
+  assert.equal(te.serviceRevenueUsd, 0);
+  assert.equal(te.tokenCostUsd, 0.1);
+  assert.equal(te.amountUsd, 0.1, "pure token: all of it goes back");
 });
 
 test("resource billing: a 0 token rate keeps the legacy minute-only amount", async () => {

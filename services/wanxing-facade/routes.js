@@ -60,6 +60,7 @@ export function registerWanxingRoutes(app, {
   fetchImpl = null,
   store: storeOpt = null,
   sub2api: sub2apiOpt = null,
+  log: logOpt = null,
 }) {
   const store = storeOpt ?? createWanxingStore({ file: path.join(dataRoot, "wanxing.db") });
 
@@ -271,7 +272,7 @@ export function registerWanxingRoutes(app, {
     // chat face is created after this registration and owns the gates.
     resolveLineState: (line) =>
       chatFaceRef ? chatFaceRef.lineState(line) : Promise.resolve({ state: "closed", reason: "facade_not_ready" }),
-    log: (m) => console.log(`[wanxing:console] ${m}`),
+    log: logOpt ?? ((m) => console.log(`[wanxing:console] ${m}`)),
   });
 
   // ── Desktop seat pairing (add-desktop-fleet-runner ③) ─────────────────────

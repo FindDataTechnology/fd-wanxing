@@ -885,7 +885,9 @@ export function FleetView({ focusSlug } = {}) {
                     <div key={r.usageId} className="flex gap-2 items-center flex-wrap">
                       <span className={`px-1.5 py-0.5 rounded font-mono ${r.status === "settled" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"}`}>{r.status === "settled" ? "已入账" : "待入账"}</span>
                       <span className="font-mono">{r.agentSlug}</span>
-                      <span>回合收入 ${r.revenueUsd?.toFixed(4)} → 分成 <b>${r.amountUsd?.toFixed(4)}</b>（抽成 {(r.commission * 100).toFixed(0)}%）</span>
+                      <span>回合收入 ${r.revenueUsd?.toFixed(4)} → 分成 <b>${r.amountUsd?.toFixed(4)}</b>{r.serviceRevenueUsd != null && r.tokenCostUsd != null
+                        ? `（服务费 $${r.serviceRevenueUsd.toFixed(4)} 抽成 ${(r.commission * 100).toFixed(0)}% · token 全额转付 $${r.tokenCostUsd.toFixed(4)}）`
+                        : `（服务费抽成 ${(r.commission * 100).toFixed(0)}%；token 全额转付）`}</span>
                     </div>
                   ))}
                 </div>

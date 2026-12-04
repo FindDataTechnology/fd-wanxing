@@ -487,7 +487,7 @@ test("3.1 my/earnings: rows and totals for the deployer; ops refused; no-account
     // Seeded ledger for the deployer's user id.
     store.earningsInsertOrIgnore({ usageId: "wu_1", deployerUserId: 42, deployerEmail: DEPLOYER, agentSlug: "packs-p1-chat-agent", revenueUsd: 0.2, amountUsd: 0.14, commission: 0.3 });
     store.earningsMarkSettled("wu_1");
-    store.earningsInsertOrIgnore({ usageId: "wu_2", deployerUserId: 42, deployerEmail: DEPLOYER, agentSlug: "packs-p1-chat-agent", revenueUsd: 0.1, amountUsd: 0.07, commission: 0.3 });
+    store.earningsInsertOrIgnore({ usageId: "wu_2", deployerUserId: 42, deployerEmail: DEPLOYER, agentSlug: "packs-p1-chat-agent", revenueUsd: 0.3, amountUsd: 0.24, commission: 0.3, serviceRevenueUsd: 0.2, tokenCostUsd: 0.1 });
     store.earningsInsertOrIgnore({ usageId: "wu_3", deployerUserId: 7, deployerEmail: "other@x", agentSlug: "packs-p1-chat-agent", revenueUsd: 0.1, amountUsd: 0.07, commission: 0.3 });
 
     const ops = await fetch(base + "/api/wanxing/v1/console/my/earnings", { headers: { Authorization: `Bearer ${OPS_TOKEN}` } });
@@ -498,7 +498,12 @@ test("3.1 my/earnings: rows and totals for the deployer; ops refused; no-account
     const d = await r.json();
     assert.equal(d.rows.length, 2, "only the deployer's rows");
     assert.equal(d.rows[0].usageId, "wu_2", "newest first");
-    assert.deepEqual(d.totals, { settledUsd: 0.14, pendingUsd: 0.07, turns: 2 });
+    // The mixed row carries its own split so the display can name the
+    // commission base instead of dividing amount by the full revenue.
+    assert.equal(d.rows[0].serviceRevenueUsd, 0.2);
+    assert.equal(d.rows[0].tokenCostUsd, 0.1);
+    assert.equal(d.rows[0].amountUsd, 0.24);
+    assert.deepEqual(d.totals, { settledUsd: 0.14, pendingUsd: 0.24, turns: 2 });
 
     // No sub2api account for this identity: honestly empty, still 200.
     sub2api.findUserByEmail = async () => null;

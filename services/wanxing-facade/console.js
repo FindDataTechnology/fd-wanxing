@@ -315,8 +315,28 @@ export function registerConsoleRoutes(app, {
     if (!(await gate(req, res))) return;
     if (!requireToken(req)) return res.status(403).json({ error: "ops credential required" });
     if (!sub2api || sub2api.degraded()) return res.status(503).json({ error: "billing plane not configured" });
-    try { await sub2api.deleteUserApiKey(req.params.id); } catch (e) { return res.status(502).json({ error: e.message }); }
-    return ok(res, { deleted: true, id: Number(req.params.id) });
+    // The id alone is not authority: scope the delete to the account the caller
+    // names and refuse user-created keys unless forced (the list face already
+    // resolves email→userId and marks wanxing: keys, so reuse that rule).
+    const email = String(req.query.email || req.body?.email || "").trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: "email is required to scope the deletion" });
+    const force = String(req.query.force || "") === "1";
+    let acct;
+    try { acct = await sub2api.findUserByEmail(email); } catch (e) { return res.status(502).json({ error: e.message }); }
+    if (!acct) return res.status(404).json({ error: "no sub2api account for this email" });
+    let keys;
+    try { keys = await sub2api.listUserApiKeys(acct.userId); } catch (e) { return res.status(502).json({ error: e.message }); }
+    const key = keys.find((k) => String(k.id) === String(req.params.id));
+    if (!key) return res.status(404).json({ error: "api key not found for this account" });
+    const autoMinted = /^wanxing:/.test(String(key.name || ""));
+    const audit = { actor: "ops", email, userId: acct.userId, keyId: key.id, name: key.name, createdAt: key.created_at, autoMinted };
+    if (!autoMinted && !force) {
+      say(`console: ops refused to delete user-created key ${key.id} (${key.name || "unnamed"}) for ${email}`);
+      return res.status(409).json({ error: "refusing to delete a user-created key without force", code: "KEY_NOT_AUTO_MINTED" });
+    }
+    try { await sub2api.deleteUserApiKey(key.id); } catch (e) { return res.status(502).json({ error: e.message }); }
+    say(`console: ops deleted key ${key.id} (${key.name || "unnamed"}, autoMinted=${autoMinted}) for ${email} (userId ${acct.userId})`);
+    return ok(res, { deleted: true, id: Number(key.id), audit });
   });
 
   app.get("/api/wanxing/v1/console/deployments", async (req, res) => {

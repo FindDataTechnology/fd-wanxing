@@ -573,7 +573,36 @@ test("5.4 PUT reject: records the note, issues nothing, existing plan untouched;
   await h.close();
 });
 
-// fix-plan-period-and-renewal: the observed defect — a cap consumed to zero,
+// fix-wanxing-plan-approval-race: the approve path must claim pending→approved
+// FIRST and issue only from the winner. The negative arm watches the request
+// status at issuance time — the old order issued while still pending, so a
+// concurrent reject could win afterwards and leave the allowance behind.
+test("5.6 approve claims pending→approved before issuing; a failed issue rolls the claim back", async () => {
+  const h = appHarness();
+  const ME = { Authorization: "Bearer good-id-token" };
+  const OPS = { "x-ops-token": OPS_TOKEN };
+  const submitted = await h.call(REQ_PATH, json("POST", { limitMinutes: 5000 }, ME));
+  const ref = submitted.body.request.ref;
+  // Record the row's status at the moment planTopUp runs.
+  let statusAtIssue = null;
+  const originalTopUp = h.store.planTopUp.bind(h.store);
+  h.store.planTopUp = (...args) => { statusAtIssue = h.store.planRequestGet(ref)?.status; return originalTopUp(...args); };
+  const approved = await h.call(`${REQ_PATH}/${ref}`, json("PUT", { status: "approved" }, OPS));
+  assert.equal(approved.status, 200);
+  assert.equal(statusAtIssue, "approved", "issuance must follow the claim; issuing while pending is the race");
+  assert.equal(h.store.planRequestGet(ref).status, "approved");
+
+  // A failed issue must roll the claim back so the request stays re-decidable.
+  const s2 = await h.call(REQ_PATH, json("POST", { limitMinutes: 700 }, ME));
+  const ref2 = s2.body.request.ref;
+  h.store.planTopUp = () => { throw new Error("store unavailable"); };
+  assert.throws(() => h.store.planRequestApproveTopUp(ref2, ""), /store unavailable/);
+  h.store.planTopUp = originalTopUp;
+  assert.equal(h.store.planRequestGet(ref2).status, "pending", "failed issue rolls the claim back");
+  await h.close();
+});
+
+
 // then a renewal approved at the SAME amount, used to leave remaining at 0
 // (silent no-op: approval overwrote the cap with the requested value). Top-up
 // semantics make the renewal restore headroom. Negative arm: any path that

@@ -412,10 +412,18 @@ export function createWanxingStore({ file }) {
     revenue_usd REAL NOT NULL,
     amount_usd REAL NOT NULL,
     commission REAL NOT NULL,
+    service_revenue_usd REAL,
+    token_cost_usd REAL,
     status TEXT NOT NULL CHECK(status IN ('pending', 'settled', 'void')),
     created_at INTEGER NOT NULL,
     settled_at INTEGER
   )`);
+  // The revenue split is what the display needs to state the commission base:
+  // revenue includes the model pass-through, commission applies only to the
+  // service fee. Pre-split rows keep NULL (honestly unknown, never re-derived).
+  const earnCols = new Set(db.prepare(`PRAGMA table_info(wanxing_deployer_earnings)`).all().map((c) => c.name));
+  if (!earnCols.has("service_revenue_usd")) db.exec(`ALTER TABLE wanxing_deployer_earnings ADD COLUMN service_revenue_usd REAL`);
+  if (!earnCols.has("token_cost_usd")) db.exec(`ALTER TABLE wanxing_deployer_earnings ADD COLUMN token_cost_usd REAL`);
 
   // ── Collections (add-deploy-collections, M4③) ─────────────────────────────
   // One table, entries as a JSON list of references — a collection is a
@@ -941,12 +949,15 @@ export function createWanxingStore({ file }) {
     // pending (concurrent decide → the route answers 409).
     planRequestApproveTopUp(ref, note = "") {
       const run = db.transaction(() => {
-        const req = db.prepare(`SELECT ref, user_id, email, limit_minutes, status FROM wanxing_plan_requests WHERE ref = ?`).get(String(ref));
-        if (!req || req.status !== "pending") return null;
-        const plan = this.planTopUp(req.user_id, req.limit_minutes, "ops", note || `申请 ${req.ref}`, req.email);
-        db.prepare(`UPDATE wanxing_plan_requests SET status = 'approved', decided_by = 'ops', decided_note = ?, decided_at = ?
+        // Claim pending→approved FIRST: it is the write that serializes
+        // concurrent operators. Losing the claim (0 rows) must not issue a
+        // top-up; a failed top-up rolls the claim back with the transaction.
+        const claimed = db.prepare(`UPDATE wanxing_plan_requests SET status = 'approved', decided_by = 'ops', decided_note = ?, decided_at = ?
           WHERE ref = ? AND status = 'pending'`).run(String(note || ""), now(), String(ref));
-        return { plan, request: this.planRequestGet(ref) };
+        if (!claimed.changes) return null;
+        const req = this.planRequestGet(ref);
+        const plan = this.planTopUp(req.userId, req.limitMinutes, "ops", note || `申请 ${req.ref}`, req.email);
+        return { plan, request: req };
       });
       return run();
     },
@@ -1131,18 +1142,19 @@ export function createWanxingStore({ file }) {
     // same turn (inline vs sweep race, crash-window backfill) is a no-op, and
     // the caller distinguishes "already there" via earningsGet.
     earningsInsertOrIgnore(row) {
-      const res = db.prepare(`INSERT INTO wanxing_deployer_earnings (usage_id, deployer_user_id, deployer_email, agent_slug, revenue_usd, amount_usd, commission, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+      const res = db.prepare(`INSERT INTO wanxing_deployer_earnings (usage_id, deployer_user_id, deployer_email, agent_slug, revenue_usd, amount_usd, commission, service_revenue_usd, token_cost_usd, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
         ON CONFLICT(usage_id) DO NOTHING`)
         .run(row.usageId, Number(row.deployerUserId), String(row.deployerEmail || ""), String(row.agentSlug),
-          row.revenueUsd, row.amountUsd, row.commission, now());
+          row.revenueUsd, row.amountUsd, row.commission, row.serviceRevenueUsd ?? null, row.tokenCostUsd ?? null, now());
       return res.changes === 1;
     },
     earningsGet(usageId) {
       const r = db.prepare(`SELECT * FROM wanxing_deployer_earnings WHERE usage_id = ?`).get(String(usageId));
       if (!r) return null;
       return { usageId: r.usage_id, deployerUserId: r.deployer_user_id, deployerEmail: r.deployer_email, agentSlug: r.agent_slug,
-        revenueUsd: r.revenue_usd, amountUsd: r.amount_usd, commission: r.commission, status: r.status, createdAt: r.created_at, settledAt: r.settled_at };
+        revenueUsd: r.revenue_usd, amountUsd: r.amount_usd, commission: r.commission,
+        serviceRevenueUsd: r.service_revenue_usd, tokenCostUsd: r.token_cost_usd, status: r.status, createdAt: r.created_at, settledAt: r.settled_at };
     },
     earningsMarkSettled(usageId) {
       db.prepare(`UPDATE wanxing_deployer_earnings SET status = 'settled', settled_at = ? WHERE usage_id = ? AND status = 'pending'`).run(now(), String(usageId));

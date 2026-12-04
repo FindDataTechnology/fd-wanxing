@@ -278,10 +278,16 @@ export function OpsView() {
 
   const deleteKey = async (k) => {
     if (!window.confirm(`删除 ${k.name || k.id}？此操作不可撤销。`)) return;
+    // The delete is scoped to the account the list was loaded for; user-created
+    // keys need an explicit second confirmation and the server's force flag.
+    const force = !k.autoMinted;
+    if (force && !window.confirm(`「${k.name || k.id}」不是 wanxing: 自动铸造的 key，确认强制删除？`)) return;
     setKeyBusy(true);
     setKeyErr("");
     try {
-      const r = await authFetch(`/api/wanxing/v1/console/ops/keys/${Number(k.id)}`, { method: "DELETE" });
+      const qs = new URLSearchParams({ email: keyEmail.trim() });
+      if (force) qs.set("force", "1");
+      const r = await authFetch(`/api/wanxing/v1/console/ops/keys/${Number(k.id)}?${qs}`, { method: "DELETE" });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
       await loadKeys();
