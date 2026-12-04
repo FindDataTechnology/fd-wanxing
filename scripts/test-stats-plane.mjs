@@ -230,6 +230,76 @@ test("sub2api pull: follows pagination and honors the envelope code", async () =
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// fix-fleet-observer-cost-currency: currency is part of the aggregation key,
+// quota is not money, and a missing currency is never guessed as USD.
+test("sub2api pull: CNY and USD stay separate and never sum into one number", async () => {
+  const dir = tmpData();
+  try {
+    const fakeFetch = async () => ({ ok: true, json: async () => ({ code: 0, data: { items: [
+      { key: "k1", input_tokens: 1, total_cost: 7, currency: "cny" },
+      { key: "k1", input_tokens: 2, total_cost: 1, currency: "USD" },
+    ] } }) });
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", fetchImpl: fakeFetch, sub2api: { baseUrl: "https://s2a", token: "adm" }, log: () => {} });
+    await obs.sub2apiPull();
+    const rows = obs.statsStore.sub2apiDaily(0);
+    obs.close();
+    const cny = rows.find((r) => r.currency === "CNY");
+    const usd = rows.find((r) => r.currency === "USD");
+    assert.ok(cny && usd, "one bucket per currency");
+    assert.equal(Number(cny.cost), 7);
+    assert.equal(Number(usd.cost), 1);
+    assert.equal(rows.some((r) => Number(r.cost) === 8), false, "never ¥7 + $1 = 8");
+    assert.equal(usd.cost_gap, false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("sub2api pull: quota-only is an unknown cost gap, not $500000", async () => {
+  const dir = tmpData();
+  try {
+    const fakeFetch = async () => ({ ok: true, json: async () => ({ code: 0, data: { items: [{ key: "k1", quota: 500000 }] } }) });
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", fetchImpl: fakeFetch, sub2api: { baseUrl: "https://s2a", token: "adm" }, log: () => {} });
+    await obs.sub2apiPull();
+    const rows = obs.statsStore.sub2apiDaily(0);
+    obs.close();
+    assert.equal(rows[0].cost, null, "quota is not a cost");
+    assert.equal(rows[0].cost_gap, true, "the gap is explicit");
+    assert.equal(rows[0].currency, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("sub2api pull: an amount without a currency stays unknown (never assumed USD)", async () => {
+  const dir = tmpData();
+  try {
+    const fakeFetch = async () => ({ ok: true, json: async () => ({ code: 0, data: { items: [{ key: "k1", total_cost: 2.5 }] } }) });
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", fetchImpl: fakeFetch, sub2api: { baseUrl: "https://s2a", token: "adm" }, log: () => {} });
+    await obs.sub2apiPull();
+    const rows = obs.statsStore.sub2apiDaily(0);
+    obs.close();
+    assert.equal(rows[0].cost, "2.5");
+    assert.equal(rows[0].currency, null, "missing currency is not filled in");
+    assert.equal(rows[0].currency_unknown, true, "the report can name the unknown");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("sub2api pull: all-USD rows keep their existing summed value", async () => {
+  const dir = tmpData();
+  try {
+    const fakeFetch = async () => ({ ok: true, json: async () => ({ code: 0, data: { items: [
+      { key: "k1", total_cost: 0.4, currency: "USD" },
+      { key: "k1", total_cost: 0.6, currency: "USD" },
+    ] } }) });
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", fetchImpl: fakeFetch, sub2api: { baseUrl: "https://s2a", token: "adm" }, log: () => {} });
+    await obs.sub2apiPull();
+    const rows = obs.statsStore.sub2apiDaily(0);
+    obs.close();
+    assert.equal(rows.length, 2, "one row per sliding-window day");
+    for (const r of rows) {
+      assert.equal(r.currency, "USD");
+      assert.equal(Number(r.cost), 1);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // Measured 2026-10-19: /api/v1/admin/usage reports `total`/`pages` RELATIVE to
 // the requested page (p1→201, p2→401, p3→601), so trusting `pages` truncates
 // the day. The only sound stop is a short page.

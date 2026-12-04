@@ -571,7 +571,9 @@ export function createObserver({
         seen += items.length;
         for (const it of items) {
           const r = mapSub2apiRow(it, day);
-          const k = `${r.day}|${r.bucket}|${r.kind}`;
+          // Currency is part of the identity (fix-fleet-observer-cost-currency):
+          // CNY and USD never sum into one number. NULL/unknown is its own slot.
+          const k = `${r.day}|${r.bucket}|${r.kind}|${r.currency ?? ""}`;
           const prev = agg.get(k);
           if (!prev) { agg.set(k, { ...r }); continue; }
           prev.tokens_in += r.tokens_in;
@@ -579,6 +581,7 @@ export function createObserver({
           prev.requests += r.requests;
           const c = Number(r.cost);
           if (Number.isFinite(c)) prev.cost = String((Number(prev.cost) || 0) + c);
+          prev.cost_gap = prev.cost_gap || r.cost_gap;
         }
         if (items.length < PAGE_SIZE) break; // last page
       }
@@ -846,6 +849,14 @@ export function createObserver({
 function mapSub2apiRow(it, day) {
   const key = it.api_key_id ?? it.key ?? it.key_label ?? it.user_id ?? "";
   const model = it.model ? String(it.model) : "";
+  // Money fields only. `quota` is an allowance integer, never a cost
+  // (fix-fleet-observer-cost-currency): treating it as dollars inflated the
+  // board by orders of magnitude.
+  const amount = it.total_cost ?? it.actual_cost ?? it.cost ?? it.amount ?? null;
+  const cost = amount != null && Number.isFinite(Number(amount)) ? Number(amount) : null;
+  const currency = it.currency != null && String(it.currency).trim() !== ""
+    ? String(it.currency).trim().toUpperCase()
+    : null; // never guessed: a missing currency stays unknown
   return {
     day,
     bucket: model ? `${key}:${model}` : String(key),
@@ -856,7 +867,10 @@ function mapSub2apiRow(it, day) {
     // counter field, so each row contributes 1 (summed by the upsert below is
     // a plain set — the caller aggregates before writing).
     requests: Number(it.requests ?? it.count ?? it.call_count ?? 1) || 0,
-    cost: it.total_cost ?? it.actual_cost ?? it.cost ?? it.amount ?? it.quota ?? null,
-    currency: it.currency ?? (it.total_cost != null || it.actual_cost != null || it.cost != null || it.amount != null ? "USD" : null),
+    cost,
+    currency,
+    // Honest gap: an unmapped amount (e.g. quota-only) is not $0, it is unknown.
+    cost_gap: cost == null ? 1 : 0,
+    currency_unknown: cost != null && currency == null ? 1 : 0,
   };
 }

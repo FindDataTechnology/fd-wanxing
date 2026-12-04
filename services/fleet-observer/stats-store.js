@@ -73,9 +73,11 @@ export function createStatsStore({ file }) {
       tokens_out INTEGER NOT NULL DEFAULT 0,
       requests INTEGER NOT NULL DEFAULT 0,
       cost TEXT,
-      currency TEXT,
+      currency TEXT NOT NULL DEFAULT '',
+      cost_gap INTEGER NOT NULL DEFAULT 0,
+      currency_unknown INTEGER NOT NULL DEFAULT 0,
       fetched_at INTEGER NOT NULL,
-      PRIMARY KEY (day, bucket, kind)
+      PRIMARY KEY (day, bucket, kind, currency)
     );
 
     CREATE TABLE IF NOT EXISTS collector_tokens (
@@ -87,6 +89,33 @@ export function createStatsStore({ file }) {
 
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
+
+  // Currency entered the key (fix-fleet-observer-cost-currency): rebuild a
+  // pre-change table whose PK ignored it. Idempotent — a table already carrying
+  // the 4-column PK is left alone. Old NULL currencies become the unknown slot.
+  const s2sql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='sub2api_day'").get()?.sql ?? "";
+  if (!s2sql.replace(/\s+/g, "").includes("PRIMARYKEY(day,bucket,kind,currency)")) {
+    db.exec(`
+      ALTER TABLE sub2api_day RENAME TO sub2api_day_legacy;
+      CREATE TABLE sub2api_day (
+        day TEXT NOT NULL,
+        bucket TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'usage',
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        requests INTEGER NOT NULL DEFAULT 0,
+        cost TEXT,
+        currency TEXT NOT NULL DEFAULT '',
+        cost_gap INTEGER NOT NULL DEFAULT 0,
+        currency_unknown INTEGER NOT NULL DEFAULT 0,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (day, bucket, kind, currency)
+      );
+      INSERT INTO sub2api_day (day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at)
+        SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, COALESCE(currency, ''), 0, 0, fetched_at FROM sub2api_day_legacy;
+      DROP TABLE sub2api_day_legacy;
+    `);
+  }
 
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 
@@ -151,15 +180,16 @@ export function createStatsStore({ file }) {
 
   function recordSub2apiDay(rows, fetchedAt) {
     const tx = db.transaction(() => {
-      const ins = db.prepare(`INSERT INTO sub2api_day (day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, fetched_at)
-        VALUES (?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(day, bucket, kind) DO UPDATE SET tokens_in=excluded.tokens_in,
+      const ins = db.prepare(`INSERT INTO sub2api_day (day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(day, bucket, kind, currency) DO UPDATE SET tokens_in=excluded.tokens_in,
           tokens_out=excluded.tokens_out, requests=excluded.requests, cost=excluded.cost,
-          currency=excluded.currency, fetched_at=excluded.fetched_at`);
+          cost_gap=excluded.cost_gap, currency_unknown=excluded.currency_unknown, fetched_at=excluded.fetched_at`);
       for (const r of rows) {
         ins.run(String(r.day), String(r.bucket ?? ""), String(r.kind ?? "usage"),
           Number(r.tokens_in) || 0, Number(r.tokens_out) || 0, Number(r.requests) || 0,
-          r.cost != null ? String(r.cost) : null, r.currency ?? null, fetchedAt);
+          r.cost != null ? String(r.cost) : null, String(r.currency ?? ""),
+          r.cost_gap ? 1 : 0, r.currency_unknown ? 1 : 0, fetchedAt);
       }
       setMeta("sub2api_last_success", String(fetchedAt));
     });
@@ -202,9 +232,15 @@ export function createStatsStore({ file }) {
   }
 
   function sub2apiDaily(sinceMs) {
-    return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, fetched_at FROM sub2api_day ORDER BY day")
+    return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at FROM sub2api_day ORDER BY day")
       .all()
-      .filter((r) => Date.parse(r.day + "T00:00:00Z") >= sinceMs);
+      .filter((r) => Date.parse(r.day + "T00:00:00Z") >= sinceMs)
+      .map((r) => ({
+        ...r,
+        currency: r.currency || null, // '' is the DB's "unknown" slot
+        cost_gap: r.cost_gap === 1,
+        currency_unknown: r.currency_unknown === 1,
+      }));
   }
 
   function overview(sinceMs) {
