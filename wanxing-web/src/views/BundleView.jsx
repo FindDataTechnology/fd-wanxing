@@ -41,11 +41,14 @@ export function BundleView({ focusSlug: focusId } = {}) {
     fetch(`/api/wanxing/v1/collections/${encodeURIComponent(focusId)}`)
       .then(async (r) => {
         if (r.status === 404) throw Object.assign(new Error("not-found"), { notFound: true });
+        // 503 = the packs surface is unreachable; distinct from a missing
+        // collection and from an individual pack being delisted.
+        if (r.status === 503) throw Object.assign(new Error("unavailable"), { unavailable: true });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then((d) => live && (setDoc(d), setErr("")))
-      .catch((e) => live && setErr(e.notFound ? "not-found" : String(e?.message || e)));
+      .catch((e) => live && setErr(e.notFound ? "not-found" : e.unavailable ? "unavailable" : String(e?.message || e)));
     return () => {
       live = false;
     };
@@ -57,6 +60,14 @@ export function BundleView({ focusSlug: focusId } = {}) {
         <div className="text-2xl">🛖</div>
         <div className="text-sm text-slate-500">套装不存在或未公开——链接可能已失效。</div>
         <a href="#/catalog" className="text-accent dark:text-accent underline text-sm">去目录逛逛</a>
+      </div>
+    );
+  }
+  if (err === "unavailable") {
+    return (
+      <div className="max-w-lg mx-auto mt-16 text-center space-y-2" data-testid="bundle-unavailable">
+        <div className="text-2xl">⏳</div>
+        <div className="text-sm text-slate-500">目录暂不可达，请稍后重试。</div>
       </div>
     );
   }
@@ -87,6 +98,7 @@ export function BundleView({ focusSlug: focusId } = {}) {
       {token ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
           <div className="text-xs font-semibold">一键部署此套装（按你的计费键）</div>
+          <div className="text-[11px] text-slate-400">部署需已开通权限的账号；若提示未开通，请联系运营开通。</div>
           <BundleDeployDialog collectionId={c.id} entries={c.entries.length} />
         </div>
       ) : (

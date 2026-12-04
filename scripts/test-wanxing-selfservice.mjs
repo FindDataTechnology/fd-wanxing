@@ -274,16 +274,25 @@ test("wizard: agents selection maps keys over the selection; config rides verbat
     assert.deepEqual(fwd.budgets, { "chat-agent": 20 });
     assert.deepEqual(fwd.rhythms, { "chat-agent": [{ every: "1h" }] });
 
-    // The default (no agents key) still maps over EVERY serving agent — the
-    // self-service v1 contract, byte for byte.
+    // A whole-pack (no agents key) multi-agent deploy with ONE pasted key is
+    // refused before the facet — the facet rejects one key across two agents.
     const r2 = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", {
       method: "POST",
       body: JSON.stringify({ billingKey: "sk-good" }),
     });
-    assert.equal(r2.status, 200);
-    const fwd2 = facet.seen.filter((s) => s.path === "/deploy").at(-1).body;
-    assert.equal(fwd2.agents, undefined);
-    assert.deepEqual(Object.keys(fwd2.billingKeys).sort(), ["chat-agent", "report-agent"]);
+    assert.equal(r2.status, 400);
+    assert.match(String(r2.body.error), /自动配置|拆条目/);
+
+    // The auto path (no key) maps over every serving agent and lets the facet
+    // mint one key per agent — the fix for the old duplicate-key forward.
+    const r3 = await h.asDeployer("/api/wanxing/v1/console/my/packs/p1/deploy", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    assert.equal(r3.status, 200);
+    const fwd3 = facet.seen.filter((s) => s.path === "/deploy").at(-1).body;
+    assert.equal(fwd3.agents, undefined);
+    assert.equal(fwd3.billingKeys, undefined, "auto path leaves minting to the facet");
   } finally {
     await h.close();
     await facet.close();

@@ -248,6 +248,17 @@ export function createSelfServiceFace({
     // mapping follows the selection — an absent `agents` maps over every
     // serving agent exactly as before (self-service v1 contract).
     const selected = Array.isArray(agentsBody) ? agentsBody.map(String) : serving.map((a) => a.id);
+    // Fix-bundle-deploy-multi-agent-key: the facet rejects one key serving two
+    // agents (gateway/packs.js duplicate check). Refuse here with an actionable
+    // hint instead of a bare facet 400 — auto (empty key) mints one per agent.
+    if (billingKey && selected.length > 1) {
+      return {
+        status: 400,
+        body: {
+          error: `该条目会部署 ${selected.length} 个 agent，但一个计费键只能绑一个 agent——留空走自动配置（每个 agent 自动铸一把键），或按 agent 拆条目分批部署`,
+        },
+      };
+    }
     const fwdBody = {
       ...(runnerIdBody ? { runnerId: runnerIdBody } : {}),
       ...(seatGrant ? { seatGrant } : {}),
@@ -337,10 +348,19 @@ export function createSelfServiceFace({
 
   // Entry resolution for detail/share views: cached browse (name, version,
   // curation), cached serving agents (agent names), snapshot (in-service).
+  // Returns { entries, groupUnavailable } — a browse failure is a source
+  // outage, not "every pack vanished" (fix-collection-source-unavailable):
+  // the read faces answer 503 instead of rendering null names as delisted.
   const resolveEntries = async (identity, entries) => {
-    const browse = await facetCall(identity, "/api/packs?pageSize=100")
-      .then(async (r) => (r.ok ? await r.json() : null))
-      .catch(() => null);
+    let browse = null;
+    let groupUnavailable = false;
+    try {
+      const r = await facetCall(identity, "/api/packs?pageSize=100");
+      if (r.ok) browse = await r.json();
+      else groupUnavailable = true;
+    } catch {
+      groupUnavailable = true;
+    }
     const byId = new Map((browse?.packs ?? []).map((p) => [p.id, p]));
     let inServiceIds = new Set();
     try {
@@ -366,7 +386,7 @@ export function createSelfServiceFace({
         ...(e.suggestedConfig ? { suggestedConfig: e.suggestedConfig } : {}),
       });
     }
-    return out;
+    return { entries: out, groupUnavailable };
   };
 
   function register(app) {
@@ -586,7 +606,9 @@ export function createSelfServiceFace({
       const c = store.collectionGet(req.params.id);
       if (!c || c.ownerEmail !== who.email) return res.status(404).json({ error: "collection not found" });
       if (needChannel(res)) return;
-      res.json({ collection: { ...c, entries: await resolveEntries(who.identity, c.entries) } });
+      const { entries, groupUnavailable } = await resolveEntries(who.identity, c.entries);
+      if (groupUnavailable) return res.status(503).json({ error: "packs surface unreachable — collection entries cannot be resolved, try again shortly" });
+      res.json({ collection: { ...c, entries } });
     });
 
     app.put("/api/wanxing/v1/console/collections/:id", express.json({ limit: "32kb" }), async (req, res) => {
@@ -620,7 +642,8 @@ export function createSelfServiceFace({
       if (err) return res.status(400).json({ error: err });
       const updated = store.collectionUpdate(c.id, { entries: req.body.entries });
       log(`selfservice: ${who.email} set ${req.body.entries.length} entries on ${c.id}`);
-      res.json({ collection: { ...updated, entries: await resolveEntries(who.identity, updated.entries) } });
+      const { entries, groupUnavailable } = await resolveEntries(who.identity, updated.entries);
+      res.json({ collection: { ...updated, entries, ...(groupUnavailable ? { groupUnavailable: true } : {}) } });
     });
 
     app.delete("/api/wanxing/v1/console/collections/:id", async (req, res) => {
@@ -708,7 +731,8 @@ export function createSelfServiceFace({
       if (!c || c.visibility !== "public") return res.status(404).json({ error: "collection not found" });
       // The share face resolves against the anonymous browse — the same view
       // any visitor gets; owner email never rides.
-      const entries = await resolveEntries({ email: "", groups: [] }, c.entries);
+      const { entries, groupUnavailable } = await resolveEntries({ email: "", groups: [] }, c.entries);
+      if (groupUnavailable) return res.status(503).json({ error: "packs surface unreachable — try again shortly" });
       res.json({ collection: { id: c.id, name: c.name, description: c.description, entries, updatedAt: c.updatedAt } });
     });
 

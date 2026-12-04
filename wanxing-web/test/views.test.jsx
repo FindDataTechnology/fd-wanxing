@@ -838,3 +838,23 @@ test("BundleEntry hides an unresolvable packId and translates the category", asy
   const named = renderOk(<BundleEntry e={{ packId: "p1", packName: "文档工坊" }} />, "bundle entry named");
   assert.ok(named.includes("文档工坊"));
 });
+
+// fix-bundle-deploy-multi-agent-key: the dialog defaults to auto (empty key
+// mints per agent); manual is only a typed-in path.
+test("BundleDeployDialog defaults to auto billing (submit enabled with no key)", async () => {
+  const { BundleDeployDialog } = await import("../src/components/BundleDeployDialog.jsx");
+  const html = renderOk(<BundleDeployDialog collectionId="c1" entries={3} />, "bundle deploy dialog auto");
+  assert.ok(html.includes("自动配置"), "auto is the default mode");
+  assert.ok(!html.includes('data-testid="bundle-billing-key"'), "no key input in auto mode");
+  assert.ok(!html.includes('data-testid="bundle-deploy-submit" disabled'), "empty key no longer blocks submit");
+});
+
+// fix-collection-source-unavailable-and-deploy-gate: a non-allowlisted
+// identity's 401 is translated into the actual remedy, not raw gate wording.
+test("deployFailureMessage translates 401/403 into a readable permission hint", async () => {
+  const { deployFailureMessage } = await import("../src/components/BundleDeployDialog.jsx");
+  assert.match(deployFailureMessage(401, null), /未开通部署权限/);
+  assert.match(deployFailureMessage(403, { error: "x" }), /未开通部署权限/);
+  assert.equal(deployFailureMessage(500, { error: "boom" }), "boom");
+  assert.equal(deployFailureMessage(502, { error: { message: "deep" } }), "deep");
+});

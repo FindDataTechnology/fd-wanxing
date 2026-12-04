@@ -5,7 +5,19 @@
 import { useState } from "react";
 import { authFetch } from "../auth.js";
 
+// A non-allowlisted identity (e.g. a chat-gate tenant) reaches this dialog
+// with a valid token but no deploy permission; the console gate answers 401.
+// Translate it into the actual remedy instead of the raw gate wording
+// (fix-collection-source-unavailable-and-deploy-gate).
+export const deployFailureMessage = (status, body) => {
+  if (status === 401 || status === 403) {
+    return "此账号未开通部署权限——请联系运营为你的账号开通，或改用已开通的部署账号登录。";
+  }
+  return body?.error?.message || body?.error || `HTTP ${status}`;
+};
+
 export function BundleDeployDialog({ collectionId, entries, onDone = () => {} }) {
+  const [billingMode, setBillingMode] = useState("auto");
   const [billingKey, setBillingKey] = useState("");
   const [notifyChannel, setNotifyChannel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -20,10 +32,13 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
       const r = await authFetch(`/api/wanxing/v1/console/collections/${encodeURIComponent(collectionId)}/deploy`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ billingKey, ...(notifyChannel ? { notifyChannel } : {}) }),
+        body: JSON.stringify({
+          ...(billingMode === "manual" && billingKey ? { billingKey } : {}),
+          ...(notifyChannel ? { notifyChannel } : {}),
+        }),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error?.message || d.error || `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(deployFailureMessage(r.status, d));
       setResults(d);
       onDone(d);
     } catch (e) {
@@ -44,11 +59,33 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
     <div className="space-y-2" data-testid="bundle-deploy-dialog">
       <div className="grid gap-2 sm:grid-cols-2 text-xs">
         <label className="space-y-1">
-          <span className="text-slate-500">计费键（你的 sub2api sk-…，全部条目共用）</span>
-          <input type="password" value={billingKey} onChange={(e) => setBillingKey(e.target.value)} placeholder="sk-…"
-            className={`${inputCls} w-full`} data-testid="bundle-billing-key" />
+          <span className="text-slate-500">计费键</span>
+          <div className="flex gap-1" data-testid="bundle-billing-mode">
+            <button
+              type="button"
+              onClick={() => setBillingMode("auto")}
+              className={`px-2 py-1 rounded-md border text-xs ${billingMode === "auto" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
+              data-testid="bundle-billing-auto"
+            >
+              自动配置（推荐）
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillingMode("manual")}
+              className={`px-2 py-1 rounded-md border text-xs ${billingMode === "manual" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
+              data-testid="bundle-billing-manual"
+            >
+              使用自有键
+            </button>
+          </div>
+          {billingMode === "manual" && (
+            <input type="password" value={billingKey} onChange={(e) => setBillingKey(e.target.value)} placeholder="sk-…"
+              className={`${inputCls} w-full`} data-testid="bundle-billing-key" />
+          )}
           <span className="block text-[11px] text-slate-400">
-            在 <a href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer" className="underline">计费面板</a> 创建；套装内每个条目的回合按分钟实扣此键。
+            {billingMode === "auto"
+              ? "部署时经词元自动为每个 agent 铸一把调用键（一 agent 一键，成本可归因），无需粘贴。"
+              : <>在 <a href="https://token.finddatatech.cloud" target="_blank" rel="noreferrer" className="underline">计费面板</a> 自铸 sk-…；套装内每个条目的回合按分钟实扣此键。多 agent 条目不能共用一个键——按 agent 拆条目，或改回自动配置。</>}
           </span>
         </label>
         <label className="space-y-1">
@@ -59,7 +96,7 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
       </div>
       {err && <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="bundle-deploy-error">{err}</div>}
       <button
-        disabled={busy || !billingKey}
+        disabled={busy || (billingMode === "manual" && !billingKey)}
         onClick={submit}
         className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
         data-testid="bundle-deploy-submit"

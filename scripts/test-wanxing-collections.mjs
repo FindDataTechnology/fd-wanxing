@@ -32,11 +32,14 @@ const BOB = "bob@finddata.tech";
 const freshStore = () => createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
 
 // Stub facet: browse/detail/deploy, recording forwarded deploys.
-function stubFacet({ packs = [], deployReplyFor = null } = {}) {
+function stubFacet({ packs = [], deployReplyFor = null, browseFail = false } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
-  app.get("/api/packs", (_req, res) => res.json({ packs: packs.filter((p) => !p.unlisted) }));
+  app.get("/api/packs", (_req, res) => {
+    if (browseFail) return res.status(500).json({ error: "browse down" });
+    res.json({ packs: packs.filter((p) => !p.unlisted) });
+  });
   app.get("/api/packs/:id", (req, res) => {
     const p = packs.find((x) => x.id === req.params.id);
     if (!p) return res.status(404).json({ error: "Pack not found" });
@@ -44,9 +47,20 @@ function stubFacet({ packs = [], deployReplyFor = null } = {}) {
   });
   app.post("/api/packs/:id/versions/:v/deploy", (req, res) => {
     seen.push({ packId: req.params.id, body: req.body, user: req.headers["x-facet-user"] });
+    // Real facet contract (gateway/packs.js): one key cannot serve two agents.
+    // A regression that forwards duplicate keys goes red here.
+    const keys = Object.values(req.body?.billingKeys ?? {});
+    if (new Set(keys).size !== keys.length) {
+      return res.status(400).json({ error: "billing key rejected (duplicate): one key cannot serve two agents of this pack", code: "BILLING_KEY_INVALID", reason: "duplicate" });
+    }
     const reply = deployReplyFor?.(req.params.id);
     if (reply) return res.status(reply.status).json(reply.body);
-    res.json({ deployed: (req.body?.agents ?? Object.keys(req.body?.billingKeys ?? {})).map((id) => ({ agentId: id, agentPath: `/packs/${req.params.id}/${id}` })) });
+    // Auto path carries no keys: the facet mints one per serving agent.
+    const agents = req.body?.agents
+      ?? (Object.keys(req.body?.billingKeys ?? {}).length
+        ? Object.keys(req.body.billingKeys)
+        : (packs.find((x) => x.id === req.params.id)?.manifest?.agents ?? []).filter((a) => a.serving).map((a) => a.id));
+    res.json({ deployed: agents.map((id) => ({ agentId: id, agentPath: `/packs/${req.params.id}/${id}` })) });
   });
   const server = http.createServer(app).listen(0);
   return {
@@ -168,7 +182,9 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     packs: [
       pack("own1"),
       pack("foreign1", { authorEmail: "other@x.y" }),
-      pack("refused1", { authorEmail: "other@x.y" }),
+      // Single serving agent: an agent-less entry forwards ONE key (legal);
+      // the 402 passthrough stays under test without tripping the one-key rule.
+      pack("refused1", { authorEmail: "other@x.y", manifest: { agents: [{ id: "a1", name: "甲", serving: { protocol: "a2a" } }] } }),
     ],
     deployReplyFor: (id) => (id === "refused1" ? { status: 402, body: { error: { code: "BALANCE_GATE", message: "no balance" } } } : null),
   });
@@ -213,10 +229,10 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     // foreign1 never forwarded (skipped before the core's forward); refused1 did.
     assert.equal(facet.seen.filter((x) => x.packId === "foreign1").length, 0);
     assert.equal(facet.seen.filter((x) => x.packId === "refused1").length, 1);
-    // refused1 has no agentId → deploys every serving agent under the key.
+    // refused1 has no agentId → deploys its one serving agent under the key.
     const fwdRefused = facet.seen.find((x) => x.packId === "refused1");
     assert.equal(fwdRefused.body.agents, undefined);
-    assert.deepEqual(Object.keys(fwdRefused.body.billingKeys).sort(), ["a1", "a2"]);
+    assert.deepEqual(Object.keys(fwdRefused.body.billingKeys), ["a1"]);
 
     // Bob (a different verified identity) may deploy Alice's PUBLIC bundle.
     const bobOut = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { token: BOB_TOKEN, method: "POST", body: { billingKey: "sk-bob" } });
@@ -231,6 +247,61 @@ test("bundle deploy: per-entry verdicts — deployed / skipped-in-service / refu
     const bobFwdIdent = JSON.parse(Buffer.from(facet.seen.filter((x) => x.packId === "own1").at(-1).user, "base64url").toString());
     assert.ok(bobFwdIdent.groups.includes("creators"));
     assert.equal(bobFwdIdent.email, BOB);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("bundle deploy: multi-agent pack — provided single key refuses with an actionable hint; empty key auto-mints", async () => {
+  const facet = await stubFacet({ packs: [pack("multi")] }); // default pack: a1 + a2 serving
+  const h = await harness({ facet });
+  try {
+    const created = await h.call("/api/wanxing/v1/console/collections", { method: "POST", body: { name: "多 agent 套装", visibility: "public" } });
+    const id = created.body.collection.id;
+    await h.call(`/api/wanxing/v1/console/collections/${id}/entries`, {
+      method: "PUT",
+      body: { entries: [{ packId: "multi" }] },
+    });
+
+    // A pasted key on an agent-less multi-agent entry is refused BEFORE the
+    // facet (one key cannot serve two agents), with a way forward.
+    const keyed = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: { billingKey: "sk-one" } });
+    assert.equal(keyed.status, 200);
+    assert.equal(keyed.body.results[0].verdict, "refused");
+    assert.match(String(keyed.body.results[0].error), /自动配置|拆条目/);
+    assert.equal(facet.seen.filter((x) => x.packId === "multi").length, 0, "no duplicate-key forward reached the facet");
+
+    // Empty key = auto: the facade forwards no billingKeys; the facet mints
+    // one per agent, so both agents deploy.
+    const auto = await h.call(`/api/wanxing/v1/console/collections/${id}/deploy`, { method: "POST", body: {} });
+    assert.equal(auto.status, 200);
+    assert.equal(auto.body.results[0].verdict, "deployed");
+    assert.deepEqual(auto.body.deployedSlugs.sort(), ["packs-multi-a1", "packs-multi-a2"]);
+    const fwd = facet.seen.filter((x) => x.packId === "multi").at(-1);
+    assert.equal(fwd.body.billingKeys, undefined, "auto path mints upstream, no pasted key");
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("collection reads: a browse outage is 503 (source unavailable), never a 200 of delisted packs", async () => {
+  const facet = await stubFacet({ packs: [pack("p1")], browseFail: true });
+  const h = await harness({ facet });
+  try {
+    const created = await h.call("/api/wanxing/v1/console/collections", { method: "POST", body: { name: "集合", visibility: "public" } });
+    const id = created.body.collection.id;
+    // Entry write succeeds (it does not depend on browse); the enrichment
+    // rides back with the explicit outage flag.
+    const put = await h.call(`/api/wanxing/v1/console/collections/${id}/entries`, { method: "PUT", body: { entries: [{ packId: "p1" }] } });
+    assert.equal(put.status, 200);
+    assert.equal(put.body.collection.groupUnavailable, true);
+
+    const consoleRead = await h.call(`/api/wanxing/v1/console/collections/${id}`);
+    assert.equal(consoleRead.status, 503);
+    const pubRead = await fetch(`${h.base}/api/wanxing/v1/collections/${id}`);
+    assert.equal(pubRead.status, 503);
   } finally {
     await h.close();
     await facet.close();
