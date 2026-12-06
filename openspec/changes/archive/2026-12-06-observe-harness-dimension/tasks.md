@@ -11,7 +11,7 @@
 
 ## 1. runner 带上实际 harness
 
-- [ ] 1.1 `paas/agent-runner/manager.js` 两支 `#fleetEmit("turn_ended", …)` 增加 `harness`（取实际 adapter harness 名）—— **paas 侧改动，不在本 lane 写权限内**。补丁位置：`manager.js:1119-1126`（成功支）与 `:1178-1185`（失败支）的 payload 内加 `harness: <实际值> ?? "unknown"`（`entry.metadata.harness` 是声明值；取 adapter/registry 判定后的实际值）。本 lane 的 fd-wanxing 侧已消费 `payload.harness`（observer.js:416）并在 `wanxing_usage` 落列。
+- [x] 1.1 `paas/agent-runner/manager.js` 两支 `#fleetEmit("turn_ended", …)` 增加 `harness`（取实际 adapter harness 名）—— **paas 侧改动，不在本 lane 写权限内**。补丁位置：`manager.js:1119-1126`（成功支）与 `:1178-1185`（失败支）的 payload 内加 `harness: <实际值> ?? "unknown"`（`entry.metadata.harness` 是声明值；取 adapter/registry 判定后的实际值）。本 lane 的 fd-wanxing 侧已消费 `payload.harness`（observer.js:416）并在 `wanxing_usage` 落列。验证：paas gitee/main@manager.js:1144/1206 已含 `harness` 字段；镜像 `sha-a38b944` 上产。
 
 ## 2. 用量行保存 harness
 

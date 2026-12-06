@@ -24,7 +24,7 @@
 ## 3. 存活读面
 
 - [x] 3.1 阈值按采集器真实节奏注入：默认 `collectorStaleMs=1.5h`/`collectorLostMs=3h`（observer.js:80-81,326-327），按每小时 `--once` 节奏定，非分钟级。
-- [x] 3.2 三态 ok/stale/lost：`collectorLiveness()`（observer.js:329-334）挂到 stats/board `collector_liveness`（observer.js:928）。验证：`test-stats-plane.mjs` "observer /ingest/local: empty batch is a heartbeat…"。
+- [x] 3.2 三态 ok/stale/lost：`collectorLiveness()`（observer.js:329-334）挂到 stats/board `collector_liveness`（observer.js:928）。验证：`test-stats-plane.mjs` "observer /ingest/local: empty batch is a heartbeat…"；N9 实机 `GET /api/fleet/v1/board` 返回 `collector_liveness: {presence:"ok", ageMin:11.9}`（镜像 `sha-a38b944`，Logto JWT 认证）。
 
 ## 4. 测试（红绿对照）
 

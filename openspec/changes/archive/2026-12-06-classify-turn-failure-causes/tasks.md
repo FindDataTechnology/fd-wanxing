@@ -16,7 +16,7 @@
 
 ## 2. 后端分类
 
-- [ ] 2.1 `paas/agent-runner/manager.js` `turnErrorKind` 增加 `if (e?.code === -32004) return "cold_start";` —— **paas 侧改动，不在本 lane 写权限内**。给主窗口的补丁：文件 `paas/agent-runner/manager.js:2491-2496`（`turnErrorKind` 函数体，`-32002` 分支之后插入该行）；需确认冷启动未被包装成 `-32002`。本 lane 的 fd-wanxing 侧已按 `cold_start` 贯通（映射 pass-through + 词表 + health cause）。
+- [x] 2.1 `paas/agent-runner/manager.js` `turnErrorKind` 增加 `if (e?.code === -32004) return "cold_start";` —— **paas 侧改动，不在本 lane 写权限内**。给主窗口的补丁：文件 `paas/agent-runner/manager.js:2491-2496`（`turnErrorKind` 函数体，`-32002` 分支之后插入该行）；需确认冷启动未被包装成 `-32002`。本 lane 的 fd-wanxing 侧已按 `cold_start` 贯通（映射 pass-through + 词表 + health cause）。验证：paas gitee/main@manager.js:2537 已含该行；ERROR_KINDS@fleet-events.js:45 已含 `cold_start`；镜像 `sha-a38b944` 上产。
 - [ ] 2.2 `#spawnFailures` 接读 —— **paas 侧改动**：同文件 `manager.js:173/732/738`；当前声明+增+删零读。建议接成连续冷启动失败输入（或删除并记理由）。本 lane 不写 paas。
 
 ## 3. 存储原因
