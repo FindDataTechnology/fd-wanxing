@@ -26,10 +26,13 @@ export function discover() {
 // counted (format drift must never kill a batch).
 export function parseSince(file, state) {
   const st = statSync(file);
-  const prev = state?.offset ?? 0;
+  const prev = state?.offset ?? 0; // byte offset (statSync().size is bytes)
   if (st.size <= prev) return { events: [], nextOffset: st.size, skipped: 0 };
-  const text = readFileSync(file, "utf8");
-  const chunk = text.slice(prev);
+  // Read as a Buffer and slice by BYTES, then decode only the new chunk:
+  // text.length is characters, so a string slice drifts on UTF-8 content
+  // (Chinese JSON lines) and re-counts or skips turns (observe-harness-dimension 6.2).
+  const buf = readFileSync(file);
+  const chunk = buf.subarray(prev).toString("utf8");
   const events = [];
   let skipped = 0;
   for (const line of chunk.split("\n")) {
@@ -51,5 +54,5 @@ export function parseSince(file, state) {
       cache_write: Number(usage.cache_creation_input_tokens) || 0,
     });
   }
-  return { events, nextOffset: text.length, skipped };
+  return { events, nextOffset: buf.length, skipped };
 }

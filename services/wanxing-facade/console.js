@@ -390,7 +390,7 @@ export function registerConsoleRoutes(app, {
     // null so a missing snapshot row + failed registry read stays unknown —
     // never the false "running" a default `false` would claim.
     for (const d of scoped) {
-      let name = null, visibility = null, paused = null, harness = null;
+      let name = null, visibility = null, paused = null, harness = null, disabled = null;
       const row = byPath?.get(d.agentPath);
       if (row) {
         const e = enumerationEntry(row);
@@ -398,6 +398,7 @@ export function registerConsoleRoutes(app, {
         visibility = e?.visibility === "private" ? "private" : "public";
         paused = e?.metadata?.paused === true;
         harness = typeof e?.metadata?.harness === "string" ? e.metadata.harness : null;
+        disabled = e?.is_enabled === false;
       } else {
         try {
           const r = await registryFetch(`/api/agents${d.agentPath}`);
@@ -407,6 +408,7 @@ export function registerConsoleRoutes(app, {
             visibility = e?.visibility === "private" ? "private" : "public";
             paused = e?.metadata?.paused === true;
             harness = typeof e?.metadata?.harness === "string" ? e.metadata.harness : null;
+            disabled = e?.is_enabled === false;
           }
         } catch { /* best-effort enrichment */ }
       }
@@ -416,17 +418,23 @@ export function registerConsoleRoutes(app, {
         packId: d.packId,
         agentId: d.agentId,
         version: d.version ?? null,
-        name, visibility, paused,
+        name, visibility, paused, disabled,
         // Harness selection (add-harness-selection): actual harness + whether a
         // successful turn has happened since the deployment. Null harness means
         // the platform default (no badge); non-default unverified gets the mark.
         harness,
-        harnessVerified: harness ? store.hasOkTurnSince(slugFor(d.agentPath), Number(d.deployedAt ?? d.createdAt ?? 0) || 0) : true,
+        harnessVerified: harness ? store.hasOkTurnSince(slugFor(d.agentPath), Number(d.deployedAt ?? d.createdAt ?? 0) || 0, harness) : true,
         // the web hides the memory affordance when the seam is unconfigured
         memory: Boolean(memoryLane()),
       });
     }
-    return ok(res, { deployments: out });
+    // Deploy attempts (make-deployment-outcome-honest): the deployer sees their
+    // own recent deploy outcome (success/failure + code), so "tried but failed"
+    // is queryable instead of only the moment of the HTTP response.
+    const recentAttempts = req.consoleIdentity
+      ? store.deployAttemptsSince(String(req.consoleIdentity.email || "").toLowerCase(), Date.now() - 90 * 86_400_000)
+      : [];
+    return ok(res, { deployments: out, deployAttempts: recentAttempts });
   });
 
   const pauseAction = (paused) => async (req, res) => {

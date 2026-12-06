@@ -364,6 +364,13 @@ test("3.1 paused 恒为已暂停；summary 落地后按 7 天回合分在役/尚
   assert.equal(fleetFactOf({ paused: false, sig: { turns7d: 0 }, summaryLanded: true, health: null, healthSectionUp: false }), "unused");
 });
 
+test("3.1 disabled 恒为已禁用，压过 paused 与任何健康/调用事实", async () => {
+  const { fleetFactOf } = await import("../src/views/console/FleetView.jsx");
+  assert.equal(fleetFactOf({ disabled: true, paused: false, sig: { turns7d: 9 }, summaryLanded: true, health: null, healthSectionUp: false }), "disabled");
+  assert.equal(fleetFactOf({ disabled: true, paused: true, sig: null, summaryLanded: false, health: null, healthSectionUp: false }), "disabled");
+  assert.equal(fleetFactOf({ disabled: false, paused: false, sig: { turns7d: 9 }, summaryLanded: true, health: null, healthSectionUp: false }), "live");
+});
+
 test("3.1 failing 的事实是 failing，卡片据此只出健康徽标而不出第二枚", async () => {
   const { fleetFactOf } = await import("../src/views/console/FleetView.jsx");
   const fact = fleetFactOf({
@@ -666,8 +673,9 @@ test("6.2 the login call carries the full hash (draft query survives the round t
 });
 
 // ── wanxing-first-impression 7.x: 舰队卡首行结论 ─────────────────────────────
-test("7.1 fleetConclusion covers the seven facts and never contradicts the badge", async () => {
+test("7.1 fleetConclusion covers the eight facts and never contradicts the badge", async () => {
   const { fleetConclusion } = await import("../src/views/console/FleetView.jsx");
+  assert.equal(fleetConclusion({ fact: "disabled" }), "已禁用（registry 条目未启用）——对话与访客访问均已关闭");
   assert.equal(fleetConclusion({ fact: "paused" }), "已暂停，访客不可用");
   assert.equal(fleetConclusion({ fact: "unknown" }), "状态未知（快照不可得）");
   assert.equal(fleetConclusion({ fact: "failing", health: { lastErrorKind: "upstream" } }), "持续失败 · 上游失败");
@@ -945,6 +953,30 @@ test("wizard reset restores mode/target to the initial clean state (not only the
   const resetBody = src.slice(src.indexOf("const reset = () =>"), src.indexOf("const choosePack"));
   assert.ok(resetBody.includes("setBillingMode(INITIAL_DEPLOY.billingMode)"), "reset 必须重置计费模式");
   assert.ok(resetBody.includes("setTarget(INITIAL_DEPLOY.target)"), "reset 必须清空部署目标");
+});
+
+// ── make-deployment-outcome-honest: structured deploy refusals + pending
+// result step ────────────────────────────────────────────────────────────────
+test("deploy errors render structured code/panelUrl/hosted, not a single amber line", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/views/console/DeployWizard.jsx", import.meta.url), "utf8");
+  // closed set matches the backend gateway/packs.js refusal codes
+  for (const code of ["INSUFFICIENT_BALANCE", "BILLING_KEY_REQUIRED", "FLEET_AT_CAPACITY", "HARNESS_NOT_HOSTED", "HARNESS_NOT_DECLARED"]) {
+    assert.ok(src.includes(code + ":"), `missing structured code ${code}`);
+  }
+  assert.ok(src.includes("panelUrl"), "panelUrl rendered as a link");
+  assert.ok(src.includes("err.hosted"), "hosted list rendered separately");
+  assert.ok(src.includes("未归类 code"), "unknown code is labelled, not swallowed");
+  // the raw single-line throw is gone
+  assert.ok(!src.includes("throw new Error(d.error?.message || d.error ||"), "no flat single-line error");
+});
+
+test("deploy result shows the effective window (≤N min) or unknown, never a bare green", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/views/console/DeployWizard.jsx", import.meta.url), "utf8");
+  assert.ok(src.includes("effectiveWithinSecs: d.effectiveWithinSecs"), "facade response window carried into result state");
+  assert.ok(src.includes("分钟内生效"), "pending window shown");
+  assert.ok(src.includes("生效时间未知"), "missing window is honest unknown");
 });
 
 // ── fix-fleet-earnings-format-pagination ────────────────────────────────────

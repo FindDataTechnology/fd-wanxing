@@ -530,6 +530,9 @@ export function createWanxingCore({ store, sub2api, resolveDeployment = null, co
       // Turn-lineage key (reconcile-turn-economics): the context id this turn
       // ran under, so the ledger row joins its observer turn_ended exactly.
       ...(contextId ? { contextId } : {}),
+      // observe-harness-dimension: the harness that actually drove this turn
+      // (runner echoes it in the usage block). Absent → NULL (legacy rows).
+      ...(usage?.harness ? { harness: String(usage.harness) } : {}),
     };
     store.usageInsert(row);
     return row;

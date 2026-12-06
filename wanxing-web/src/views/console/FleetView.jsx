@@ -38,15 +38,17 @@ export const rowCountNotice = (shown, total) =>
 export const visibilityLabel = (v) => (v === "private" ? "私有" : v === "public" ? "公开" : "未知");
 export const pauseLabel = (p) => (p === true ? "恢复" : p === false ? "暂停" : "未知");
 
-export function fleetFactOf({ paused, sig, summaryLanded, health, healthSectionUp }) {
+export function fleetFactOf({ paused, sig, summaryLanded, health, healthSectionUp, disabled = false }) {
   const status =
-    paused === true
+    disabled === true
       ? "paused"
-      : summaryLanded
-        ? (Number(sig?.turns7d) > 0 ? "serving" : "idle")
-        : undefined;
-  if (status === undefined && !healthSectionUp && !health) return null;
-  return factOf({ status, health, healthSectionUp });
+      : paused === true
+        ? "paused"
+        : summaryLanded
+          ? (Number(sig?.turns7d) > 0 ? "serving" : "idle")
+          : undefined;
+  if (status === undefined && !healthSectionUp && !health) return disabled === true ? "disabled" : null;
+  return factOf({ status, health, healthSectionUp, disabled });
 }
 
 // A deployment nobody can use must not sit below ones that work. Only
@@ -65,6 +67,8 @@ export function fleetConclusion({ fact, sig, health, summaryLanded }) {
   const turns = Number(sig?.turns7d);
   const cause = health?.lastErrorKind ? healthCauseLabel(health.lastErrorKind) : "";
   switch (fact) {
+    case "disabled":
+      return "已禁用（registry 条目未启用）——对话与访客访问均已关闭";
     case "paused":
       return "已暂停，访客不可用";
     case "unknown":
@@ -481,6 +485,7 @@ export function FleetView({ focusSlug } = {}) {
                 summaryLanded: summary !== null,
                 health: hh,
                 healthSectionUp: healthByAgent !== null,
+                disabled: d.disabled === true,
               });
               // Richer detail lives in HealthBadge (failure cause, since, expected
               // count); when it applies it REPLACES the plain fact badge so the card
@@ -512,7 +517,9 @@ export function FleetView({ focusSlug } = {}) {
                         {d.harness}{d.harness !== "dsh" && !d.harnessVerified ? " · 尚未验证" : ""}
                       </span>
                     ) : null}
-                    <a href={`#/chat/${encodeURIComponent(d.slug)}`} className="ml-auto text-xs text-accent dark:text-accent hover:underline">对话 →</a>
+                    {d.disabled === true ? null : (
+                      <a href={`#/chat/${encodeURIComponent(d.slug)}`} className="ml-auto text-xs text-accent dark:text-accent hover:underline">对话 →</a>
+                    )}
                   </div>
                   {/* The card opens with a readable conclusion (7.1): a deployer
                       scanning the grid learns each deployment's situation before

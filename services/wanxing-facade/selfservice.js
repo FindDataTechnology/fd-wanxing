@@ -129,6 +129,7 @@ export function createSelfServiceFace({
   const chatVerdict = (entry) => {
     if (!entry) return { chatable: false, reason: "未部署或部署信息不可达" };
     if (entry.visibility === "private") return { chatable: false, reason: "pack 为私有——公开后才可对话（在壹座重新发布可见性）" };
+    if (entry.disabled === true) return { chatable: false, reason: "agent 已被禁用（registry 条目未启用）——重新启用后开放对话" };
     if (entry.paused === true) return { chatable: false, reason: "agent 已暂停——恢复后即可对话" };
     if (subsidyOpen()) return { chatable: true, reason: "平台补贴支付访客对话" };
     const cap = store.hostAllowanceGet(entry.slug);
@@ -328,6 +329,7 @@ export function createSelfServiceFace({
             slug: slugFor(d.agentPath),
           })),
           version,
+          effectiveWithinSecs: doc?.effectiveWithinSecs ?? null,
         },
       };
     } catch (e) {
@@ -534,6 +536,10 @@ export function createSelfServiceFace({
       if (needChannel(res)) return;
 
       const out = await deployPackCore(who, req.params.id, req.body ?? {});
+      try {
+        store.recordDeployAttempt(who.email, req.params.id, out.body?.version ?? null,
+          out.status === 200 ? "ok" : "error", out.body?.error?.code ?? null);
+      } catch { /* attempt ledger must never fail the deploy */ }
       res.status(out.status).json(out.body);
     });
 
@@ -612,7 +618,7 @@ export function createSelfServiceFace({
       // deployment is never advertised as chattable.
       const state = agentState ? await agentState(slug).catch(() => null) : null;
       const verdict = state?.exists
-        ? chatVerdict({ slug, visibility: state.visibility, paused: state.paused })
+        ? chatVerdict({ slug, visibility: state.visibility, paused: state.paused, disabled: state.disabled })
         : { chatable: false, reason: "未部署或部署信息不可达" };
       const cap = store.hostAllowanceGet(slug);
       res.json({

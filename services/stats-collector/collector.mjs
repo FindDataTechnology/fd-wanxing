@@ -20,6 +20,16 @@ import { resolve, resolveBase } from "../wanxing-facade/env.js";
 
 const PARSERS = [claudeCode];
 
+// Harness coverage (observe-harness-dimension 6.1): every execute harness the
+// platform can run, explicitly marked supported (has a local-log parser) or
+// unsupported + why. An unlisted harness is a blind spot, not "no usage".
+export const HARNESS_COVERAGE = {
+  "claude-code": { supported: true, parser: "claude-code" },        // local Claude Code transcripts
+  "acp-claude-code": { supported: true, parser: "claude-code" },    // ACP-spawned Claude Code, same transcripts
+  dsh: { supported: false, reason: "远端 shell 运行位，无本机会话日志可解析" },
+  "acp-whitelist": { supported: false, reason: "白名单外部 harness，日志格式未定义" },
+};
+
 const STATE_DIR = join(homedir(), ".stats-collector");
 const STATE_FILE = join(STATE_DIR, "state.json");
 
@@ -51,23 +61,28 @@ async function runOnce({ observerUrl, token, now = Date.now, fetchImpl = fetch, 
   }
   let stored = 0;
   let rejected = false;
-  if (events.length) {
-    for (let i = 0; i < events.length; i += 1000) {
-      const batch = events.slice(i, i + 1000).map((e, k) => ({ ...e, id: `cc:${e.session}:${e.ts}:${i + k}` }));
-      try {
-        const res = await fetchImpl(`${observerUrl.replace(/\/+$/, "")}/ingest/local`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-          body: JSON.stringify({ events: batch }),
-        });
-        if (!res.ok) { rejected = true; log.error(`post rejected: HTTP ${res.status}`); break; }
-        const body = await res.json().catch(() => ({}));
-        stored += body.stored ?? batch.length;
-      } catch (e) {
-        rejected = true;
-        log.error(`post failed: ${e.message}`);
-        break;
-      }
+  // Heartbeat: ALWAYS post at least once — even with zero events — so the
+  // observer can tell "collector running, nothing new" apart from "collector
+  // missing" (collector-delivery-failure-visibility). A rejected beat means the
+  // collector is not reaching the observer.
+  const batches = events.length
+    ? Array.from({ length: Math.ceil(events.length / 1000) }, (_, i) => events.slice(i * 1000, (i + 1) * 1000).map((e, k) => ({ ...e, id: `cc:${e.session}:${e.ts}:${i * 1000 + k}` })))
+    : [[]]; // one empty batch = a pure heartbeat
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    try {
+      const res = await fetchImpl(`${observerUrl.replace(/\/+$/, "")}/ingest/local`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ events: batch }),
+      });
+      if (!res.ok) { rejected = true; log.error(`post rejected: HTTP ${res.status}`); break; }
+      const body = await res.json().catch(() => ({}));
+      stored += body.stored ?? batch.length;
+    } catch (e) {
+      rejected = true;
+      log.error(`post failed: ${e.message}`);
+      break;
     }
   }
   // Only advance offsets when delivery succeeded — a rejected batch re-reads.
@@ -86,6 +101,9 @@ async function main() {
   if (args.includes("--once") || args.length === 0) {
     const out = await runOnce({ observerUrl, token });
     console.log(JSON.stringify(out));
+    // launchd judges "last exit code" (non-zero = fail) — a delivery that
+    // did not land must not read green.
+    if (!out.delivered) process.exit(1);
     return;
   }
   const i = args.indexOf("--interval");

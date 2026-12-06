@@ -330,6 +330,7 @@ export function StatsView() {
   const [overview, setOverview] = useState(null);
   const [byAgent, setByAgent] = useState(null);
   const [byModel, setByModel] = useState(null);
+  const [byHarness, setByHarness] = useState(null);
   const [daily, setDaily] = useState(null);
   const [err, setErr] = useState(null);
   const [agentPage, setAgentPage] = useState(0);
@@ -355,13 +356,15 @@ export function StatsView() {
       load(`/api/fleet/v1/stats/overview${q}`, "overview"),
       load(`/api/fleet/v1/stats/by-agent${q}`, "by-agent"),
       load(`/api/fleet/v1/stats/by-model${q}`, "by-model"),
+      load(`/api/fleet/v1/stats/by-harness${q}`, "by-harness"),
       load(`/api/fleet/v1/stats/daily${q}`, "daily"),
     ])
-      .then(([ov, ba, bm, dl]) => {
+      .then(([ov, ba, bm, bh, dl]) => {
         if (!alive) return;
         setOverview(ov);
         setByAgent(ba);
         setByModel(bm);
+        setByHarness(bh);
         setDaily(dl);
       })
       .catch((e) => alive && setErr(String(e?.message || e)));
@@ -520,6 +523,34 @@ export function StatsView() {
           </table>
           </div>
           <Pager page={modelPage} setPage={setModelPage} total={modelRows.length} testid="stats-by-model" />
+        </div>
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+          <div className="text-xs font-semibold text-slate-500 mb-2">按 harness（声明/实际一致性见舰队卡）</div>
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[30rem] table-fixed text-sm tabular-nums" data-testid="stats-by-harness">
+            <colgroup>
+              <col className="w-[40%]" /><col className="w-[4.5rem]" /><col className="w-[4.5rem]" /><col className="w-[7rem]" />
+            </colgroup>
+            <thead>
+              <tr className="text-left text-xs text-slate-400">
+                <th className="py-1">harness</th><th className="text-right">回合</th><th className="text-right">tokens</th><th className="text-right">成功/失败</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(byHarness?.rows ?? []).map((r) => (
+                <tr key={r.harness} className="border-t border-slate-100 dark:border-slate-800 align-top">
+                  <td className="py-1 pr-2 font-mono text-xs break-all">{r.harness || "（未知）"}</td>
+                  <td className="text-right whitespace-nowrap">{r.turns}</td>
+                  <td className="text-right whitespace-nowrap">{fmtTok(r.tokens_in + r.tokens_out)}</td>
+                  <td className="text-right whitespace-nowrap">{r.ok_turns}/{r.error_turns}</td>
+                </tr>
+              ))}
+              {(byHarness?.rows ?? []).length === 0 && (
+                <tr><td colSpan={4} className="py-2 text-slate-400">窗口内无数据</td></tr>
+              )}
+            </tbody>
+          </table>
+          </div>
         </div>
       </div>
 

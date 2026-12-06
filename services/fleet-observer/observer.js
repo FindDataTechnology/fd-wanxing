@@ -1,4 +1,5 @@
 import { slugFor } from "../wanxing-facade/identity.js";
+import { createHash } from "node:crypto";
 // ── fleet-observer app (add-fleet-event-backbone) ────────────────────────────
 //
 // The Wanxing plane's observability service: the /ingest batch endpoint
@@ -27,6 +28,35 @@ const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
 // callers. (unify-wanxing-shared-semantics 2.3)
 export const slugFromPath = slugFor;
 
+// Collector identity,脱敏: a stable hash prefix of the collector token — the
+// liveness surface needs a per-collector key without ever storing the token.
+const collectorFingerprint = (token) => createHash("sha256").update(String(token)).digest("hex").slice(0, 12);
+
+// classify-turn-failure-causes (04b1fd3 constraint): the runner's private
+// turnErrorKind names must NEVER be fed into health as-is — they are not in the
+// authoritative ERROR_KINDS (paas/server/fleet-events.js). Map them first.
+// Mirrored authoritative set (root-copy discipline: keep in sync with paas).
+// NOTE: `cold_start` is pending a paas patch adding it to ERROR_KINDS; until
+// that lands the fd-wanxing side passes it through as its own kind so the
+// cold-start scenario remains visible, then it is authoritative by construction.
+const AUTHORITATIVE_ERROR_KINDS = new Set([
+  "runtime_not_ready", "timeout", "tool_permission", "budget", "model_upstream",
+  "business_refused", "context_budget", "cold_start", "other",
+]);
+const RUNNER_KIND_TO_ERROR_KIND = {
+  llm_failed: "model_upstream",
+  billing_unconfirmed: "budget",
+  child_exit: "other",
+  timeout: "timeout",
+  cancelled: "other",
+  unclassified: "other",
+};
+// If the kind is already authoritative (or is cold_start, pending paas), pass
+// through; otherwise map the runner-private name; unknown -> other.
+const toAuthoritativeErrorKind = (k) =>
+  AUTHORITATIVE_ERROR_KINDS.has(k) ? k : (RUNNER_KIND_TO_ERROR_KIND[k] ?? "other");
+export { toAuthoritativeErrorKind };
+
 export function createObserver({
   dataRoot,
   ingestToken,
@@ -40,6 +70,15 @@ export function createObserver({
   // A public endpoint starts life with no beats: `never` is the honest state,
   // not "lost" and not "ok". Callers override to match the runner's real beat.
   runnerSilenceMs = 5 * 60_000,
+  // Collector liveness (collector-delivery-failure-visibility): the local
+  // collector runs `launchd com.finddata.stats-collector` with --once and
+  // StartInterval=3600 (hourly). Thresholds are tied to that REAL cadence, not
+  // copied from the runner's 5min beat: a healthy hourly beat can be up to an
+  // hour old, so stale must exceed one hour and lost must exceed several.
+  // The launchd `--once` form also means --once failure -> non-zero exit is the
+  // primary signal; liveness is the cross-check for the silent/quiet case.
+  collectorStaleMs = 1.5 * 3600_000,
+  collectorLostMs = 3 * 3600_000,
   log = null,
   // Stats plane (add-stats-plane-v1): sister DB, optional sub2api pull, and an
   // env-provisioned collector token (hash lands in stats.db at boot; rotating
@@ -156,8 +195,19 @@ export function createObserver({
       });
     }
 
+    const rawCauseByAgent = statsStore && typeof statsStore.recentErrorKindByAgent === "function"
+      ? statsStore.recentErrorKindByAgent(t - healthCfg.windowHours * 3_600_000)
+      : new Map();
+    // classify-turn-failure-causes 4.2: causeByAgent MUST map to authoritative
+    // ERROR_KINDS before feeding health. Runner private names are not in the
+    // authority list.
+    const causeByAgent = new Map();
+    for (const [agent, kind] of rawCauseByAgent) {
+      causeByAgent.set(agent, toAuthoritativeErrorKind(kind));
+    }
     const items = deriveFleetHealth(agentRows, {
       pausedByAgent,
+      causeByAgent,
       failingMinConsecutive: healthCfg.failingMinConsecutive,
       degradedErrorRate: healthCfg.degradedErrorRate,
       now: t,
@@ -270,17 +320,34 @@ export function createObserver({
     return out;
   }
 
+  // Collector liveness (collector-delivery-failure-visibility): same three-state
+  // vocabulary as the runner face, but keyed by collector fingerprint and gated
+  // on the collector's own cadence (collectorSilenceMs), not the runner's 30s.
+  const cs = Math.max(60_000, Number(collectorStaleMs) || 1.5 * 3600_000);
+  const cl = Math.max(cs, Number(collectorLostMs) || 3 * 3600_000);
+  function collectorLiveness() {
+    if (!statsStore) return {};
+    const t = now();
+    const rows = statsStore.collectorLastSeen({ sinceMs: t - retentionMs });
+    const out = {};
+    for (const r of rows) {
+      const ageMs = Math.max(0, t - Number(r.last_seen_at ?? t));
+      out[r.fingerprint] = {
+        collector: r.fingerprint,
+        last_seen_at: Number(r.last_seen_at) || null,
+        age_ms: ageMs,
+        presence: ageMs <= cs ? "ok" : ageMs <= cl ? "stale" : "lost",
+      };
+    }
+    return out;
+  }
+
   // Work-lease read face (add-agent-led-multi-host-lease Phase 4) ─────────────
   //
   // The three kinds are pre-registered in store.js but NO sender exists yet, so
   // this must answer honestly on an empty stream instead of returning zeros that
   // read as "no leases are stuck". An empty stream and a healthy stream are
   // different facts and only one of them means anything.
-  //
-  // State = the LAST event per unit inside a bounded raw window. Expiry is an
-  // event, never an inference from silence: a lease whose holder vanished shows
-  // `expired` because a sender said so. Until Phase 4 ships a sender, the honest
-  // answer is `available: false`, not "fine".
   const LEASE_KINDS = ["lease.claimed", "lease.renewed", "lease.expired"];
   function leaseSnapshot(windowMs = 24 * 3600_000) {
     const t = now();
@@ -346,7 +413,7 @@ export function createObserver({
           pack: packOfAgent(e.agent),
           model: "",
           session: e.payload?.session ?? null,
-          harness: null,
+          harness: String(e.payload?.harness ?? "unknown"),
           source: "fleet",
           basis: "estimated",
           turn_kind: e.payload?.turn_kind ?? null,
@@ -356,6 +423,7 @@ export function createObserver({
           cache_read: 0,
           cache_write: 0,
           duration_ms: Number.isFinite(Number(e.payload?.duration_ms)) ? Number(e.payload.duration_ms) : null,
+          error_kind: typeof e.payload?.error_kind === "string" ? e.payload.error_kind : null,
         });
       }
       if (usageRows.length) statsStore.recordUsage(usageRows);
@@ -374,9 +442,13 @@ export function createObserver({
       return res.status(401).json({ error: "collector token required" });
     }
     const events = req.body?.events;
-    if (!Array.isArray(events) || events.length === 0 || events.length > 5000) {
-      return res.status(400).json({ error: "events must be a non-empty array (≤5000)" });
+    // Heartbeat: an empty batch is a valid "I'm alive, nothing new" beat —
+    // never 400. We record the collector seen on every beat so "collector
+    // missing" is distinguishable from "collector running with no traffic".
+    if (!Array.isArray(events) || events.length > 5000) {
+      return res.status(400).json({ error: "events must be an array (≤5000)" });
     }
+    try { statsStore.recordCollectorSeen(collectorFingerprint(token), Date.now()); } catch { /* heartbeat must not fail the ingest */ }
     const rows = [];
     let skipped = 0;
     for (const e of events) {
@@ -402,7 +474,7 @@ export function createObserver({
     }
     let stored = 0;
     try { stored = statsStore.recordUsage(rows); } catch (e) { return res.status(500).json({ error: "stats store failed" }); }
-    res.json({ stored, skipped });
+    res.json({ stored, skipped, beat: events.length === 0 });
   });
 
   // ── Stats API (add-stats-plane-v1): every figure carries (source, basis);
@@ -422,6 +494,10 @@ export function createObserver({
   app.get("/api/fleet/v1/stats/by-model", (req, res) => {
     if (!requireToken(req, res)) return;
     res.json({ since: statsSince(req), rows: statsStore.grouped(statsSince(req), "model") });
+  });
+  app.get("/api/fleet/v1/stats/by-harness", (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json({ since: statsSince(req), rows: statsStore.byHarness(statsSince(req)) });
   });
   app.get("/api/fleet/v1/stats/daily", (req, res) => {
     if (!requireToken(req, res)) return;
@@ -847,6 +923,9 @@ export function createObserver({
       // Explicit liveness beside the 30-minute snapshot: the snapshot answers
       // "what did it last say", this answers "is it still there".
       runner_liveness: runnerLiveness(),
+      // Local collectors (collector-delivery-failure-visibility): same
+      // three-state vocabulary keyed by collector fingerprint.
+      collector_liveness: collectorLiveness(),
       // Work leases: present even when empty, because "no sender yet" and
       // "nothing stuck" must not render alike (`available` is the difference).
       leases: leaseSnapshot(),
@@ -920,6 +999,7 @@ export function createObserver({
     healthSnapshot,
     retentionSnapshot,
     runnerLiveness,
+    collectorLiveness,
     leaseSnapshot,
     // The maintenance beat, for tests: timer-owned in production, hand-driven
     // in tests (a pass reachable only from a 60s interval is untestable).

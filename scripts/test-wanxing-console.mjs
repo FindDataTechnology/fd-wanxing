@@ -26,7 +26,7 @@ const rows = [{ packId: "Pk1", agentId: "agent", version: 1, agentPath: "/packs/
 const slug = slugFor(rows[0].agentPath);
 const registryWrites = [];
 
-function harness({ deploymentRows = rows, registryFails = false } = {}) {
+function harness({ deploymentRows = rows, registryFails = false, disabledEntry = false } = {}) {
   const packsApp = express();
   packsApp.get("/api/packs/internal/deployments", (req, res) => {
     if (req.headers.authorization !== "Bearer svc") return res.status(401).json({});
@@ -41,7 +41,7 @@ function harness({ deploymentRows = rows, registryFails = false } = {}) {
       FLEET_OBSERVER_TOKEN: TOKEN,
       FLEET_OBSERVER_URL: "https://obs.internal",
     };
-    const entry = { name: "S", visibility: "public", metadata: {} };
+    const entry = { name: "S", visibility: "public", metadata: {}, ...(disabledEntry ? { is_enabled: false } : {}) };
     const fetchImpl = async (url, init = {}) => {
       if (url.startsWith("http://127.0.0.1:")) return fetch(url, init);
       if (registryFails && url.startsWith("https://reg.internal")) return new Response("{}", { status: 503 });
@@ -102,6 +102,7 @@ test("console: gate, deployments list, pause/resume upsert, allowlist flow", asy
     assert.equal(list.deployments[0].slug, slug);
     assert.equal(list.deployments[0].name, "S");
     assert.equal(list.deployments[0].paused, false);
+    assert.equal(list.deployments[0].disabled, false, "missing is_enabled must read false, never a guess");
 
     // pause → registry metadata upsert
     const p = await fetch(`${base}/api/wanxing/v1/console/deployments/${slug}/pause`, { method: "POST", headers: H });
@@ -157,6 +158,20 @@ test("deployments: no 200-row cut; an unreachable registry reads unknown, never 
       assert.equal(d.visibility, null, "unreachable registry must not read as public");
       assert.equal(d.paused, null, "unreachable registry must not read as running");
     }
+  } finally {
+    wired.close();
+    await new Promise((r) => srv.close(r));
+    await new Promise((r) => packsSrv.close(r));
+  }
+});
+
+test("deployments: registry-disabled entry is surfaced as disabled, not a healthy row", async () => {
+  const { wired, srv, base, packsSrv } = await harness({ disabledEntry: true });
+  try {
+    const list = await (await fetch(`${base}/api/wanxing/v1/console/deployments`, { headers: H })).json();
+    assert.equal(list.deployments.length, 1);
+    assert.equal(list.deployments[0].disabled, true, "registry-disabled entry must surface disabled:true");
+    assert.equal(list.deployments[0].paused, false);
   } finally {
     wired.close();
     await new Promise((r) => srv.close(r));

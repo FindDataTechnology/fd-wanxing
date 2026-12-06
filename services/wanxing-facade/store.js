@@ -188,6 +188,10 @@ export function createWanxingStore({ file }) {
   const usageCols = new Set(db.prepare(`PRAGMA table_info(wanxing_usage)`).all().map((c) => c.name));
   if (!usageCols.has("channel")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN channel TEXT NOT NULL DEFAULT 'api'`);
   if (!usageCols.has("settler")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN settler TEXT`);
+  // observe-harness-dimension: which harness actually drove the turn (vs the
+  // declared one). NULL = the harness was not reported; verification treats a
+  // mismatch as "declared A, actually B".
+  if (!usageCols.has("harness")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN harness TEXT`);
   if (!usageCols.has("visitor_sub")) db.exec(`ALTER TABLE wanxing_usage ADD COLUMN visitor_sub TEXT`);
   // Embed lane tier marker (add-embed-copilot-lane D2): distinguishes
   // anonymous (ephemeral) visitors from tenant visitors on chat rows. The
@@ -458,6 +462,19 @@ export function createWanxingStore({ file }) {
     user_id INTEGER NOT NULL,
     created_at INTEGER NOT NULL
   )`);
+  // Deploy attempts (make-deployment-outcome-honest): every deploy request's
+  // outcome (success/failure + code) is queryable, not only the response of
+  // the moment. 90-day retention keeps the ledger bounded.
+  db.exec(`CREATE TABLE IF NOT EXISTS wanxing_deploy_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    pack_id TEXT NOT NULL,
+    version TEXT,
+    at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    code TEXT
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS wanxing_deploy_attempts_email ON wanxing_deploy_attempts (email, at DESC)`);
 
   const now = () => Date.now();
   const PLAN_REQUEST_COLS = `ref, user_id AS userId, email, limit_minutes AS limitMinutes, note, status,
@@ -636,9 +653,9 @@ export function createWanxingStore({ file }) {
     },
     // ── Usage ledger ────────────────────────────────────────────────────────
     usageInsert(row) {
-      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, context_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms, token_rate_usd, cpu_rate_usd, share_commission)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.contextId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null, row.tokenRateUsd ?? null, row.cpuRateUsd ?? null, row.shareCommission ?? null);
+      db.prepare(`INSERT INTO wanxing_usage (id, caller_id, caller_email, agent_slug, idem_key, started_at, ended_at, duration_ms, outcome, minutes_billed, rate_usd, settlement_status, channel, settler, visitor_sub, visitor_tier, plan_ref, mission_id, cluster_turn_id, context_id, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cpu_ms, mem_mb_ms, token_rate_usd, cpu_rate_usd, share_commission, harness)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(row.id, row.callerId, row.callerEmail || "", row.agentSlug, row.idemKey || "", row.startedAt, row.endedAt, row.durationMs, row.outcome, row.minutesBilled, row.rateUsd, row.settlementStatus, row.channel || "api", row.settler ?? null, row.visitorSub ?? null, row.visitorTier || "tenant", row.planRef ?? null, row.missionId ?? null, row.clusterTurnId ?? null, row.contextId ?? null, row.tokensIn ?? null, row.tokensOut ?? null, row.cacheReadTokens ?? null, row.cacheWriteTokens ?? null, row.cpuMs ?? null, row.memMbMs ?? null, row.tokenRateUsd ?? null, row.cpuRateUsd ?? null, row.shareCommission ?? null, row.harness ?? null);
     },
     // Turn-lineage read (reconcile-turn-economics): recent settled/waived rows
     // in a time window, newest first, for the reconciliation probe. Read-only;
@@ -928,10 +945,31 @@ export function createWanxingStore({ file }) {
     // Harness verification (add-harness-selection): whether this deployment has
     // completed a successful turn since `sinceMs` (deploy time when known).
     // The unverified mark is derived from the usage ledger — never a counter.
-    hasOkTurnSince(agentSlug, sinceMs) {
-      const r = db.prepare(`SELECT 1 AS hit FROM wanxing_usage WHERE agent_slug = ? AND outcome = 'ok' AND started_at >= ? LIMIT 1`)
-        .get(String(agentSlug), Number(sinceMs) || 0);
+    // observe-harness-dimension: when `harness` is given the successful turn
+    // must also run on that harness; a declared-A/actual-B deployment stays
+    // unverified (the caller surfaces "声明 A、实际 B"). Null harness keeps the
+    // legacy "any successful turn" semantics.
+    hasOkTurnSince(agentSlug, sinceMs, harness = null) {
+      const r = harness
+        ? db.prepare(`SELECT 1 AS hit FROM wanxing_usage WHERE agent_slug = ? AND outcome = 'ok' AND started_at >= ? AND harness = ? LIMIT 1`)
+            .get(String(agentSlug), Number(sinceMs) || 0, String(harness))
+        : db.prepare(`SELECT 1 AS hit FROM wanxing_usage WHERE agent_slug = ? AND outcome = 'ok' AND started_at >= ? LIMIT 1`)
+            .get(String(agentSlug), Number(sinceMs) || 0);
       return Boolean(r);
+    },
+
+    // ── Deploy attempts (make-deployment-outcome-honest) ────────────────────
+    recordDeployAttempt(email, packId, version, status, code = null) {
+      db.prepare(`INSERT INTO wanxing_deploy_attempts (email, pack_id, version, at, status, code)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(String(email ?? "").toLowerCase(), String(packId ?? ""), version == null ? null : String(version), now(), String(status), code == null ? null : String(code));
+      // 90-day retention: bound the ledger so it never grows without limit.
+      db.prepare(`DELETE FROM wanxing_deploy_attempts WHERE at < ?`).run(Date.now() - 90 * 86_400_000);
+    },
+    deployAttemptsSince(email, sinceMs = 0) {
+      return db.prepare(`SELECT id, pack_id AS packId, version, at, status, code
+        FROM wanxing_deploy_attempts WHERE email = ? AND at >= ? ORDER BY at DESC`)
+        .all(String(email ?? "").toLowerCase(), Number(sinceMs) || 0);
     },
 
     // ── Plan requests (add-plan-requests-and-move-statement D1–D3) ──────────

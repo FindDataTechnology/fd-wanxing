@@ -1,10 +1,10 @@
-// status-facts 单测：七种事实 + 优先级冲突组合。
+// status-facts 单测：八种事实 + 优先级冲突组合。
 // 这是 unify-wanxing-surface-language 的核心判据——「一枚主徽标」由这里保证。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { factOf, badgeFor, factLabel, isHealthy, FACT_ORDER } from "../src/status-facts.js";
 
-test("七种事实各自可判定", () => {
+test("八种事实各自可判定", () => {
   assert.equal(factOf({ status: "paused" }), "paused");
   assert.equal(factOf({ status: "unknown" }), "unknown");
   assert.equal(factOf({ status: "serving", health: { health: "failing" } }), "failing");
@@ -12,9 +12,11 @@ test("七种事实各自可判定", () => {
   assert.equal(factOf({ status: "idle", health: { health: "silent", stalled: true } }), "stalled");
   assert.equal(factOf({ status: "idle", health: { health: "silent" } }), "unused");
   assert.equal(factOf({ status: "serving", health: { health: "ok" } }), "live");
+  assert.equal(factOf({ disabled: true }), "disabled");
 });
 
-test("优先级冲突：暂停压过故障，未知压过故障", () => {
+test("优先级冲突：禁用压过暂停与故障，暂停压过故障，未知压过故障", () => {
+  assert.equal(factOf({ disabled: true, status: "paused", health: { health: "failing" } }), "disabled");
   assert.equal(factOf({ status: "paused", health: { health: "failing" } }), "paused");
   assert.equal(factOf({ status: "unknown", health: { health: "failing" } }), "unknown");
 });
@@ -68,10 +70,10 @@ test("isHealthy 只认在役", () => {
   for (const f of FACT_ORDER.filter((x) => x !== "live")) assert.equal(isHealthy(f), false);
 });
 
-test("FACT_ORDER 是 D1 的七条链且无重复", () => {
-  assert.equal(FACT_ORDER.length, 7);
-  assert.equal(new Set(FACT_ORDER).size, 7);
-  assert.deepEqual(FACT_ORDER, ["paused", "unknown", "failing", "degraded", "stalled", "unused", "live"]);
+test("FACT_ORDER 是 D1 的八条链且无重复", () => {
+  assert.equal(FACT_ORDER.length, 8);
+  assert.equal(new Set(FACT_ORDER).size, 8);
+  assert.deepEqual(FACT_ORDER, ["disabled", "paused", "unknown", "failing", "degraded", "stalled", "unused", "live"]);
 });
 
 // 2026-11-22 实撞（控制台「寻数分身」卡）：同一张卡里徽标写「尚无调用」，

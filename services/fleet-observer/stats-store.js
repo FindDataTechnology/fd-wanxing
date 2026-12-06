@@ -57,12 +57,13 @@ export function createStatsStore({ file }) {
       model TEXT NOT NULL DEFAULT '',
       source TEXT NOT NULL,
       basis TEXT NOT NULL,
+      harness TEXT NOT NULL DEFAULT 'unknown',
       turns INTEGER NOT NULL DEFAULT 0,
       tokens_in INTEGER NOT NULL DEFAULT 0,
       tokens_out INTEGER NOT NULL DEFAULT 0,
       cache_read INTEGER NOT NULL DEFAULT 0,
       cache_write INTEGER NOT NULL DEFAULT 0,
-      PRIMARY KEY (day, agent, pack, model, source, basis)
+      PRIMARY KEY (day, agent, pack, model, source, basis, harness)
     );
 
     CREATE TABLE IF NOT EXISTS sub2api_day (
@@ -87,8 +88,23 @@ export function createStatsStore({ file }) {
       revoked_at INTEGER
     );
 
+    // Collector liveness (collector-delivery-failure-visibility): refreshed on
+    // every beat (even empty), keyed by token fingerprint prefix — never the
+    // plaintext token. Distinguishes "collector running, nothing new" from
+    // "collector missing".
+    CREATE TABLE IF NOT EXISTS collector_seen (
+      fingerprint TEXT PRIMARY KEY,
+      last_seen_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
+
+  // classify-turn-failure-causes: each failed turn carries its classified
+  // cause (authoritative ERROR_KINDS mapped). NULL = no failure or old row.
+  if (!db.prepare(`PRAGMA table_info(usage_rows)`).all().some((c) => c.name === "error_kind")) {
+    db.exec(`ALTER TABLE usage_rows ADD COLUMN error_kind TEXT`);
+  }
 
   // Currency entered the key (fix-fleet-observer-cost-currency): rebuild a
   // pre-change table whose PK ignored it. Idempotent — a table already carrying
@@ -117,12 +133,40 @@ export function createStatsStore({ file }) {
     `);
   }
 
+  // observe-harness-dimension: rollup_day gains a harness dimension (PK + GROUP
+  // BY). Old rows genuinely do not know their harness, so they land in the
+  // 'unknown' bucket — never backfilled into a specific harness. Idempotent.
+  const rdSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='rollup_day'").get()?.sql ?? "";
+  if (!rdSql.replace(/\s+/g, "").includes("harness")) {
+    db.exec(`
+      ALTER TABLE rollup_day RENAME TO rollup_day_legacy;
+      CREATE TABLE rollup_day (
+        day TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        pack TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        harness TEXT NOT NULL DEFAULT 'unknown',
+        turns INTEGER NOT NULL DEFAULT 0,
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        cache_read INTEGER NOT NULL DEFAULT 0,
+        cache_write INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, agent, pack, model, source, basis, harness)
+      );
+      INSERT INTO rollup_day (day, agent, pack, model, source, basis, harness, turns, tokens_in, tokens_out, cache_read, cache_write)
+        SELECT day, agent, pack, model, source, basis, 'unknown', turns, tokens_in, tokens_out, cache_read, cache_write FROM rollup_day_legacy;
+      DROP TABLE rollup_day_legacy;
+    `);
+  }
+
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 
   function recordUsage(rows) {
     const ins = db.prepare(`INSERT OR IGNORE INTO usage_rows
-      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, duration_ms)
-      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @duration_ms)`);
+      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, duration_ms, error_kind)
+      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @duration_ms, @error_kind)`);
     const tx = db.transaction((list) => {
       for (const r of list) {
         ins.run({
@@ -142,6 +186,7 @@ export function createStatsStore({ file }) {
           cache_read: Number(r.cache_read) || 0,
           cache_write: Number(r.cache_write) || 0,
           duration_ms: Number.isFinite(Number(r.duration_ms)) ? Number(r.duration_ms) : null,
+          error_kind: r.error_kind ?? null,
         });
       }
     });
@@ -154,17 +199,17 @@ export function createStatsStore({ file }) {
   function rollupDay(day) {
     const s = Date.parse(day + "T00:00:00Z");
     const e = s + 86_400_000;
-    const grouped = db.prepare(`SELECT agent, pack, model, source, basis,
+    const grouped = db.prepare(`SELECT agent, pack, model, source, basis, harness,
         COUNT(*) AS turns, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write
-      FROM usage_rows WHERE ts >= ? AND ts < ? GROUP BY agent, pack, model, source, basis`).all(s, e);
+      FROM usage_rows WHERE ts >= ? AND ts < ? GROUP BY agent, pack, model, source, basis, harness`).all(s, e);
     const tx = db.transaction(() => {
       db.prepare("DELETE FROM rollup_day WHERE day = ?").run(day);
       const ins = db.prepare(`INSERT INTO rollup_day
-        (day, agent, pack, model, source, basis, turns, tokens_in, tokens_out, cache_read, cache_write)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+        (day, agent, pack, model, source, basis, harness, turns, tokens_in, tokens_out, cache_read, cache_write)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
       for (const g of grouped) {
-        ins.run(day, g.agent, g.pack, g.model, g.source, g.basis, g.turns,
+        ins.run(day, g.agent, g.pack, g.model, g.source, g.basis, g.harness ?? "unknown", g.turns,
           g.tokens_in ?? 0, g.tokens_out ?? 0, g.cache_read ?? 0, g.cache_write ?? 0);
       }
     });
@@ -231,6 +276,32 @@ export function createStatsStore({ file }) {
       .map((r) => ({ ...r, turns: r.turns ?? 0, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0 }));
   }
 
+  // observe-harness-dimension: one row per harness — turns / tokens / success
+  // rate over the window. 'unknown' is the honest bucket for pre-harness rows.
+  function byHarness(sinceMs) {
+    return db.prepare(`SELECT harness,
+        COUNT(*) AS turns,
+        SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok_turns,
+        SUM(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS error_turns
+      FROM usage_rows WHERE ts >= ?
+      GROUP BY harness ORDER BY turns DESC`).all(sinceMs)
+      .map((r) => ({ ...r, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, ok_turns: r.ok_turns ?? 0, error_turns: r.error_turns ?? 0 }));
+  }
+
+  // classify-turn-failure-causes: each agent's most-recent failed turn's
+  // classified cause (already mapped to the authoritative ERROR_KINDS by the
+  // caller), as a Map for deriveFleetHealth's causeByAgent. Agents with no
+  // failure in the window are absent (the map has no entry ⇒ cause null).
+  function recentErrorKindByAgent(sinceMs) {
+    const out = new Map();
+    const rows = db.prepare(`SELECT agent, error_kind, MAX(ts) AS ts FROM usage_rows
+      WHERE ts >= ? AND outcome = 'error' AND error_kind IS NOT NULL
+      GROUP BY agent`).all(sinceMs);
+    for (const r of rows) out.set(String(r.agent), String(r.error_kind));
+    return out;
+  }
+
   function sub2apiDaily(sinceMs) {
     return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at FROM sub2api_day ORDER BY day")
       .all()
@@ -283,6 +354,18 @@ export function createStatsStore({ file }) {
     return token;
   }
 
+  // Collector liveness (collector-delivery-failure-visibility): refresh or
+  // insert the last-seen moment per token-fingerprint prefix, and read back.
+  function recordCollectorSeen(fingerprint, at) {
+    db.prepare(`INSERT INTO collector_seen (fingerprint, last_seen_at) VALUES (?, ?)
+      ON CONFLICT(fingerprint) DO UPDATE SET last_seen_at = excluded.last_seen_at`)
+      .run(String(fingerprint), Number(at) || Date.now());
+  }
+  function collectorLastSeen({ sinceMs = 0 } = {}) {
+    return db.prepare(`SELECT fingerprint, last_seen_at FROM collector_seen WHERE last_seen_at >= ? ORDER BY last_seen_at DESC`)
+      .all(Number(sinceMs) || 0);
+  }
+
   return {
     db,
     recordUsage,
@@ -292,10 +375,14 @@ export function createStatsStore({ file }) {
     overview,
     grouped,
     daily,
+    byHarness,
+    recentErrorKindByAgent,
     sub2apiDaily,
     provisionCollectorToken,
     verifyCollectorToken,
     mintCollectorToken,
+    recordCollectorSeen,
+    collectorLastSeen,
     close: () => db.close(),
   };
 }

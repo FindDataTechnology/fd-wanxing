@@ -11,10 +11,11 @@
 // 本模块是唯一的事实表：七种事实、一条优先级链、每个 agent 只出一枚主徽标。
 // 纯函数、零依赖——四个消费面（目录/详情/舰队卡/运维板）都只调用这里。
 
-/** 七种事实，键即优先级顺序（数组顺序就是 D1 的链）。 */
-export const FACT_ORDER = ["paused", "unknown", "failing", "degraded", "stalled", "unused", "live"];
+/** 八种事实，键即优先级顺序（数组顺序就是 D1 的链）。 */
+export const FACT_ORDER = ["disabled", "paused", "unknown", "failing", "degraded", "stalled", "unused", "live"];
 
 const UI = {
+  disabled: { label: "已禁用", cls: "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" },
   paused: { label: "已暂停", cls: "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300" },
   unknown: { label: "状态未知", cls: "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400" },
   failing: { label: "持续失败", cls: "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300" },
@@ -35,8 +36,11 @@ const UI = {
  *   整段不可用 -> 不冒充未知，回落到 status 的事实（舰队卡今天的「不渲染健康徽标」）。
  * @returns {string} FACT_ORDER 之一
  */
-export function factOf({ status, health, healthSectionUp = false } = {}) {
+export function factOf({ status, health, healthSectionUp = false, disabled = false } = {}) {
   const h = health?.health ?? null;
+
+  // 0 已禁用：registry 条目未启用，对话车道直接 403（软暂停不拦）。最高优先。
+  if (disabled === true) return "disabled";
 
   // 1 已暂停：管理员动作压过一切，包括故障——读者不该去排一个故意停下的东西。
   if (status === "paused" || h === "paused") return "paused";

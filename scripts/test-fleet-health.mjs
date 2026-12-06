@@ -214,3 +214,26 @@ test("1.5 agents with turns carry no implied count", () => {
     assert.equal(h.stalled, undefined, `leaked on ${h.health}`);
   }
 });
+
+// ── classify-turn-failure-causes 4.2: runner-private error_kind values MUST
+// map into the authoritative ERROR_KINDS before feeding health. ──────────────
+test("4.2 runner error_kind maps into the authoritative ERROR_KINDS closed set", async () => {
+  const { toAuthoritativeErrorKind } = await import("../services/fleet-observer/observer.js");
+  const authoritative = new Set([
+    "runtime_not_ready", "timeout", "tool_permission", "budget", "model_upstream",
+    "business_refused", "context_budget", "cold_start", "other",
+  ]);
+  const runnerKinds = ["child_exit", "llm_failed", "billing_unconfirmed", "timeout", "cold_start", "unclassified", "whatever"];
+  for (const k of runnerKinds) {
+    const mapped = toAuthoritativeErrorKind(k);
+    assert.ok(authoritative.has(mapped), `${k} mapped to non-authoritative ${mapped}`);
+  }
+  assert.equal(toAuthoritativeErrorKind("llm_failed"), "model_upstream");
+  assert.equal(toAuthoritativeErrorKind("billing_unconfirmed"), "budget");
+  assert.equal(toAuthoritativeErrorKind("child_exit"), "other");
+  assert.equal(toAuthoritativeErrorKind("cold_start"), "cold_start", "cold_start passes through (pending paas ERROR_KINDS patch)");
+  assert.equal(toAuthoritativeErrorKind("whatever"), "other", "unknown fails closed to other");
+  // health.cause exposes the mapped value verbatim
+  const h = deriveHealth({ rows: [row(hours(1)[0], 2, 2)], cause: toAuthoritativeErrorKind("llm_failed") });
+  assert.equal(h.lastErrorKind, "model_upstream");
+});

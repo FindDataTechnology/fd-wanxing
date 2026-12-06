@@ -522,6 +522,43 @@ test("3.3 share card: a private deployment is not chatable even with subsidy ope
   }
 });
 
+// ── make-deployment-outcome-honest: a registry-disabled deployment is never
+// advertised as chatable on the share card (same disabled consumption as the
+// fleet list). ────────────────────────────────────────────────────────────────
+test("3.3b share card: a registry-disabled deployment is not chatable even with subsidy open", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({
+    facet,
+    subsidyOpen: () => true,
+    agentState: async (slug) => ({ exists: true, slug, visibility: "public", paused: false, disabled: true }),
+  });
+  try {
+    const r = await h.asDeployer("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.equal(r.status, 200);
+    assert.equal(r.body.chatable, false);
+    assert.match(r.body.chatableReason, /禁用/);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
+test("3.3c share card: disabled wins over paused (both set => 禁用 reason)", async () => {
+  const facet = await stubFacet({ packs: [pack()] });
+  const h = await harness({
+    facet,
+    subsidyOpen: () => true,
+    agentState: async (slug) => ({ exists: true, slug, visibility: "public", paused: true, disabled: true }),
+  });
+  try {
+    const r = await h.asDeployer("/api/wanxing/v1/console/my/deployments/packs-p1-chat-agent/share");
+    assert.match(r.body.chatableReason, /禁用/);
+  } finally {
+    await h.close();
+    await facet.close();
+  }
+});
+
 test("3.4 share card: other's deployment 403, nonexistent 404, ops may read any", async () => {
   const facet = await stubFacet({ packs: [pack()] });
   const h = await harness({

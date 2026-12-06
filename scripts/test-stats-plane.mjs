@@ -110,6 +110,31 @@ test("observer /ingest/local: token gate + storage + skip counting (http level)"
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("observer /ingest/local: empty batch is a heartbeat, recorded as collector last_seen", async () => {
+  const dir = tmpData();
+  try {
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", collectorToken: "fsc_test1", log: () => {} });
+    const { port, server } = await srv().serve(obs.app);
+    const base = `http://127.0.0.1:${port}`;
+    const beat = await fetch(base + "/ingest/local", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer fsc_test1" },
+      body: JSON.stringify({ events: [] }),
+    });
+    assert.equal(beat.status, 200, "empty batch is a valid heartbeat, never 400");
+    const b = await beat.json();
+    assert.equal(b.stored, 0);
+    assert.equal(b.beat, true);
+    const seen = obs.statsStore.collectorLastSeen();
+    assert.equal(seen.length, 1, "heartbeat recorded a last_seen");
+    assert.ok(seen[0].fingerprint && seen[0].fingerprint.length >= 8, "fingerprint prefix, not plaintext token");
+    assert.ok(!String(seen[0].fingerprint).includes("fsc_"), "token never stored plaintext");
+    const live = obs.collectorLiveness();
+    assert.equal(live[seen[0].fingerprint].presence, "ok", "fresh beat reads ok");
+    server.close(); obs.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("stats API: overview/by-agent/by-model/daily all caliber-labeled", async () => {
   const dir = tmpData();
   const h = srv();
@@ -128,6 +153,34 @@ test("stats API: overview/by-agent/by-model/daily all caliber-labeled", async ()
     const daily = await get("/api/fleet/v1/stats/daily?days=7");
     assert.ok(Array.isArray(daily.fleet) && Array.isArray(daily.sub2api.rows));
     assert.equal(daily.sub2api.basis, "billed");
+    server.close(); obs.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("stats API: by-harness groups turns/tokens/success by actual harness", async () => {
+  const dir = tmpData();
+  try {
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", collectorToken: "fsc_t", log: () => {} });
+    const t = Date.now();
+    obs.statsStore.recordUsage([
+      { id: "h1", ts: t, agent: "a", harness: "dsh", source: "fleet", basis: "estimated", outcome: "ok", tokens_out: 10 },
+      { id: "h2", ts: t, agent: "a", harness: "dsh", source: "fleet", basis: "estimated", outcome: "error", error_kind: "cold_start", tokens_out: 0 },
+      { id: "h3", ts: t, agent: "b", harness: "acp-claude-code", source: "fleet", basis: "estimated", outcome: "ok", tokens_out: 5 },
+    ]);
+    const rows = obs.statsStore.byHarness(0);
+    const dsh = rows.find((r) => r.harness === "dsh");
+    assert.equal(dsh.turns, 2);
+    assert.equal(dsh.ok_turns, 1);
+    assert.equal(dsh.error_turns, 1);
+    const acp = rows.find((r) => r.harness === "acp-claude-code");
+    assert.equal(acp.turns, 1);
+    // causeByAgent maps runner private names to authoritative ERROR_KINDS.
+    const cause = obs.statsStore.recentErrorKindByAgent(0);
+    assert.equal(cause.get("a"), "cold_start", "raw error_kind stored");
+    const { port, server } = await srv().serve(obs.app);
+    const r = await fetch(`http://127.0.0.1:${port}/api/fleet/v1/stats/by-harness?days=7`, { headers: { authorization: "Bearer tok" } });
+    assert.equal(r.status, 200);
+    assert.ok((await r.json()).rows.some((x) => x.harness === "dsh"));
     server.close(); obs.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -376,3 +429,42 @@ function srv() {
     done: () => { for (const s of open) s.close(); },
   };
 }
+
+// ── observe-harness-dimension 6.1/6.2: coverage list + byte-offset correctness ──
+test("collector harness coverage lists every executable harness with a verdict", async () => {
+  const { HARNESS_COVERAGE } = await import("../services/stats-collector/collector.mjs");
+  for (const h of ["claude-code", "acp-claude-code", "dsh"]) {
+    assert.ok(h in HARNESS_COVERAGE, `missing coverage entry for ${h}`);
+  }
+  assert.equal(HARNESS_COVERAGE["claude-code"].supported, true);
+  assert.equal(HARNESS_COVERAGE.dsh.supported, false);
+  assert.ok(HARNESS_COVERAGE.dsh.reason, "unsupported entry needs a reason");
+});
+
+test("collector parseSince offsets are byte-based — Chinese content does not re-count", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "cc-bytes-"));
+  try {
+    const f = join(dir, "s.jsonl");
+    const line = (model, id) => JSON.stringify({
+      type: "assistant", timestamp: "2026-10-19T01:00:00Z", session_id: "sess",
+      message: { model, usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+      text: "中文内容占位——让字符数小于字节数",
+    }, null, 0).replace('"text"', `"note${id}"`) + "\n";
+    const parser = await import("../services/stats-collector/parsers/claude-code.js");
+    writeFileSync(f, line("m", 1));
+    const first = parser.parseSince(f, undefined);
+    assert.equal(first.events.length, 1);
+    // nextOffset must equal the file's byte size, not its char length
+    const { statSync } = await import("node:fs");
+    assert.equal(first.nextOffset, statSync(f).size, "offset is byte-based");
+    // a second parse from that offset sees nothing new (no double count)
+    const second = parser.parseSince(f, { offset: first.nextOffset });
+    assert.equal(second.events.length, 0);
+    writeFileSync(f, line("m", 1) + line("m2", 2));
+    const third = parser.parseSince(f, { offset: first.nextOffset });
+    assert.equal(third.events.length, 1, "only the appended line is parsed");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

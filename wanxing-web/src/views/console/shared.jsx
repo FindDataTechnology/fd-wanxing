@@ -1,5 +1,6 @@
 // Console-shared presentation helpers (refactor-console-ia): extracted from
 // the former monolith verbatim — one definition, three views.
+import { ERROR_KINDS_VOCAB } from "../../error-kinds.js";
 export const fmtMs = (ms) => (ms == null ? "n/a" : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
 export const fmtAgo = (ms) => (ms == null ? "?" : ms >= 60_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`);
 
@@ -17,10 +18,11 @@ export const fmtSpan = (ms) => {
 
 // Failure cause as the user should read it. `null` means "no failure" and is
 // rendered as nothing; `unknown` means "failed, cause not classified" and says
-// so rather than pretending.
+// so rather than pretending. Labels derive from the shared error-kinds.json
+// vocab (single source of truth with the backend classification).
 export const healthCauseLabel = (k) => {
   if (k == null) return "";
-  return ({ cold_start: "冷启动失败", upstream: "上游失败", rate_limited: "被限流", budget: "预算耗尽" })[k] ?? "原因未归类";
+  return ERROR_KINDS_VOCAB.kinds?.[k]?.zh ?? "原因未归类";
 };
 
 // Health marker for a deployment card. Renders NOTHING when health is absent

@@ -25,6 +25,41 @@ const RHYTHM_PRESETS = [
 ];
 const STEP_LABELS = ["选包", "勾选 agent", "配置", "计费与通知"];
 const BILLING_PANEL_URL = "https://token.finddatatech.cloud";
+// Structured deploy-refusal codes (paas gateway/packs.js). A closed set shared
+// with the backend; an unknown code falls back to the raw message + the code,
+// never a guessed label.
+const DEPLOY_ERROR_CODES = {
+  INSUFFICIENT_BALANCE: { msg: "余额不足——补齐后重试", panelUrl: BILLING_PANEL_URL },
+  BILLING_KEY_REQUIRED: { msg: "缺少计费键", panelUrl: BILLING_PANEL_URL },
+  BILLING_KEY_INVALID: { msg: "计费键无效", panelUrl: BILLING_PANEL_URL },
+  FLEET_AT_CAPACITY: { msg: "运行位已满——补一台机器后再试" },
+  HARNESS_NOT_HOSTED: { msg: "所选 harness 未被该运行位托管" },
+  HARNESS_NOT_DECLARED: { msg: "所选 harness 未在 pack 中声明" },
+  HARNESS_NOT_EXECUTABLE: { msg: "所选 harness 当前不可执行" },
+  MODEL_LANE_REJECTED: { msg: "模型车道拒绝了该部署" },
+  MODEL_NOT_IN_ROSTER: { msg: "模型不在允许清单中" },
+  SECRET_INVALID: { msg: "凭据无效" },
+};
+const DeployError = ({ err }) => {
+  if (!err) return null;
+  const code = err.code;
+  const known = code && DEPLOY_ERROR_CODES[code];
+  const msg = known ? known.msg : String(err.message || err);
+  return (
+    <div className="text-xs text-amber-600 dark:text-amber-400 space-y-1" data-testid="wizard-error" data-code={code ?? ""}>
+      <div>{msg}</div>
+      {known?.panelUrl ? (
+        <a href={known.panelUrl} target="_blank" rel="noreferrer" className="text-xs underline hover:text-amber-700 dark:hover:text-amber-300" data-testid="wizard-error-panel">{known.panelUrl}</a>
+      ) : null}
+      {err.hosted ? (
+        <div className="text-[11px] text-slate-400">已托管：{err.hosted.join("、")}</div>
+      ) : null}
+      {(!code || !known) && code ? (
+        <div className="text-[11px] text-amber-700 dark:text-amber-300">未归类 code：{code}</div>
+      ) : null}
+    </div>
+  );
+};
 // One billing key binds exactly one agent (back-end refusal rule): shown at
 // the selection step the moment a second agent is picked, and again at the
 // billing step as the backstop — one source of truth for both.
@@ -174,14 +209,14 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
         body: JSON.stringify(body),
       });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error?.message || d.error || `HTTP ${r.status}`);
+      if (!r.ok) throw Object.assign(new Error(d.error?.message || d.error || `HTTP ${r.status}`), { code: d.error?.code, panelUrl: d.error?.panelUrl, hosted: d.error?.hosted, status: r.status });
       // Share cards for every deployed slug (typically one).
       const rows = await Promise.all((d.deployed ?? []).map(async (x) => ({
         agentId: x.agentId,
         slug: x.slug,
         share: await loadShare(x.slug),
       })));
-      setResult({ version: d.version, rows });
+      setResult({ version: d.version, rows, effectiveWithinSecs: d.effectiveWithinSecs ?? null });
       setStep(5);
       loadMyPacks();
     } catch (e) {
@@ -252,6 +287,9 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
       <div className="space-y-3" data-testid="wizard-result">
         <div className="flex items-center gap-2">
           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300 font-mono text-xs">已部署 v{result.version}</span>
+          <span className="text-xs text-slate-500" data-testid="wizard-effective">
+            {result.effectiveWithinSecs != null ? `≤${Math.ceil(Number(result.effectiveWithinSecs) / 60)} 分钟内生效` : "生效时间未知"}
+          </span>
           <button onClick={reset} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">再部署一个</button>
         </div>
         {(result.rows ?? []).map(({ agentId, slug, share }) => {
@@ -604,7 +642,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           {picked.size > 1 && billingMode === "manual" && (
             <div className="text-xs text-amber-600 dark:text-amber-400">{ONE_KEY_ONE_AGENT_NOTE}</div>
           )}
-          {err && <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="wizard-error">{err}</div>}
+          <DeployError err={err} />
           <div className="mb-3">
           <label className="block text-xs font-medium text-slate-500 mb-1">部署目标</label>
           <select
@@ -640,7 +678,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
         </div>
       )}
 
-      {step <= 2 && err && <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="wizard-error">{err}</div>}
+      {step <= 2 && <DeployError err={err} />}
     </div>
   );
 }
