@@ -411,7 +411,8 @@ export function createObserver({
           ts: Number(e.ts),
           agent: e.agent,
           pack: packOfAgent(e.agent),
-          model: "",
+          // actual model used this turn (runner emits model; older runners → "" bucket)
+          model: String(e.payload?.model ?? ""),
           session: e.payload?.session ?? null,
           harness: String(e.payload?.harness ?? "unknown"),
           source: "fleet",

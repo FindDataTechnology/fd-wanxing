@@ -67,7 +67,7 @@ test("observer: turn_ended double-writes stats (http level)", async () => {
     const { port, server } = await h.serve(obs.app);
     const res = await fetch(`http://127.0.0.1:${port}/ingest`, {
       method: "POST", headers: { authorization: "Bearer tok", "content-type": "application/json" },
-      body: JSON.stringify({ events: [{ id: "e1", source: "runner", agent: "packs-P2-beta", kind: "turn_ended", ts: Date.now(), payload: { tokens: 42, session: "s1", turn_kind: "message", outcome: "ok", duration_ms: 1200 } }] }),
+      body: JSON.stringify({ events: [{ id: "e1", source: "runner", agent: "packs-P2-beta", kind: "turn_ended", ts: Date.now(), payload: { tokens: 42, session: "s1", turn_kind: "message", outcome: "ok", duration_ms: 1200, model: "claude-sonnet-4" } }] }),
     });
     assert.equal(res.status, 200);
     const rows = obs.statsStore.grouped(0, "agent");
@@ -76,6 +76,28 @@ test("observer: turn_ended double-writes stats (http level)", async () => {
     assert.equal(rows[0].pack, "P2");
     assert.equal(rows[0].tokens_out, 42);
     assert.equal(rows[0].source, "fleet");
+    const byModel = obs.statsStore.grouped(0, "model");
+    assert.equal(byModel.find((r) => r.model === "claude-sonnet-4")?.source, "fleet");
+    server.close(); obs.close();
+  } finally { h.done(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("observer: two models per agent → rollup_day splits rows (record-model-on-turn-records)", async () => {
+  const dir = tmpData();
+  const h = srv();
+  try {
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", log: () => {} });
+    const { port, server } = await h.serve(obs.app);
+    const post = (payload) => fetch(`http://127.0.0.1:${port}/ingest`, {
+      method: "POST", headers: { authorization: "Bearer tok", "content-type": "application/json" },
+      body: JSON.stringify({ events: [{ id: payload.id, source: "runner", agent: "packs-P2-beta", kind: "turn_ended", ts: Date.now(), payload: { tokens: 10, model: payload.model } }] }),
+    });
+    await post({ id: "a", model: "m-A" });
+    await post({ id: "b", model: "m-B" });
+    obs.rollupPass(48);
+    const rows = obs.statsStore.grouped(0, "model");
+    const models = rows.filter((r) => r.source === "fleet").map((r) => r.model).sort();
+    assert.deepEqual(models, ["m-A", "m-B"]);
     server.close(); obs.close();
   } finally { h.done(); rmSync(dir, { recursive: true, force: true }); }
 });
