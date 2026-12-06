@@ -28,6 +28,6 @@ jobs:
       - name: Backend suites (all scripts/test-*.mjs)
         run: |
           files=$(git ls-files 'scripts/test-*.mjs' | grep -v test-wanxing-connector-surfaces.mjs)
-          NODE_ENV=test node --test --test-concurrency=1 $files
+          NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 $files
       - name: Frontend tests (wanxing-web)
         run: npm --prefix wanxing-web test
