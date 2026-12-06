@@ -31,8 +31,10 @@
 ## 4. 健康消费
 
 - [ ] 4.1 `observer.js:159` 调用 `deriveFleetHealth` 时传 `causeByAgent`。
-- [ ] 4.2 `health.js` 的 `cause` 取值：闭集原因或 `null`（无失败）；`unclassified` 时附原始错误码（若有）。
-      验证：单测——冷启动失败 agent 的 health.cause === "cold_start"。
+- [ ] 4.2 **causeByAgent 取值必须先映射到权威 `ERROR_KINDS`**（`paas/server/fleet-events.js:25`），MUST NOT 把 runner 的私有名字直接喂进 health。runner `turnErrorKind` 现产 `child_exit`/`llm_failed`/`billing_unconfirmed`（`manager.js:2491-2495`）——均在权威枚举之外。映射（根 spec `fleet-turn-outcome:41`）：`llm_failed→model_upstream`、`billing_unconfirmed→budget`、`child_exit→other`（它是 status:interrupted 的形态，非分类），无分类→`other`。若本 change 确需表达「冷启动」，SHALL 先把 `cold_start` 加进权威 `ERROR_KINDS`（一处扩展、一处消费），MUST NOT 只在 health 侧造一个新名字而权威枚举仍不认它。
+      验证：单测——runner 的四种 error_kind 经映射后每个都落在 `ERROR_KINDS` 内；`cold_start` 若启用则同时在 `ERROR_KINDS` 里。
+- [ ] 4.3 `health.js` 的 `cause` 取值：闭集原因或 `null`（无失败）；`unclassified` 时附原始错误码（若有）。
+      验证：单测——冷启动失败 agent 的 health.cause === "cold_start"（且 `cold_start` ∈ ERROR_KINDS，见 4.2）。
 
 ## 5. 前端
 
