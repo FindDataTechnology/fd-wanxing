@@ -88,10 +88,10 @@ export function createStatsStore({ file }) {
       revoked_at INTEGER
     );
 
-    // Collector liveness (collector-delivery-failure-visibility): refreshed on
-    // every beat (even empty), keyed by token fingerprint prefix — never the
-    // plaintext token. Distinguishes "collector running, nothing new" from
-    // "collector missing".
+    -- Collector liveness (collector-delivery-failure-visibility): refreshed on
+    -- every beat (even empty), keyed by token fingerprint prefix — never the
+    -- plaintext token. Distinguishes "collector running, nothing new" from
+    -- "collector missing".
     CREATE TABLE IF NOT EXISTS collector_seen (
       fingerprint TEXT PRIMARY KEY,
       last_seen_at INTEGER NOT NULL
