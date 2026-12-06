@@ -493,6 +493,11 @@ test("contract: every kind the agent-runner emits is accepted by ingest", async 
         if (!emitted.has(m[1])) emitted.set(m[1], []);
         emitted.get(m[1]).push(`${f}:${i + 1}`);
       }
+      // fleetEmitRaw's object form: #fleetEmitRaw({ kind: "orphan_home", ... })
+      for (const m of line.matchAll(/#fleetEmitRaw\(\s*\{\s*kind:\s*"([a-z_.]+)"/g)) {
+        if (!emitted.has(m[1])) emitted.set(m[1], []);
+        emitted.get(m[1]).push(`${f}:${i + 1}`);
+      }
     });
   }
   assert.ok(emitted.size >= 5, `runner emitters found (${emitted.size}) — the scan itself must not go blind`);
@@ -845,6 +850,28 @@ test("hosted workspace disk: a storage_sample carries its deployer through to th
   const agent = rows.find((r) => r.agent === "packs/x/a1");
   assert.equal(agent.deployer, null, "ordinary agent row has no payload deployer");
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("orphan_home: an undeployed home's bytes land and are readable (reclaim-orphaned-agent-homes)", async () => {
+  const { base, srv } = await harness();
+  const t = Date.parse("2026-12-01T09:00:00Z");
+  try {
+    const events = [
+      { id: ulid(t), source: "runner:cheap1", agent: "home:agent-x", kind: "orphan_home", ts: t, payload: { key: "agent-x", bytes: 3e9, age_days: 41 } },
+      { id: ulid(t + 1), source: "runner:cheap1", agent: "home:agent-y", kind: "orphan_home_reclaimed", ts: t + 1, payload: { key: "agent-y", bytes: 7e9, at: "2026-12-01T09:00:01Z" } },
+    ];
+    const r = await post(base, { events });
+    assert.equal(r.status, 200, `observer accepts orphan_home kinds (batch would 400 otherwise): ${JSON.stringify(await r.json())}`);
+    const tl = await (await fetch(`${base}/api/fleet/v1/agents/home:agent-x/timeline`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    const o = tl.events.find((e) => e.kind === "orphan_home");
+    assert.ok(o, "orphan home is a queryable fact (timeline read)");
+    assert.equal(o.payload.bytes, 3e9);
+    assert.equal(o.payload.age_days, 41);
+    const rec = await (await fetch(`${base}/api/fleet/v1/agents/home:agent-y/timeline`, { headers: { authorization: `Bearer ${TOKEN}` } })).json();
+    assert.ok(rec.events.some((e) => e.kind === "orphan_home_reclaimed" && e.payload.bytes === 7e9), "reclaim audit fact readable");
+  } finally {
+    srv.close();
+  }
 });
 
 // ── 4.2 END-TO-END: runner sample → observer ingest → /resources → bill ──────

@@ -127,6 +127,13 @@ export const EVENT_KINDS = [
   // with 400 (observer.js:74), so these must be enumerated in the same
   // release that starts emitting them.
   "agent_unhealthy", "agent_healthy",
+  // Orphan home reclamation (reclaim-orphaned-agent-homes): the runner's
+  // daily pass lists undeployed homes that storage_sample never sees
+  // (orphan_home: key/bytes/age) and, when AGENT_RUNNER_ORPHAN_HOME_RETAIN_DAYS
+  // > 0, deletes stale ones (orphan_home_reclaimed: key/bytes/at — the audit
+  // fact). Registered BEFORE the reclaim is enabled in prod: an
+  // emitted-but-unaccepted kind rejects the WHOLE batch (the `minted` incident).
+  "orphan_home", "orphan_home_reclaimed",
 ];
 
 // The mission family (add-mission-board): board synthesis keys off this set.
