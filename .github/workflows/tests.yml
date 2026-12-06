@@ -1,6 +1,5 @@
 # Key-suite tests on every push / PR. The images workflow (images.yml) stays
-# manual: it gates image builds, not everyday commits. Here we run only the
-# suites that carry the outward contract; everything else runs via `npm test`.
+# manual: it gates image builds, not everyday commits.
 name: tests
 
 on:
@@ -11,7 +10,7 @@ on:
 jobs:
   key-suites:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,13 +20,14 @@ jobs:
         run: npm ci
       - name: Install (wanxing-web)
         run: npm ci --prefix wanxing-web
-      - name: Backend key suites (facade / clusters / console / selfservice / collections)
+      # Every backend suite under scripts/ (facade, clusters, catalog,
+      # fleet-health/observer/stats, lifecycle, missions, ...). Previously only
+      # five were listed, so classify/collector/harness assertions never ran.
+      # test-wanxing-connector-surfaces.mjs is excluded: it renders .jsx views
+      # via react-dom, which needs the web build toolchain (not installed here).
+      - name: Backend suites (all scripts/test-*.mjs)
         run: |
-          NODE_ENV=test node --test --test-concurrency=1 \
-            scripts/test-wanxing-facade.mjs \
-            scripts/test-wanxing-clusters.mjs \
-            scripts/test-wanxing-console.mjs \
-            scripts/test-wanxing-selfservice.mjs \
-            scripts/test-wanxing-collections.mjs
+          files=$(git ls-files 'scripts/test-*.mjs' | grep -v test-wanxing-connector-surfaces.mjs)
+          NODE_ENV=test node --test --test-concurrency=1 $files
       - name: Frontend tests (wanxing-web)
         run: npm --prefix wanxing-web test
