@@ -630,6 +630,39 @@
             }
           }
         },
+        "collector_liveness": {
+          "type": "object",
+          "description": "Per local collector (stats-collector) liveness, same three-state vocabulary as `runner_liveness` but keyed by collector fingerprint and gated on the collector's own cadence. A collector missing here is not reported alive. Source: collector-delivery-failure-visibility.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "collector": {
+                "type": "string",
+                "description": "Masked collector fingerprint (never the plaintext token)."
+              },
+              "last_seen_at": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "The collector's last heartbeat, ms epoch. null only when the row exists without a timestamp."
+              },
+              "age_ms": {
+                "type": "number",
+                "description": "now - last_seen_at, clamped at 0."
+              },
+              "presence": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "stale",
+                  "lost"
+                ],
+                "description": "ok = fresh beat; stale = late but inside tolerance; lost = silence we are willing to call a loss. Three states, never two — none may collapse into 'absent'."
+              }
+            }
+          }
+        },
         "leases": {
           "type": "object",
           "description": "Work leases over the lease window. Present even when empty, because \"no sender yet\" and \"nothing stuck\" must not render alike — `available` is the difference, and OpsView renders three distinct states from it.",
