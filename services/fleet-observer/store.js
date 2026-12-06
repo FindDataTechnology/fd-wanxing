@@ -114,6 +114,10 @@ export const EVENT_KINDS = [
   // an emitted-but-unaccepted kind rejects the WHOLE ingest batch (the `minted`
   // incident). These feed residency_hourly/storage_daily, the billing source.
   "resident_sample", "storage_sample",
+  // Orphan homes (reclaim-orphaned-agent-homes): the runner reports homes of
+  // agents that left the served set (measure) and their reclamation (audit).
+  // Raw event rows only — ops queries them directly; no aggregate table.
+  "orphan_home", "orphan_home_reclaimed",
   // Work-lease lifecycle (add-agent-led-multi-host-lease Phase 4) — declared here
   // BEFORE any sender emits them, which is the release order this file documents
   // at the top: the observer must know a kind before a producer can send it, or
