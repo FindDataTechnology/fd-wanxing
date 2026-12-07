@@ -208,7 +208,7 @@ export function registerConsoleRoutes(app, {
     }));
     // Stats plane (add-stats-plane-v1): same console gate, same credential
     // swap; caliber labels pass through verbatim — the console never merges.
-    for (const p of ["overview", "by-agent", "by-model", "daily"]) {
+    for (const p of ["overview", "by-agent", "by-model", "daily", "by-harness"]) {
       app.get(`/api/fleet/v1/stats/${p}`, fleetForward((req) => {
         const q = new URL(req.originalUrl, "http://local").search;
         return `/api/fleet/v1/stats/${p}${q}`;

@@ -266,6 +266,9 @@ test("fleet reads ride the console gate: identity or service token in, observer 
   obsApp.get("/api/fleet/v1/agents/:slug/timeline", (req, res) =>
     res.json({ events: [{ id: "e1", slug: req.params.slug, limit: req.query.limit ?? null }] }),
   );
+  obsApp.get("/api/fleet/v1/stats/by-harness", (_req, res) =>
+    res.json({ rows: [{ harness: "acp-claude-code", turns: 1, ok_turns: 1, tokens_out: 6640 }] }),
+  );
   const obsSrv = http.createServer(obsApp).listen(0);
   await new Promise((r) => obsSrv.once("listening", r));
   const packsApp = express();
@@ -314,6 +317,10 @@ test("fleet reads ride the console gate: identity or service token in, observer 
     ).json();
     assert.equal(tl.events[0].slug, "packs-x-agent");
     assert.equal(tl.events[0].limit, "50");
+    // by-harness rides the same stats plane proxy (record-model-on-turn-records 4.4).
+    const byHarness = await fetch(`${base}/api/fleet/v1/stats/by-harness?days=7`, { headers: { Authorization: `Bearer ${sign(claims())}` } });
+    assert.equal(byHarness.status, 200);
+    assert.equal((await byHarness.json()).rows[0].harness, "acp-claude-code");
     // Observer down → 502 diagnostic, never the observer's own credential challenge.
     await new Promise((r) => obsSrv.close(r));
     const down = await fetch(`${base}/api/fleet/v1/board`, { headers: { Authorization: `Bearer ${sign(claims())}` } });
