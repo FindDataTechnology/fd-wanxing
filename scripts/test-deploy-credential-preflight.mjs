@@ -10,7 +10,7 @@
 // when WANXING_DEPLOY_PREFLIGHT=0.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import express from "express";
@@ -117,7 +117,7 @@ test("unit: one overall deadline bounds a hung metadata read", async () => {
 
 // ── Integration: the deploy core is the gate ────────────────────────────────
 
-function stubFacet() {
+function stubFacet({ manifest = null } = {}) {
   const seen = [];
   const app = express();
   app.use(express.json());
@@ -128,7 +128,7 @@ function stubFacet() {
       authorEmail: EMAIL,
       version: 3,
       visibility: "public",
-      manifest: {
+      manifest: manifest ?? {
         agents: [{
           id: "a1",
           name: "ACP helper",
@@ -154,8 +154,8 @@ function stubFacet() {
   })));
 }
 
-async function harness({ preflight, sub2api }) {
-  const facet = await stubFacet();
+async function harness({ preflight, sub2api, manifest = null }) {
+  const facet = await stubFacet({ manifest });
   const events = [];
   const store = createWanxingStore({ file: path.join(mkdtempSync(path.join(tmp, "s-")), "wanxing.db") });
   const env = {
@@ -253,11 +253,34 @@ test("integration: default-dsh deploys skip the gate entirely (one existing key 
   const sub2api = stubSub2api();
   const h = await harness({ preflight: "1", sub2api });
   try {
-    const out = await h.call({ billingKey: "sk-test-caller" });
+    const out = await h.call({ billingKey: "sk-test-caller", agents: ["acp-alpha"] });
     assert.equal(out.status, 200);
     assert.equal(out.body.preflight, undefined);
     assert.equal(sub2api.calls.getGroup, 0, "no lane read for a dsh deploy");
     assert.equal(sub2api.calls.resolveKeyGroup, 0, "no key read for a dsh deploy");
     assert.equal(sub2api.calls.listModels, 0, "no model read for a dsh deploy");
+  } finally { await h.close(); }
+});
+
+// The descriptor below is not invented for the test: it is the manifest of a
+// real fd-prod pack (g_zslHvsh-9LgomV6rP6PQ v1) captured verbatim from facet
+// pack_versions — two agents declaring acp-claude-code. Feeding it to a lane
+// whose metadata denies /v1/messages must refuse before the facet forward.
+const REAL_DESCRIPTOR = JSON.parse(readFileSync(
+  new URL("./fixtures/pack-g_zslHvsh-9LgomV6rP6PQ.v1.manifest.json", import.meta.url), "utf8",
+));
+
+test("integration: the real captured ACP descriptor is refused on a denying lane", async () => {
+  const h = await harness({ preflight: "1", sub2api: stubSub2api({ group: GROUP_DENY }), manifest: REAL_DESCRIPTOR });
+  try {
+    const out = await h.call({ billingKey: "sk-test-caller", agents: ["acp-alpha"] });
+    assert.equal(out.status, 400);
+    assert.equal(out.body.code, PREFLIGHT_CODES.LANE_MISMATCH);
+    assert.equal(out.body.preflight.harness, "acp-claude-code");
+    assert.equal(out.body.preflight.lane.allow_messages_dispatch, false);
+    assert.equal(h.facet.seen.length, 0, "no facet forward, so no deployment record");
+    assert.deepEqual(h.store.mintedKeyIds(88), []);
+    assert.equal(h.events.length, 0);
+    assert.doesNotMatch(JSON.stringify(out), /sk-/);
   } finally { await h.close(); }
 });

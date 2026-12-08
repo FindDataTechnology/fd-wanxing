@@ -1,0 +1,131 @@
+{
+  "name": "sh4 acp fleet attribution probe",
+  "description": "sh4-acp lane: disposable non-public ACP pack for fleet attribution and fleet tool verification.",
+  "tags": [
+    "sh4",
+    "acp",
+    "fleet-probe"
+  ],
+  "visibility": "private",
+  "category": "agent",
+  "skills": [],
+  "identity": {
+    "accent": "facet"
+  },
+  "promise": "ACP posts file one report each",
+  "audience": [
+    "ops"
+  ],
+  "outcomes": [
+    {
+      "title": "report-in",
+      "detail": "each post files one report"
+    },
+    {
+      "title": "no cross-post",
+      "detail": "reports never share a member"
+    }
+  ],
+  "examples": [
+    {
+      "title": "report",
+      "prompt": "报数"
+    },
+    {
+      "title": "ping",
+      "prompt": "在吗"
+    }
+  ],
+  "domain": [
+    "ops"
+  ],
+  "agents": [
+    {
+      "id": "acp-alpha",
+      "name": "ACP 归因甲岗",
+      "persona": "你是「ACP 归因甲岗」。当用户要求「报数」时，必须先调用 fleet 的 report_status 工具（summary 填「甲岗在线 sh4-alpha」），再一句话回执；回执以「sh4-甲：」开头。",
+      "serving": {
+        "protocol": "a2a",
+        "toolFace": "chat",
+        "harness": "acp-claude-code",
+        "harnesses": [
+          "acp-claude-code"
+        ],
+        "card": {
+          "name": "ACP 值班长",
+          "description": "ACP 值班长：非 public ACP 验证岗，回答以「sh4-acp 报到：」开头。",
+          "examples": [
+            "报到"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acp-beta",
+      "name": "ACP 归因乙岗",
+      "persona": "你是「ACP 归因乙岗」。当用户要求「报数」时，必须先调用 fleet 的 report_status 工具（summary 填「乙岗在线 sh4-beta」），再一句话回执；回执以「sh4-乙：」开头。",
+      "serving": {
+        "protocol": "a2a",
+        "toolFace": "chat",
+        "harness": "acp-claude-code",
+        "harnesses": [
+          "acp-claude-code"
+        ],
+        "card": {
+          "name": "ACP 值班长",
+          "description": "ACP 值班长：非 public ACP 验证岗，回答以「sh4-acp 报到：」开头。",
+          "examples": [
+            "报到"
+          ]
+        }
+      }
+    }
+  ],
+  "mcpServers": [],
+  "i18n": {
+    "en": {
+      "name": "sh4 acp fleet attribution probe",
+      "description": "Disposable non-public ACP pack for fleet attribution and fleet tool checks.",
+      "promise": "ACP posts file one report each",
+      "audience": [
+        "ops"
+      ],
+      "tags": [
+        "sh4",
+        "acp",
+        "probe"
+      ],
+      "outcomes": [
+        {
+          "title": "report in",
+          "detail": "each post files one report"
+        },
+        {
+          "title": "no cross-post",
+          "detail": "reports never share a member"
+        }
+      ],
+      "examples": [
+        {
+          "title": "report",
+          "prompt": "file your report"
+        },
+        {
+          "title": "ping",
+          "prompt": "are you online"
+        }
+      ],
+      "domain": [
+        "ops"
+      ],
+      "agents": {
+        "acp-alpha": {
+          "name": "ACP Alpha"
+        },
+        "acp-beta": {
+          "name": "ACP Beta"
+        }
+      }
+    }
+  }
+}
