@@ -15,9 +15,9 @@
 
 | Change | 勾选 | 测试 | 真实取证 |
 |---|---|---|---|
-| `deploy-credential-preflight` | **15 / 15**（另 2 项 BLOCKED 单列） | 11/11 | 真实 ACP descriptor + fake facade：400 拒绝、deploy_records=0；开关关闭：200 放行 |
+| `deploy-credential-preflight` | **15 / 15**（另 1 项 BLOCKED 单列） | 12/12 | 真实 ACP descriptor + fake facade：拒绝车道 400/deploy_records=0；允许车道 200/deploy_records=1；开关关闭 200 |
 | `fleet-capacity-readers` | **15 / 15** | 6/6 + 旧套件 36/36 | 真实生产 2h：turns=30, avg=15658ms；报告 exit 0/1/2 |
-| 全仓 | — | `563 pass / 0 fail` | — |
+| 全仓 | — | `564 pass / 0 fail` | — |
 | OpenSpec | 两 change `--strict` valid | — | — |
 
 ## 2. 验收命令与数字
@@ -32,15 +32,15 @@ Change 'fleet-capacity-readers' is valid
 
 ```text
 NODE_ENV=test node --test --test-concurrency=1 scripts/test-*.mjs
-ℹ tests 563
-ℹ pass 563
+ℹ tests 564
+ℹ pass 564
 ℹ fail 0
-ℹ duration_ms 22007.779333
+ℹ duration_ms 22482.0535
 ```
 
 ```text
 node --test scripts/test-deploy-credential-preflight.mjs
-ℹ tests 11 / pass 11 / fail 0
+ℹ tests 12 / pass 12 / fail 0
 
 node --test scripts/test-fleet-capacity-readers.mjs
 ℹ tests 6 / pass 6 / fail 0
@@ -75,12 +75,23 @@ node --test scripts/test-fleet-capacity-readers.mjs
     "preflight": null,
     "facet_forwarded": 1,
     "deploy_records": 1
+  },
+  {
+    "case": "real-descriptor/allow-lane",
+    "status": 200,
+    "preflight": { "verdict": "pass" },
+    "lane": { "group_id": 2, "name": "dev-sandbox", "platform": "composite", "allow_messages_dispatch": true },
+    "checks": ["harness_declared ok", "credential_lane_protocol ok", "model_resolvable ok (provider-catalog+group-catalog)"],
+    "facet_forwarded": 1,
+    "deploy_records": 1,
+    "events": ["deploy_preflight pass", "deploy_preflight pass"]
   }
 ]
 ```
 
 - 拒绝证据同时验证：`facet_forwarded=0`、`deploy_records=0`、`minted_keys=[]`、`events=[]`、`body_leaks_key=false`。
 - 反向自证成立：同一 descriptor、同一 group 1，`WANXING_DEPLOY_PREFLIGHT=0` 时 200 转发。
+- 第二车道形态：同 descriptor 换 group 2（允许 dispatch）即 `verdict=pass` 且 `deploy_records=1` → 判据来自真实车道元数据，不是对 group 1 写死。
 - 未用 group 1 的真实 key（他人凭据，未授权），所以没有 gateway 的 403 响应体；lane 真相来自真实组元数据。
 
 ## 4. fleet-capacity-readers 真实取证（摘要）
@@ -106,10 +117,10 @@ node --test scripts/test-fleet-capacity-readers.mjs
 ## 5. 未解项 / BLOCKED
 
 1. **真实合法车道部署 + 首回合可服务**（原 A4.2 的“通过”侧，现 tasks 6.1）：BLOCKED。真实部署会写生产记录并铸键，超出本 lane 授权；A4.2 已按新口径改为拒绝路径并存证（见第 3 节），不再要求生产部署。解除条件：提供 dev/staging facade+facet，或明确授权一次生产 ACP 部署并提供首个 `turn_ended`。
-2. **gitee remote**：`git@gitee.com:FindDataTechnology/fd-wanxing.git` 及 4 个候选名均 `Auth error: 404 not found`；`origin` 已 push。解除条件：在 gitee 建仓，或给出正确的 gitee remote URL。
+2. ~~gitee remote~~：已按裁定结案——gitee 无对应仓，读取面不适用；以 `origin` 为唯一推送面。
 3. **真实 rollup 新列**：生产 `rollup_agent_hour` 尚无 `avg_turn_ms/cold_wakes/...`，`rollup_harness_hour` 也不存在；真实 2h 数据走 stats 窗口快照。rollup 默认路径已由本地单测（含旧库升级）覆盖，需部署后才能做“真实 rollup”复跑。
 
 ## 6. 勾选分布
 
-- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；另列 BLOCKED 2 项（`6.1` 真实合法部署 + 首回合、`6.2` gitee remote），不计入 15 项验收。
+- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；另列 BLOCKED 1 项（`6.1` 真实合法部署 + 首回合），`6.2` gitee 已结案（无对应仓）。
 - B：`1.1-1.3` 3/3；`2.1-2.3` 3/3；`3.1-3.2` 2/2；`4.1-4.3` 3/3；`5.1-5.3` 3/3；`6.1` 1/1。合计 **15/15**。

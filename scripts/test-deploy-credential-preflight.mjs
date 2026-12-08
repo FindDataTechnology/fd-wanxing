@@ -253,8 +253,12 @@ test("integration: default-dsh deploys skip the gate entirely (one existing key 
   const sub2api = stubSub2api();
   const h = await harness({ preflight: "1", sub2api });
   try {
-    const out = await h.call({ billingKey: "sk-test-caller", agents: ["acp-alpha"] });
-    assert.equal(out.status, 200);
+    const out = await h.call({
+      billingKey: "sk-test-caller",
+      agents: ["acp-alpha"],
+      models: { "acp-alpha": "claude-sonnet-4-5" },
+    });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
     assert.equal(out.body.preflight, undefined);
     assert.equal(sub2api.calls.getGroup, 0, "no lane read for a dsh deploy");
     assert.equal(sub2api.calls.resolveKeyGroup, 0, "no key read for a dsh deploy");
@@ -282,5 +286,26 @@ test("integration: the real captured ACP descriptor is refused on a denying lane
     assert.deepEqual(h.store.mintedKeyIds(88), []);
     assert.equal(h.events.length, 0);
     assert.doesNotMatch(JSON.stringify(out), /sk-/);
+  } finally { await h.close(); }
+});
+
+// Second lane shape: the same real descriptor against a lane that DOES allow
+// /v1/messages must pass and forward. If the refusal above were keyed to one
+// group id, this case would fail.
+test("integration: the same real descriptor passes on an allowing lane", async () => {
+  const h = await harness({ preflight: "1", sub2api: stubSub2api({ group: GROUP_ALLOW }), manifest: REAL_DESCRIPTOR });
+  try {
+    const out = await h.call({
+      billingKey: "sk-test-caller",
+      agents: ["acp-alpha"],
+      models: { "acp-alpha": "claude-sonnet-4-5" },
+    });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(out.body.preflight.verdict, "pass");
+    assert.equal(out.body.preflight.lane.group_id, 2);
+    assert.equal(out.body.preflight.lane.allow_messages_dispatch, true);
+    assert.equal(h.facet.seen.length, 1, "an allowed lane forwards exactly once");
+    assert.equal(h.events.length, 1);
+    assert.equal(h.events[0].payload.verdict, "pass");
   } finally { await h.close(); }
 });

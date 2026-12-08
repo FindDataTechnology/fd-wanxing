@@ -129,6 +129,7 @@ async function runCase({ name, preflight, laneGroup }) {
     lane_group: laneGroup,
     status: res.status,
     code: doc?.code ?? null,
+    preflight_full: doc?.preflight ?? null,
     preflight: doc?.preflight
       ? {
         verdict: doc.preflight.verdict,
@@ -150,6 +151,9 @@ async function runCase({ name, preflight, laneGroup }) {
 const cases = [];
 cases.push(await runCase({ name: "real-descriptor/deny-lane", preflight: "1", laneGroup: 1 }));
 cases.push(await runCase({ name: "real-descriptor/switch-off", preflight: "0", laneGroup: 1 }));
+// Second lane shape: same descriptor, same gate, a lane whose metadata allows
+// dispatch. If the refusal were hardcoded to group 1, this would still refuse.
+cases.push(await runCase({ name: "real-descriptor/allow-lane", preflight: "1", laneGroup: 2 }));
 
 const hash = createHash("sha256").update(TEST_KEY).digest("hex");
 console.log(JSON.stringify({

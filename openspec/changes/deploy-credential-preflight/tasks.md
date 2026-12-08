@@ -8,7 +8,7 @@
 - [x] 1.1 `services/wanxing-facade/` 新增预检模块：输入 `{harness, declaredHarnesses, model, credentialLane}`，输出 `{verdict, checks[], errorCode?, latency_ms}`；不读密钥、不铸键。
   - 证据：`services/wanxing-facade/deploy-preflight.js:80`（`createDeployPreflight`）；`:202`（`run` 返回 verdict/checks/code/latency_ms）。
   - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
-  - 输出：`ℹ tests 11 / pass 11 / fail 0`；happy-path 断言 `assert.doesNotMatch(JSON.stringify(out), /sk-test/)` 通过。
+  - 输出：`ℹ tests 12 / pass 12 / fail 0`；happy-path 断言 `assert.doesNotMatch(JSON.stringify(out), /sk-test/)` 通过。
 
 - [x] 1.2 三项检查：声明集合、模型可解析、车道允许协议（ACP→`/v1/messages`，dsh→chat/completions）；车道优先读组元数据，元数据不可读时用服务键做单次有界探针。
   - 证据：`:228`（声明），`:268`（车道先于模型），`:300`（模型）；`:164`（元数据不可读时单次 dispatch 探针）；`:332`（选择器只挑非 dsh）。
@@ -23,7 +23,7 @@
 - [x] 1.4 错误码与响应形状按 design D5；断言响应与事件不含密钥形状。
   - 证据：`:30-36`（四个错误码）；`scripts/test-deploy-credential-preflight.mjs:70`（响应无 `sk-test`）；`:243`（事件无 `sk-`）。
   - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
-  - 输出：`11 pass`；`doesNotMatch(/sk-test|sk-/)` 断言均通过。
+  - 输出：`12 pass`；`doesNotMatch(/sk-test|sk-/)` 断言均通过。
 
 ## 2. 接进部署路径
 
@@ -52,7 +52,7 @@
 - [x] 3.1 单测四条：车道不匹配、合法通过、超时、上游不可达；另加“默认 dsh 不走预检”。
   - 证据：`scripts/test-deploy-credential-preflight.mjs:58`（合法）、`:75`（车道不匹配）、`:89`（未声明）、`:98`（模型不可解析）、`:107`（超时）、`:246`（dsh）。
   - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
-  - 输出：`ℹ tests 11 / pass 11 / fail 0`。
+  - 输出：`ℹ tests 12 / pass 12 / fail 0`。
 
 - [x] 3.2 断言拒绝时没有部署记录/铸键副作用。
   - 证据：测试 `:208-218`：400 后 `facet.seen=0`、`store.mintedKeyIds(88)=[]`、`events=[]`。
@@ -60,9 +60,9 @@
   - 输出：`✔`（三个副作用断言全部通过）。
 
 - [x] 3.3 测试真实跑过并贴输出。
-  - 证据：上述命令的真实 stdout 已贴在各条；全量 11/11。
+  - 证据：上述命令的真实 stdout 已贴在各条；全量 12/12。
   - 命令：`node --test scripts/test-deploy-credential-preflight.mjs 2>&1 | tail -8`
-  - 输出：`tests 11 / pass 11 / fail 0 / duration_ms 366.59`。
+  - 输出：`tests 12 / pass 12 / fail 0`。
 
 ## 4. 验收
 
@@ -80,7 +80,8 @@
   - 输出（`/tmp/ev-deny.out` 全文，节选）：
     - `real-descriptor/deny-lane`: `status=400`、`code=PREFLIGHT_LANE_MISMATCH`、`preflight.verdict=reject`、`protocol=/v1/messages`、`lane={group_id:1,name:"legacy-claude",platform:"anthropic",allow_messages_dispatch:false}`、`checks=[harness_declared ok, credential_lane_protocol fail]`、`latency_ms=440`、`facet_forwarded=0`、`deploy_records=0`、`minted_keys=[]`、`events=[]`、`body_leaks_key=false`。
     - `real-descriptor/switch-off`: `status=200`、`facet_forwarded=1`、`deploy_records=1`、`preflight=null`（同一 descriptor，仅把 `WANXING_DEPLOY_PREFLIGHT` 置 0 即放行 → 拒绝确由预检产生）。
-  - 回归：同一 descriptor 已进单测，`scripts/test-deploy-credential-preflight.mjs:273`（`integration: the real captured ACP descriptor is refused on a denying lane`），全量 `tests 11 / pass 11`。
+    - `real-descriptor/allow-lane`: 同 descriptor、车道换 group 2 `dev-sandbox`（`allow_messages_dispatch=true`）→ `status=200`、`preflight.verdict=pass`、两个 agent 的 `credential_lane_protocol` 均 `group allows /v1/messages`、`model_resolvable` 走 `provider-catalog+group-catalog`（`claude-sonnet-4-5`）、`latency_ms=215/204`、`facet_forwarded=1`、`deploy_records=1`、两条 `deploy_preflight` 事件 `verdict=pass`。→ 证明判据取自真实车道元数据，不是对 group 1 写死。
+  - 回归：同一 descriptor 已进单测两条——`scripts/test-deploy-credential-preflight.mjs:273`（拒绝）与 `:295`（允许车道放行），全量 `tests 12 / pass 12`。
   - 边界：本项只证明“拒绝路径 + 零副作用”；真实合法车道的一次部署与首回合可服务仍不在本 lane 授权内（见 6.1）。
 
 - [x] 4.3 `openspec validate deploy-credential-preflight --strict` 通过。
@@ -101,7 +102,6 @@
   - 解除条件：给一个 dev/staging facade+facet，或明确授权一次生产 ACP 部署，并提供该次首个 `turn_ended` 证据。
   - 已具备的前置证据：真实 group 2（`dev-sandbox`，`allow_messages_dispatch=true`）预检 `verdict=pass`（`/tmp/ev-preflight.out` 的 `allow-lane-group-2`）；fake facade 下同 descriptor 可正常 forward（4.2 的 switch-off 用例）。
 
-- [ ] 6.2 gitee remote 缺失。
-  - BLOCKED：`git remote -v` 只有 `origin`（GitHub）；`git ls-remote git@gitee.com:FindDataTechnology/fd-wanxing.git` 及另外四个候选仓名全部返回 `Auth error: 404 not found!`，无法确定目标仓。
-  - 解除条件：提供正确的 gitee 仓地址（或先建仓），再 `git remote add gitee <url> && git push gitee integrate/wanxing-readers`。
-  - 当前处置：按指示只 push `origin`；本分支已在 origin 上。
+- [x] 6.2 gitee remote：按裁定结案，不再找仓名。
+  - 结论：gitee 无对应仓，读取面不适用。
+  - 处置：以 `origin`（GitHub）为唯一推送面；本分支已 push `origin integrate/wanxing-readers`。
