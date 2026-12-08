@@ -118,11 +118,12 @@ node --test scripts/test-fleet-capacity-readers.mjs
 ## 5. 未解项 / BLOCKED
 
 1. **staging 真部署**（tasks 6.1）：已完成。一次性 ns `wanxing-staging-20261208`（cheap 集群，真实 facet 镜像 `platform:sha-8c3ddeb` + 空数据 + 本地 stub registry），seed 同一真实 descriptor 后 `POST .../versions/1/deploy` 得 200，`pack_deployments` 1 行（`acp-alpha`，`deployed_by=creator@finddata.tech`），`pack_versions` 1 行；无 billing 链接、未铸键；取证后 `delete ns` 返回 `namespace "wanxing-staging-20261208" deleted`。
-2. **facade 进 staging 链路复跑**（tasks 6.3）：BLOCKED。本轮测试 key 已被网关回收（`users?search=<hash>` → `items: [] total: 0`，`resolveKeyGroup` → null），BYOK 车道无法解析；auto-mint 车道则要求 staging facet 配 billing plane，不应配真键。解除条件：新测试 key，或授权 staging facet 只读挂 `SUB2API_ADMIN_KEY`（不配 `SUB2API_MINT_KEY`）。
-3. ~~gitee remote~~：已按裁定结案——gitee 无对应仓，读取面不适用；以 `origin` 为唯一推送面。
-4. **真实 rollup 新列**：生产 `rollup_agent_hour` 尚无 `avg_turn_ms/cold_wakes/...`，`rollup_harness_hour` 也不存在；真实 2h 数据走 stats 窗口快照。rollup 默认路径已由本地单测（含旧库升级）覆盖，需部署后才能做“真实 rollup”复跑。
+2. **facade 进 staging 链路复跑**（tasks 6.3）：已完成。一次性 ns `wanxing-staging-20261208b`；facade 跑本分支代码、真 preflight，`FACET_BASE_URL=http://127.0.0.1:13301`（端口转发到 ns 内 facet）；新 key（id 438 / group 2，指纹 `sk-28316191…` / `d9580979fa56`）→ `status=200`、`preflight.verdict=pass`（lane dev-sandbox）、`deployed=[acp-alpha]`、事件 `deploy_preflight/pass`；`pack_deployments=1`、`pack_versions=1`、`deployment_keys=0`、`deployment_secrets=0`（未铸键）；`delete ns` → `namespace ... deleted`，复查 `NotFound`。
+3. **网关鉴权坑**：管理端/服务键用 `X-API-Key: <key>`，`Bearer` 会 `INVALID_TOKEN`；admin `users?search=<sha256>` 已不按 hash 过滤，`resolveKeyGroup` 增加回退扫描（并发 8 / 上限 600 用户 / hash 缓存 10 分钟）。
+4. ~~gitee remote~~：已按裁定结案——gitee 无对应仓，读取面不适用；以 `origin` 为唯一推送面。
+5. **真实 rollup 新列**：生产 `rollup_agent_hour` 尚无 `avg_turn_ms/cold_wakes/...`，`rollup_harness_hour` 也不存在；真实 2h 数据走 stats 窗口快照。rollup 默认路径已由本地单测（含旧库升级）覆盖，需部署后才能做“真实 rollup”复跑。
 
 ## 6. 勾选分布
 
-- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；`6.1` staging 真部署已完成，`6.2` gitee 已结案（无对应仓），另列 BLOCKED 1 项（`6.3` facade 复跑，等新测试 key）。
+- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；`6.1` staging 真部署已完成，`6.2` gitee 已结案（无对应仓），`6.3` facade 入链复跑已完成（2026-12-08）。
 - B：`1.1-1.3` 3/3；`2.1-2.3` 3/3；`3.1-3.2` 2/2；`4.1-4.3` 3/3；`5.1-5.3` 3/3；`6.1` 1/1。合计 **15/15**。

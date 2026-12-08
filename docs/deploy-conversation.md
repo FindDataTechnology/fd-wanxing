@@ -65,6 +65,8 @@ Content-Type: application/json
 - 服务键：`WANXING_PREFLIGHT_PROBE_KEY`（车道只读探测；不是调用者键）；自动铸键的车道组读 `SUB2API_MINT_GROUP_ID_ACP`。
 - 证据：通过时响应带 `preflight`（verdict/checks/lane/latency_ms），并投 `deploy_preflight` 事件；两者都不含 key/token。
 - 拒绝：HTTP 400，`{error, code, preflight}`；facet 不会被调用，不会产生 mint 或部署记录。
+- 网关鉴权：服务键/管理端调用用 `X-API-Key: <key>`；`Authorization: Bearer` 会被判 `INVALID_TOKEN`。
+- BYOK 车道解析：admin `users?search=<sha256>` 已不按 hash 过滤，`resolveKeyGroup` 先试快路径，再分页扫用户 key 列表比对哈希（并发 8、上限 600 用户、命中即停），按 hash 缓存 10 分钟（miss 60 秒）。实测 2.5s 解析、二次 0ms。
 
 ## 5. 未做（边界）
 

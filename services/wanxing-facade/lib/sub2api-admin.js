@@ -138,23 +138,76 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
 
   // Resolve a pasted key to its GROUP without trusting the key value in logs.
   // Same two-step proof as findUserByKey: hash match + the user's own key list.
+  //
+  // Fast path: the admin users list used to accept the hash as `search` with an
+  // X-Api-Key-Hash header. The deployed gateway ignores that filter today and
+  // returns an empty page for any hash (live 2026-12-08), so the hash proves
+  // nothing on its own. Fallback: page the user list and check each user's own
+  // key list (bounded, concurrent, early exit). Results are cached per hash —
+  // positive 10 min, negative 60 s — so a deploy's lane read is paid once.
+  const keyGroupCache = new Map();
+  const KEY_CACHE_TTL_MS = 10 * 60 * 1000;
+  const KEY_CACHE_MISS_MS = 60 * 1000;
   const resolveKeyGroup = async (plainKey) => {
     const digest = sha256(plainKey);
-    const listed = await call(`/api/v1/admin/users?search=${digest}&page=1&page_size=50`, {
-      headers: { "X-Api-Key-Hash": digest },
-    });
-    const items = listed?.items ?? [];
-    if (items.length !== 1) return null;
-    const keys = await listUserApiKeys(items[0].id);
-    const hit = keys.find((k) => typeof k.key === "string" && sha256(k.key) === digest);
-    if (!hit) return null;
-    const groupId = Number(hit.group_id ?? hit.groupId);
-    return {
-      userId: Number(items[0].id),
-      groupId: Number.isInteger(groupId) && groupId > 0 ? groupId : null,
-      keyId: Number(hit.id) || null,
-      keyName: hit.name ?? null,
+    const cached = keyGroupCache.get(digest);
+    if (cached && cached.expires > Date.now()) return cached.value;
+
+    const remember = (value, ttl) => {
+      keyGroupCache.set(digest, { value, expires: Date.now() + ttl });
+      if (keyGroupCache.size > 500) keyGroupCache.delete(keyGroupCache.keys().next().value);
+      return value;
     };
+    const matchIn = async (userId) => {
+      const keys = await listUserApiKeys(userId);
+      const hit = keys.find((k) => typeof k.key === "string" && sha256(k.key) === digest);
+      if (!hit) return null;
+      const groupId = Number(hit.group_id ?? hit.groupId);
+      return {
+        userId: Number(userId),
+        groupId: Number.isInteger(groupId) && groupId > 0 ? groupId : null,
+        keyId: Number(hit.id) || null,
+        keyName: hit.name ?? null,
+      };
+    };
+
+    try {
+      const listed = await call(`/api/v1/admin/users?search=${digest}&page=1&page_size=50`, {
+        headers: { "X-Api-Key-Hash": digest },
+      });
+      const items = listed?.items ?? [];
+      if (items.length === 1) {
+        const hit = await matchIn(items[0].id);
+        if (hit) return remember(hit, KEY_CACHE_TTL_MS);
+      }
+
+      // Fallback scan: bounded pages, small concurrency, first hit wins.
+      const SCAN_LIMIT = 600;
+      const CONCURRENCY = 8;
+      const users = [];
+      for (let page = 1; users.length < SCAN_LIMIT; page += 1) {
+        const out = await call(`/api/v1/admin/users?page=${page}&page_size=100`);
+        const batch = Array.isArray(out?.items) ? out.items : [];
+        users.push(...batch);
+        const pages = Number(out?.pages);
+        if (!batch.length || (Number.isFinite(pages) ? page >= pages : batch.length < 100)) break;
+      }
+      const queue = users.slice(0, SCAN_LIMIT);
+      let found = null;
+      const worker = async () => {
+        while (queue.length && !found) {
+          const user = queue.shift();
+          try {
+            const hit = await matchIn(user.id);
+            if (hit) { found = hit; return; }
+          } catch { /* one user's key list failing must not abort the scan */ }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
+      return found ? remember(found, KEY_CACHE_TTL_MS) : remember(null, KEY_CACHE_MISS_MS);
+    } catch {
+      return null;
+    }
   };
 
   // Model catalog for a lane: GET /v1/models is a zero-cost, auth+billing

@@ -1,7 +1,8 @@
 # Tasks
 
 > 勾选证据格式：`path:line` + 实际命令 + 实际输出摘要。全部命令在本仓根目录执行，Node v26 / macOS。
-> 真实车道取证使用本轮专用测试 key（只留前缀 `sk-eb0b0` + sha256 前 12 位 `4af88b38dd37`），密钥明文未进入仓库/日志。
+> 真实车道取证使用专用测试 key（只留前缀 + sha256 前 12 位），密钥明文未进入仓库/日志。
+> 网关备注：管理端/服务键鉴权用 **`X-API-Key: <key>`**，用 `Authorization: Bearer` 会被判 `INVALID_TOKEN`；admin `users?search=<sha256>` 不再按 hash 过滤，BYOK 车道解析走 `resolveKeyGroup` 的回退扫描。
 
 ## 1. 预检模块（不接线也能先验收）
 
@@ -106,11 +107,16 @@
     - `pack_versions` = `[{"pack_id":"g_zslHvsh-9LgomV6rP6PQ","version":1,"name":"sh4 acp fleet attribution probe"}]`
     - `pack_deployments` = `[{"pack_id":"g_zslHvsh-9LgomV6rP6PQ","agent_id":"acp-alpha","version":1,"agent_path":"/packs/g_zslHvsh-9LgomV6rP6PQ/acp-alpha","deployed_by":"creator@finddata.tech","deployed_at":1796726870050}]` → **deploy_records=1**。
   - 清理：`kubectl --context cheap delete ns wanxing-staging-20261208` → `namespace "wanxing-staging-20261208" deleted`；随后 `get ns | grep -c wanxing-staging` = `0`。数据在 pod 的 `/tmp`，随删即失。
-  - 边界：本轮 facade **未**进这条 staging 链路——测试 key 已被网关回收（sha256 前 12 位仍为 `4af88b38dd37`，但 `admin/users?search=<hash>` 返回 `items:[] total:0`，`resolveKeyGroup` → null），BYOK 车道无法解析；因此 deploy 是“真实 facet + 真实 descriptor + 直连 facet”的调用。见 6.3。
+  - 边界：本次先用“直连 facet”跑通落库；facade 入链复跑见 6.3（已用新 key 完成）。
 
-- [ ] 6.3 facade 进 staging 链路的复跑。
-  - BLOCKED：本轮测试 key 已失效（`resolveKeyGroup` 返回 null；换 auto-mint 车道则 facet 要求 `billing plane`，staging 未配且不应配真键）。
-  - 解除条件：给一把新的合法测试 key（group 2），或授权 staging facet 只读挂 `SUB2API_ADMIN_KEY` 用于车道校验（不配 `SUB2API_MINT_KEY`，仍不铸键）。
+- [x] 6.3 facade 入链复跑（新 key，2026-12-08）。
+  - 环境：一次性 ns `wanxing-staging-20261208b`（同上镜像/空数据/stub registry），facet `:3300` 由端口转发到本机；facade 跑本分支代码（`createSelfServiceFace` + 真 preflight），`FACET_BASE_URL=http://127.0.0.1:13301`、`FACET_INTERNAL_TOKEN=staging-token`。
+  - key：网关新铸 `id=438 name=wanxing-facade-20261208`（user 88 / group 2），只读 `/tmp/wanxing_facade_key.txt`，明文未入库/未打印；指纹前缀 `sk-28316191`，sha256 前 12 位 `d9580979fa56`。
+  - 命令：`node .tmp-ev-staging-deploy.mjs`（同 `/tmp/ev-staging-deploy.mjs`，仓根运行以解析 express，用完即删）。
+  - 输出：`status=200`；`preflight.verdict=pass`、`lane={group_id:2,name:"dev-sandbox",allow_messages_dispatch:true}`、`checks=[harness_declared ok, credential_lane_protocol ok, model_resolvable ok(provider-catalog+group-catalog)]`、`latency_ms=3693`；`deployed=[{agentId:"acp-alpha",agentPath:"/packs/g_zslHvsh-9LgomV6rP6PQ/acp-alpha"}]`；事件 `deploy_preflight/pass`。
+  - 落库：`pack_deployments` = 1 行（`acp-alpha`，`deployed_by=creator@finddata.tech`）；`pack_versions` = 1 行；`deployment_keys` = 0、`deployment_secrets` = 0；facet 日志 `billing not linked — ignoring pasted billingKeys` → **未铸键**。
+  - 清理：`kubectl delete ns wanxing-staging-20261208b` → `namespace ... deleted`，复查 `NotFound`。
+  - 顺带修的真实缺陷：网关 `/api/v1/admin/users?search=<sha256>` 已不按 hash 过滤（返回全量/空页），`resolveKeyGroup` 的 BYOK 快路径失效；改为“快路径 → 分页用户 + 各自 key 列表哈希比对（并发 8、上限 600 用户、命中即停）”，并按 hash 缓存 10 分钟（miss 60 秒）。实测解析 `{userId:88,groupId:2,keyId:438}` 用时 2.5s，二次命中 0ms。
 
 - [x] 6.2 gitee remote：按裁定结案，不再找仓名。
   - 结论：gitee 无对应仓，读取面不适用。
