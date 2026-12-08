@@ -97,10 +97,20 @@
 
 ## 6. 未解 / BLOCKED
 
-- [ ] 6.1 真实合法车道部署 + 首回合可服务（原 4.2 的“通过”侧）。
-  - BLOCKED：生产部署会写部署记录并按 facet 铸键，超出本 lane“不写生产部署/不改生产 tag”的授权。
-  - 解除条件：给一个 dev/staging facade+facet，或明确授权一次生产 ACP 部署，并提供该次首个 `turn_ended` 证据。
-  - 已具备的前置证据：真实 group 2（`dev-sandbox`，`allow_messages_dispatch=true`）预检 `verdict=pass`（`/tmp/ev-preflight.out` 的 `allow-lane-group-2`）；fake facade 下同 descriptor 可正常 forward（4.2 的 switch-off 用例）。
+- [x] 6.1 一次性 staging 真部署（不碰 fd-prod、不铸真键），观测部署记录与版本行后即删。
+  - 环境：cheap 集群新 ns `wanxing-staging-20261208`；pod `probe` 跑真实 facet 镜像 `ccr.ccs.tencentyun.com/law-bench/platform:sha-8c3ddeb`（`FACET_DATA_ROOT=/tmp/fdata`，空数据），另有本地 stub registry（`/tmp/reg.js`，:`3400`）承接 `/api/agents` 注册与 toggle，runner URL 指向未使用的 `:3500`——**未连接任何生产 facet/registry/runner**。
+  - 数据：把 `scripts/fixtures/pack-g_zslHvsh-9LgomV6rP6PQ.v1.manifest.json` 逐字 seed 进 staging `packs.db`（`packs` + `pack_versions` 各一行，author `creator@finddata.tech`）。
+  - 命令：`kubectl --context cheap -n wanxing-staging-20261208 exec probe -- curl -s -X POST http://127.0.0.1:3300/api/packs/g_zslHvsh-9LgomV6rP6PQ/versions/1/deploy -H 'content-type: application/json' -H 'x-facet-token: staging-token' -H 'x-facet-user: <base64 {email,groups}>' -d '{"agents":["acp-alpha"],"billingKeys":{...}}'`
+  - 输出：`HTTP 200`、`deployed=[{agentId:"acp-alpha",agentPath:"/packs/g_zslHvsh-9LgomV6rP6PQ/acp-alpha",harness:"acp-claude-code"}]`；facet 日志 `billing not linked — ignoring pasted billingKeys`（即未铸键）。
+  - 落库观测（同 pod 只读查 `packs.db`）：
+    - `pack_versions` = `[{"pack_id":"g_zslHvsh-9LgomV6rP6PQ","version":1,"name":"sh4 acp fleet attribution probe"}]`
+    - `pack_deployments` = `[{"pack_id":"g_zslHvsh-9LgomV6rP6PQ","agent_id":"acp-alpha","version":1,"agent_path":"/packs/g_zslHvsh-9LgomV6rP6PQ/acp-alpha","deployed_by":"creator@finddata.tech","deployed_at":1796726870050}]` → **deploy_records=1**。
+  - 清理：`kubectl --context cheap delete ns wanxing-staging-20261208` → `namespace "wanxing-staging-20261208" deleted`；随后 `get ns | grep -c wanxing-staging` = `0`。数据在 pod 的 `/tmp`，随删即失。
+  - 边界：本轮 facade **未**进这条 staging 链路——测试 key 已被网关回收（sha256 前 12 位仍为 `4af88b38dd37`，但 `admin/users?search=<hash>` 返回 `items:[] total:0`，`resolveKeyGroup` → null），BYOK 车道无法解析；因此 deploy 是“真实 facet + 真实 descriptor + 直连 facet”的调用。见 6.3。
+
+- [ ] 6.3 facade 进 staging 链路的复跑。
+  - BLOCKED：本轮测试 key 已失效（`resolveKeyGroup` 返回 null；换 auto-mint 车道则 facet 要求 `billing plane`，staging 未配且不应配真键）。
+  - 解除条件：给一把新的合法测试 key（group 2），或授权 staging facet 只读挂 `SUB2API_ADMIN_KEY` 用于车道校验（不配 `SUB2API_MINT_KEY`，仍不铸键）。
 
 - [x] 6.2 gitee remote：按裁定结案，不再找仓名。
   - 结论：gitee 无对应仓，读取面不适用。

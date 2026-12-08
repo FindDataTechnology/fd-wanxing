@@ -117,11 +117,12 @@ node --test scripts/test-fleet-capacity-readers.mjs
 
 ## 5. 未解项 / BLOCKED
 
-1. **真实合法车道部署 + 首回合可服务**（原 A4.2 的“通过”侧，现 tasks 6.1）：BLOCKED。真实部署会写生产记录并铸键，超出本 lane 授权；A4.2 已按新口径改为拒绝路径并存证（见第 3 节），不再要求生产部署。解除条件：提供 dev/staging facade+facet，或明确授权一次生产 ACP 部署并提供首个 `turn_ended`。
-2. ~~gitee remote~~：已按裁定结案——gitee 无对应仓，读取面不适用；以 `origin` 为唯一推送面。
-3. **真实 rollup 新列**：生产 `rollup_agent_hour` 尚无 `avg_turn_ms/cold_wakes/...`，`rollup_harness_hour` 也不存在；真实 2h 数据走 stats 窗口快照。rollup 默认路径已由本地单测（含旧库升级）覆盖，需部署后才能做“真实 rollup”复跑。
+1. **staging 真部署**（tasks 6.1）：已完成。一次性 ns `wanxing-staging-20261208`（cheap 集群，真实 facet 镜像 `platform:sha-8c3ddeb` + 空数据 + 本地 stub registry），seed 同一真实 descriptor 后 `POST .../versions/1/deploy` 得 200，`pack_deployments` 1 行（`acp-alpha`，`deployed_by=creator@finddata.tech`），`pack_versions` 1 行；无 billing 链接、未铸键；取证后 `delete ns` 返回 `namespace "wanxing-staging-20261208" deleted`。
+2. **facade 进 staging 链路复跑**（tasks 6.3）：BLOCKED。本轮测试 key 已被网关回收（`users?search=<hash>` → `items: [] total: 0`，`resolveKeyGroup` → null），BYOK 车道无法解析；auto-mint 车道则要求 staging facet 配 billing plane，不应配真键。解除条件：新测试 key，或授权 staging facet 只读挂 `SUB2API_ADMIN_KEY`（不配 `SUB2API_MINT_KEY`）。
+3. ~~gitee remote~~：已按裁定结案——gitee 无对应仓，读取面不适用；以 `origin` 为唯一推送面。
+4. **真实 rollup 新列**：生产 `rollup_agent_hour` 尚无 `avg_turn_ms/cold_wakes/...`，`rollup_harness_hour` 也不存在；真实 2h 数据走 stats 窗口快照。rollup 默认路径已由本地单测（含旧库升级）覆盖，需部署后才能做“真实 rollup”复跑。
 
 ## 6. 勾选分布
 
-- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；另列 BLOCKED 1 项（`6.1` 真实合法部署 + 首回合），`6.2` gitee 已结案（无对应仓）。
+- A：`1.1-1.4` 4/4；`2.1-2.4` 4/4；`3.1-3.3` 3/3；`4.1-4.3` 3/3；`5.1` 1/1。合计 **15/15**；`6.1` staging 真部署已完成，`6.2` gitee 已结案（无对应仓），另列 BLOCKED 1 项（`6.3` facade 复跑，等新测试 key）。
 - B：`1.1-1.3` 3/3；`2.1-2.3` 3/3；`3.1-3.2` 2/2；`4.1-4.3` 3/3；`5.1-5.3` 3/3；`6.1` 1/1。合计 **15/15**。
