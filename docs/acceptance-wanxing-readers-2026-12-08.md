@@ -1,7 +1,7 @@
 # wanxing lane 验收总账（2026-12-08）
 
 分支：`integrate/wanxing-readers`（自 `main` 切出）
-远端：`origin`（GitHub，已 push 5 个提交）；`gitee` 404，见“未解项”。
+远端：`origin`（GitHub，已 push 6 个提交）；`gitee` 404，见“未解项”。
 
 | 提交 | 内容 |
 |---|---|
@@ -10,6 +10,7 @@
 | `3857bc5` | `docs(evidence): tick 29/30 tasks and declare capacity in the public contract` |
 | `ddedfc2` | `docs(acceptance): wanxing readers acceptance ledger` |
 | `238fa98` | `feat(evidence): refuse a real ACP descriptor on a denying lane via a fake facade` |
+| `e5b0d02` | `test(deploy): prove the gate reads real lane metadata, not one group id` |
 
 ## 1. 总览
 
