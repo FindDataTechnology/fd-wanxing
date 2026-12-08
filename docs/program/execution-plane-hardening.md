@@ -111,9 +111,15 @@ expires_at, attempt, parent_lease_id?
 | 配置面膨胀 | 只允许 agent 声明的 `configOptions`；业务配置留 L0 |
 | 记忆污染 | namespace 强制隔离 + 写入门槛 + 可遗忘（已有可见页） |
 
-## 八、本周动作
+## 八、Change 索引（实现入口）
 
-1. **S0**：本文即契约草案；下一刀落 openspec delta（本仓 + paas 各一份指针）。
-2. **S3a**：先做部署前凭据预检（独立文件，零冲突，直接消掉 403 类事故）。
-3. **S1**：等 `sh4/acp` 合入后开独立 worktree，只做“同 tenant 多 pack 共宿”的实验分支，默认关。
-</content>
+契约已冻结，实现按 change 逐条落；每条只在声明的文件域内改，跨域先对齐再动。
+
+| Change | 仓 | 状态 | 范围 |
+|---|---|---|---|
+| `execution-lease` | `paas`（分支 `feat/execution-lease`，工作树 `.worktrees/exec-plane`） | 租约核与 10 单测已提交；接线未做 | `agent-runner/`：租约字段/状态机/配额公平队列；2.x 接线默认关 |
+| `deploy-credential-preflight` | `fd-wanxing` | 已立、strict 通过，未实现 | `services/wanxing-facade/`：部署前 harness/模型/车道预检 |
+| `fleet-capacity-readers` | `fd-wanxing` | 已立、strict 通过，未实现 | `services/fleet-observer/` + `scripts/`：租约字段落库、容量指标与报告读者 |
+| `memory-mcp-bridge` | 未立 | 待 `execution-lease` 字段定稿 | 新服务：跨 harness MCP 记忆，namespace=`tenant/project/agent` |
+
+并行纪律：A 的接线等 `sh4/acp` 合入后再动 `manager.js`；B 与 C 文件域不相交，可并行；D 不猜字段，等 A 定稿。出片串行。
