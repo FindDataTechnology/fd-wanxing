@@ -45,6 +45,11 @@ export function createStatsStore({ file }) {
       tokens_out INTEGER NOT NULL DEFAULT 0,
       cache_read INTEGER NOT NULL DEFAULT 0,
       cache_write INTEGER NOT NULL DEFAULT 0,
+      -- record-model-on-turn-records: a turn whose model is known but whose
+      -- token count was never reported (ACP usage gap) still lands as a row
+      -- so per-model accounting can attribute it. tokens_known=0 means the
+      -- 0 counts are "unknown", never a real zero-consumption turn.
+      tokens_known INTEGER NOT NULL DEFAULT 1,
       duration_ms INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_rows(ts);
@@ -61,6 +66,8 @@ export function createStatsStore({ file }) {
       turns INTEGER NOT NULL DEFAULT 0,
       tokens_in INTEGER NOT NULL DEFAULT 0,
       tokens_out INTEGER NOT NULL DEFAULT 0,
+      -- how many of the turns carried no token report (tokens_known=0 in detail)
+      tokens_unknown_turns INTEGER NOT NULL DEFAULT 0,
       cache_read INTEGER NOT NULL DEFAULT 0,
       cache_write INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (day, agent, pack, model, source, basis, harness)
@@ -104,6 +111,12 @@ export function createStatsStore({ file }) {
   // cause (authoritative ERROR_KINDS mapped). NULL = no failure or old row.
   if (!db.prepare(`PRAGMA table_info(usage_rows)`).all().some((c) => c.name === "error_kind")) {
     db.exec(`ALTER TABLE usage_rows ADD COLUMN error_kind TEXT`);
+  }
+
+  // record-model-on-turn-records: existing rows all had finite tokens
+  // (the old ingest gate required it), so the honest default is "known".
+  if (!db.prepare(`PRAGMA table_info(usage_rows)`).all().some((c) => c.name === "tokens_known")) {
+    db.exec(`ALTER TABLE usage_rows ADD COLUMN tokens_known INTEGER NOT NULL DEFAULT 1`);
   }
 
   // Currency entered the key (fix-fleet-observer-cost-currency): rebuild a
@@ -161,12 +174,18 @@ export function createStatsStore({ file }) {
     `);
   }
 
+  // Pre-existing rollups only ever carried finite-token turns; 0 is the
+  // honest "no unknown turns in this bucket" default. Idempotent.
+  if (!db.prepare(`PRAGMA table_info(rollup_day)`).all().some((c) => c.name === "tokens_unknown_turns")) {
+    db.exec(`ALTER TABLE rollup_day ADD COLUMN tokens_unknown_turns INTEGER NOT NULL DEFAULT 0`);
+  }
+
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 
   function recordUsage(rows) {
     const ins = db.prepare(`INSERT OR IGNORE INTO usage_rows
-      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, duration_ms, error_kind)
-      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @duration_ms, @error_kind)`);
+      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, tokens_known, duration_ms, error_kind)
+      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @tokens_known, @duration_ms, @error_kind)`);
     const tx = db.transaction((list) => {
       for (const r of list) {
         ins.run({
@@ -185,6 +204,9 @@ export function createStatsStore({ file }) {
           tokens_out: Number(r.tokens_out) || 0,
           cache_read: Number(r.cache_read) || 0,
           cache_write: Number(r.cache_write) || 0,
+          // Only an explicit 0/false means "unknown"; everything else (old
+          // callers, collector rows, finite-token turns) is a known count.
+          tokens_known: r.tokens_known === 0 || r.tokens_known === false ? 0 : 1,
           duration_ms: Number.isFinite(Number(r.duration_ms)) ? Number(r.duration_ms) : null,
           error_kind: r.error_kind ?? null,
         });
@@ -201,16 +223,17 @@ export function createStatsStore({ file }) {
     const e = s + 86_400_000;
     const grouped = db.prepare(`SELECT agent, pack, model, source, basis, harness,
         COUNT(*) AS turns, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(CASE WHEN tokens_known = 0 THEN 1 ELSE 0 END) AS tokens_unknown_turns,
         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write
       FROM usage_rows WHERE ts >= ? AND ts < ? GROUP BY agent, pack, model, source, basis, harness`).all(s, e);
     const tx = db.transaction(() => {
       db.prepare("DELETE FROM rollup_day WHERE day = ?").run(day);
       const ins = db.prepare(`INSERT INTO rollup_day
-        (day, agent, pack, model, source, basis, harness, turns, tokens_in, tokens_out, cache_read, cache_write)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+        (day, agent, pack, model, source, basis, harness, turns, tokens_in, tokens_out, tokens_unknown_turns, cache_read, cache_write)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
       for (const g of grouped) {
         ins.run(day, g.agent, g.pack, g.model, g.source, g.basis, g.harness ?? "unknown", g.turns,
-          g.tokens_in ?? 0, g.tokens_out ?? 0, g.cache_read ?? 0, g.cache_write ?? 0);
+          g.tokens_in ?? 0, g.tokens_out ?? 0, g.tokens_unknown_turns ?? 0, g.cache_read ?? 0, g.cache_write ?? 0);
       }
     });
     tx();
@@ -255,25 +278,28 @@ export function createStatsStore({ file }) {
     if (by === "model") {
       const rows = db.prepare(`SELECT model, source, basis,
           COUNT(*) AS turns, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+          SUM(CASE WHEN tokens_known = 0 THEN 1 ELSE 0 END) AS tokens_unknown,
           SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write
         FROM usage_rows WHERE ts >= ? GROUP BY model, source, basis ORDER BY turns DESC`).all(sinceMs);
       return rows.map(norm);
     }
     const rows = db.prepare(`SELECT agent, pack, source, basis,
         COUNT(*) AS turns, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(CASE WHEN tokens_known = 0 THEN 1 ELSE 0 END) AS tokens_unknown,
         SUM(cache_read) AS cache_read, SUM(cache_write) AS cache_write
       FROM usage_rows WHERE ts >= ? GROUP BY agent, pack, source, basis ORDER BY turns DESC`).all(sinceMs);
     return rows.map(norm);
   }
-  const norm = (r) => ({ ...r, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, cache_read: r.cache_read ?? 0, cache_write: r.cache_write ?? 0 });
+  const norm = (r) => ({ ...r, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, tokens_unknown: r.tokens_unknown ?? 0, cache_read: r.cache_read ?? 0, cache_write: r.cache_write ?? 0 });
 
   function daily(sinceMs) {
     // SQLite has no Date.parse — filter in JS (rollup_day is small)
     return db.prepare(`SELECT day, source, basis, SUM(turns) AS turns,
-        SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
+        SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(tokens_unknown_turns) AS tokens_unknown_turns
       FROM rollup_day GROUP BY day, source, basis ORDER BY day`).all()
       .filter((r) => Date.parse(r.day + "T00:00:00Z") >= sinceMs)
-      .map((r) => ({ ...r, turns: r.turns ?? 0, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0 }));
+      .map((r) => ({ ...r, turns: r.turns ?? 0, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, tokens_unknown_turns: r.tokens_unknown_turns ?? 0 }));
   }
 
   // observe-harness-dimension: one row per harness — turns / tokens / success
@@ -282,11 +308,12 @@ export function createStatsStore({ file }) {
     return db.prepare(`SELECT harness,
         COUNT(*) AS turns,
         SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(CASE WHEN tokens_known = 0 THEN 1 ELSE 0 END) AS tokens_unknown,
         SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok_turns,
         SUM(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS error_turns
       FROM usage_rows WHERE ts >= ?
       GROUP BY harness ORDER BY turns DESC`).all(sinceMs)
-      .map((r) => ({ ...r, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, ok_turns: r.ok_turns ?? 0, error_turns: r.error_turns ?? 0 }));
+      .map((r) => ({ ...r, tokens_in: r.tokens_in ?? 0, tokens_out: r.tokens_out ?? 0, tokens_unknown: r.tokens_unknown ?? 0, ok_turns: r.ok_turns ?? 0, error_turns: r.error_turns ?? 0 }));
   }
 
   // classify-turn-failure-causes: each agent's most-recent failed turn's
@@ -318,13 +345,14 @@ export function createStatsStore({ file }) {
     const by = {};
     for (const r of grouped(sinceMs, "agent")) {
       const k = `${r.source}:${r.basis}`;
-      by[k] ??= { source: r.source, basis: r.basis, turns: 0, tokens_in: 0, tokens_out: 0, agents: new Set() };
+      by[k] ??= { source: r.source, basis: r.basis, turns: 0, tokens_in: 0, tokens_out: 0, tokens_unknown: 0, agents: new Set() };
       by[k].turns += r.turns;
       by[k].tokens_in += r.tokens_in;
       by[k].tokens_out += r.tokens_out;
+      by[k].tokens_unknown += r.tokens_unknown;
       by[k].agents.add(r.agent);
     }
-    const fleet = Object.values(by).map((v) => ({ source: v.source, basis: v.basis, turns: v.turns, tokens_in: v.tokens_in, tokens_out: v.tokens_out, agents: v.agents.size }));
+    const fleet = Object.values(by).map((v) => ({ source: v.source, basis: v.basis, turns: v.turns, tokens_in: v.tokens_in, tokens_out: v.tokens_out, tokens_unknown: v.tokens_unknown, agents: v.agents.size }));
     let sub2api = null;
     const s2rows = sub2apiDaily(sinceMs);
     if (s2rows.length) {

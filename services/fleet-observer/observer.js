@@ -405,14 +405,23 @@ export function createObserver({
     try {
       const usageRows = [];
       for (const e of events) {
-        if (e.kind !== "turn_ended" || !Number.isFinite(Number(e.payload?.tokens))) continue;
+        if (e.kind !== "turn_ended") continue;
+        // record-model-on-turn-records: a known model with an unreported token
+        // count (ACP usage gap) still lands a row — 0 counts are flagged
+        // tokens_known=0, never passed off as a real zero-consumption turn.
+        const model = String(e.payload?.model ?? "").trim();
+        // null/undefined are "not reported" — Number(null) would be 0, which
+        // must not masquerade as a real zero-token turn.
+        const rawTokens = e.payload?.tokens;
+        const tokensKnown = rawTokens != null && Number.isFinite(Number(rawTokens));
+        if (!tokensKnown && !model) continue;
         usageRows.push({
           id: `evt:${e.id}`,
           ts: Number(e.ts),
           agent: e.agent,
           pack: packOfAgent(e.agent),
           // actual model used this turn (runner emits model; older runners → "" bucket)
-          model: String(e.payload?.model ?? ""),
+          model,
           session: e.payload?.session ?? null,
           harness: String(e.payload?.harness ?? "unknown"),
           source: "fleet",
@@ -420,7 +429,8 @@ export function createObserver({
           turn_kind: e.payload?.turn_kind ?? null,
           outcome: e.payload?.outcome ?? null,
           tokens_in: 0,
-          tokens_out: Number(e.payload.tokens) || 0,
+          tokens_out: tokensKnown ? Number(rawTokens) || 0 : 0,
+          tokens_known: tokensKnown ? 1 : 0,
           cache_read: 0,
           cache_write: 0,
           duration_ms: Number.isFinite(Number(e.payload?.duration_ms)) ? Number(e.payload.duration_ms) : null,

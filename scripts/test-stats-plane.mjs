@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStatsStore, packOfAgent } from "../services/fleet-observer/stats-store.js";
 import { createObserver } from "../services/fleet-observer/observer.js";
+import Database from "better-sqlite3";
 
 function tmpData() {
   return mkdtempSync(join(tmpdir(), "stats-test-"));
@@ -98,6 +99,103 @@ test("observer: two models per agent → rollup_day splits rows (record-model-on
     const rows = obs.statsStore.grouped(0, "model");
     const models = rows.filter((r) => r.source === "fleet").map((r) => r.model).sort();
     assert.deepEqual(models, ["m-A", "m-B"]);
+    server.close(); obs.close();
+  } finally { h.done(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ── record-model-on-turn-records 3.2: token-less (ACP usage gap) rows ─────────
+// Decision (main window, 2026-12-08): a turn with a known model but no token
+// report lands a usage row flagged tokens_known=0 — never a fake zero.
+
+test("stats store: tokens_known survives legacy DB migration; explicit 0 is honored", () => {
+  const dir = tmpData();
+  try {
+    const file = join(dir, "stats.db");
+    const legacy = new Database(file);
+    legacy.exec(`
+      CREATE TABLE usage_rows (
+        id TEXT PRIMARY KEY, ts INTEGER NOT NULL, agent TEXT NOT NULL,
+        pack TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', session TEXT,
+        harness TEXT, source TEXT NOT NULL, basis TEXT NOT NULL, turn_kind TEXT,
+        outcome TEXT, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+        cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER, error_kind TEXT
+      );
+      CREATE TABLE rollup_day (
+        day TEXT NOT NULL, agent TEXT NOT NULL, pack TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, basis TEXT NOT NULL,
+        harness TEXT NOT NULL DEFAULT 'unknown', turns INTEGER NOT NULL DEFAULT 0,
+        tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+        cache_read INTEGER NOT NULL DEFAULT 0, cache_write INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, agent, pack, model, source, basis, harness)
+      );
+      INSERT INTO usage_rows (id, ts, agent, source, basis, tokens_out, model)
+        VALUES ('legacy', 1, 'packs-legacy', 'fleet', 'estimated', 7, 'm-old');
+    `);
+    legacy.close();
+    const s = createStatsStore({ file });
+    const uCols = s.db.prepare(`PRAGMA table_info(usage_rows)`).all().map((c) => c.name);
+    assert.ok(uCols.includes("tokens_known"), "usage_rows gains tokens_known");
+    assert.equal(s.db.prepare(`SELECT tokens_known FROM usage_rows WHERE id='legacy'`).get().tokens_known, 1,
+      "old rows all had finite tokens → default known");
+    const rCols = s.db.prepare(`PRAGMA table_info(rollup_day)`).all().map((c) => c.name);
+    assert.ok(rCols.includes("tokens_unknown_turns"), "rollup_day gains tokens_unknown_turns");
+    s.recordUsage([{ id: "u1", ts: 2, agent: "packs-P5", source: "fleet", basis: "estimated", model: "m", tokens_out: 0, tokens_known: 0 }]);
+    assert.equal(s.db.prepare(`SELECT tokens_known FROM usage_rows WHERE id='u1'`).get().tokens_known, 0,
+      "explicit 0 must not be coerced to known");
+    s.close();
+    const again = createStatsStore({ file }); // idempotent reopen
+    assert.ok(again.db.prepare(`PRAGMA table_info(usage_rows)`).all().some((c) => c.name === "tokens_known"));
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("record-model 3.2: token-less ACP turn lands a flagged row; finite turn unchanged", async () => {
+  const dir = tmpData();
+  const h = srv();
+  try {
+    const obs = createObserver({ dataRoot: dir, ingestToken: "tok", log: () => {} });
+    const { server, port } = await h.serve(obs.app);
+    const base = `http://127.0.0.1:${port}`;
+    let seq = 0;
+    const post = (payload) => {
+      seq += 1;
+      return fetch(`${base}/ingest`, {
+        method: "POST",
+        headers: { authorization: "Bearer tok", "content-type": "application/json" },
+        body: JSON.stringify({ events: [{ id: `tl${seq}`, source: "runner", agent: "packs-P6-acp", kind: "turn_ended", ts: Date.now(), payload }] }),
+      });
+    };
+    assert.equal((await post({ tokens: null, model: "deepseek-v4.1-flash", session: "s1", harness: "acp-claude-code", outcome: "ok" })).status, 200);
+    await post({ tokens: 42, model: "deepseek-v4.1-flash", session: "s2", harness: "acp-claude-code", outcome: "ok" });
+    await post({ tokens: null, model: "" }); // no model + no tokens → not a usage row
+    await post({ tokens: 0, model: "m-zero" }); // real zero stays known
+
+    const tokenless = obs.statsStore.db.prepare(`SELECT model, tokens_out, tokens_known FROM usage_rows WHERE id='evt:tl1'`).get();
+    assert.equal(tokenless.model, "deepseek-v4.1-flash");
+    assert.equal(tokenless.tokens_out, 0);
+    assert.equal(tokenless.tokens_known, 0);
+    const finite = obs.statsStore.db.prepare(`SELECT tokens_out, tokens_known FROM usage_rows WHERE id='evt:tl2'`).get();
+    assert.equal(finite.tokens_out, 42, "finite token count must be unchanged");
+    assert.equal(finite.tokens_known, 1);
+    const genuineZero = obs.statsStore.db.prepare(`SELECT tokens_known FROM usage_rows WHERE id='evt:tl4'`).get();
+    assert.equal(genuineZero.tokens_known, 1, "tokens=0 is a real zero, not unknown");
+    assert.equal(obs.statsStore.db.prepare(`SELECT COUNT(*) AS c FROM usage_rows WHERE id='evt:tl3'`).get().c, 0,
+      "neither model nor tokens → no row");
+
+    const byModel = obs.statsStore.grouped(0, "model");
+    const row = byModel.find((r) => r.model === "deepseek-v4.1-flash");
+    assert.equal(row.turns, 2, "token-less row is attributable to its model");
+    assert.equal(row.tokens_out, 42);
+    assert.equal(row.tokens_unknown, 1);
+    assert.ok(!byModel.find((r) => r.model === "m-zero").tokens_unknown, "known zero must not be flagged");
+
+    obs.statsStore.rollupDay(new Date().toISOString().slice(0, 10));
+    const daily = obs.statsStore.daily(0).find((d) => d.source === "fleet");
+    assert.equal(daily.turns, 3);
+    assert.equal(daily.tokens_out, 42);
+    assert.equal(daily.tokens_unknown_turns, 1, "rollup carries the unknown-turn count");
+
     server.close(); obs.close();
   } finally { h.done(); rmSync(dir, { recursive: true, force: true }); }
 });

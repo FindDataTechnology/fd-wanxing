@@ -34,6 +34,28 @@ const fmtTok = (n) => {
   return String(v);
 };
 
+// token-less turns land with tokens_known=0 and 0 counts (ACP usage gap).
+// A bare 0 would read as "this turn burned nothing"; the server returns
+// tokens_unknown (count of such turns), so the cell can say so explicitly.
+function TokCell({ row }) {
+  const unknown = Number(row.tokens_unknown) || 0;
+  const allUnknown = unknown > 0 && unknown >= Number(row.turns);
+  return (
+    <td className="text-right whitespace-nowrap">
+      {allUnknown ? <span title="该组回合未上报 token 用量">—</span> : fmtTok(row.tokens_in + row.tokens_out)}
+      {unknown > 0 && (
+        <span
+          className="ml-1 text-[10px] text-amber-600 dark:text-amber-400"
+          title={`${unknown} 个回合未上报 token 用量（按 0 计，不是真实消耗）`}
+          data-testid="tokens-unknown"
+        >
+          {allUnknown ? "token 未知" : `+${unknown} 未知`}
+        </span>
+      )}
+    </td>
+  );
+}
+
 // Paged table footer: the view used to render `rows.slice(0, 20)` and silently
 // drop the rest, so a busy fleet looked complete while data was missing.
 function Pager({ page, setPage, total, testid }) {
@@ -416,6 +438,11 @@ export function StatsView() {
               </div>
               <div className="text-xs text-slate-500">
                 {f.turns} 回合 · {f.agents} agent · in {fmtTok(f.tokens_in)} / out {fmtTok(f.tokens_out)} · {f.basis}
+                {Number(f.tokens_unknown) > 0 && (
+                  <span className="ml-1 text-amber-600 dark:text-amber-400" title="这些回合未上报 token 用量（按 0 计，不是真实消耗）">
+                    · {f.tokens_unknown} 回合 token 未知
+                  </span>
+                )}
               </div>
             </div>
           ))}
@@ -484,7 +511,7 @@ export function StatsView() {
                       truncating it reintroduces the unreadable-column problem. */}
                   <td className="pr-2 text-xs whitespace-nowrap" title={`${r.source}/${r.basis}`}>{r.source}/{r.basis}</td>
                   <td className="text-right whitespace-nowrap">{r.turns}</td>
-                  <td className="text-right whitespace-nowrap">{fmtTok(r.tokens_in + r.tokens_out)}</td>
+                  <TokCell row={r} />
                 </tr>
               ))}
               {agentRows.length === 0 && (
@@ -513,7 +540,7 @@ export function StatsView() {
                   <td className="py-1 pr-2 font-mono text-xs break-all" title={r.model || ""}>{r.model || "（fleet 事件未带模型）"}</td>
                   <td className="pr-2 text-xs whitespace-nowrap" title={`${r.source}/${r.basis}`}>{r.source}/{r.basis}</td>
                   <td className="text-right whitespace-nowrap">{r.turns}</td>
-                  <td className="text-right whitespace-nowrap">{fmtTok(r.tokens_in + r.tokens_out)}</td>
+                  <TokCell row={r} />
                 </tr>
               ))}
               {modelRows.length === 0 && (
