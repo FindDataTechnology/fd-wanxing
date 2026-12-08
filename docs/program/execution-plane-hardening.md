@@ -120,6 +120,8 @@ expires_at, attempt, parent_lease_id?
 | `execution-lease` | `paas`（分支 `feat/execution-lease`，工作树 `.worktrees/exec-plane`） | 租约核与 10 单测已提交；接线未做 | `agent-runner/`：租约字段/状态机/配额公平队列；2.x 接线默认关 |
 | `deploy-credential-preflight` | `fd-wanxing` | 已立、strict 通过，未实现 | `services/wanxing-facade/`：部署前 harness/模型/车道预检 |
 | `fleet-capacity-readers` | `fd-wanxing` | 已立、strict 通过，未实现 | `services/fleet-observer/` + `scripts/`：租约字段落库、容量指标与报告读者 |
-| `memory-mcp-bridge` | 未立 | 待 `execution-lease` 字段定稿 | 新服务：跨 harness MCP 记忆，namespace=`tenant/project/agent` |
+| `agent-density-ladder` | `paas`（同 A 工作树） | 已立、strict 通过，未实现 | `agent-runner/manager.js`、`compose.js`、`fleet.js`：同 tenant 跨 pack 可选共宿，默认关 |
+| `agent-config-options` | `paas`（同 A 工作树） | 已立、strict 通过，未实现 | `agent-runner/harness/acp.js`：读取并设置 `model/reasoning/mode`，L0 不可改 |
+| `agent-memory-mount` | `paas`（同 A 工作树） | 已立、strict 通过，未实现 | `agent-runner/compose-acp.js`、`harness/acp.js`：挂载永忆 MCP，namespace=`d/<packId>` |
 
-并行纪律：A 的接线等 `sh4/acp` 合入后再动 `manager.js`；B 与 C 文件域不相交，可并行；D 不猜字段，等 A 定稿。出片串行。
+并行纪律：A 的接线等 `sh4/acp` 合入后再动 `manager.js`；B 与 C 文件域不相交，可并行；`agent-density-ladder` 与 A 都改 `manager.js`，必须串行；`agent-config-options` 只碰 `harness/acp.js`，可在 A 接线前做；`agent-memory-mount` 依赖部署引用形状，先定引用再动 `compose-acp.js`。出片串行。
