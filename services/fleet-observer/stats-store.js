@@ -50,7 +50,17 @@ export function createStatsStore({ file }) {
       -- so per-model accounting can attribute it. tokens_known=0 means the
       -- 0 counts are "unknown", never a real zero-consumption turn.
       tokens_known INTEGER NOT NULL DEFAULT 1,
-      duration_ms INTEGER
+      duration_ms INTEGER,
+      -- Capacity reader fields (fleet-capacity-readers D1/D2): all nullable.
+      -- NULL is "not measured"; a 0 would claim a real instant and is refused.
+      lease_id TEXT,
+      attempt INTEGER,
+      credential_lane TEXT,
+      queue_ms INTEGER,
+      spawn_ms INTEGER,
+      first_token_ms INTEGER,
+      tools_ms INTEGER,
+      settle_ms INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_rows(ts);
     CREATE INDEX IF NOT EXISTS idx_usage_agent_ts ON usage_rows(agent, ts);
@@ -119,6 +129,26 @@ export function createStatsStore({ file }) {
     db.exec(`ALTER TABLE usage_rows ADD COLUMN tokens_known INTEGER NOT NULL DEFAULT 1`);
   }
 
+  // fleet-capacity-readers D2: in-place, idempotent nullable columns for old
+  // databases. Existing rows stay NULL (never backfilled with zeros); new
+  // events write the measured values. No existing column is rewritten.
+  const CAPACITY_COLUMNS = [
+    ["lease_id", "TEXT"],
+    ["attempt", "INTEGER"],
+    ["credential_lane", "TEXT"],
+    ["queue_ms", "INTEGER"],
+    ["spawn_ms", "INTEGER"],
+    ["first_token_ms", "INTEGER"],
+    ["tools_ms", "INTEGER"],
+    ["settle_ms", "INTEGER"],
+  ];
+  {
+    const present = new Set(db.prepare(`PRAGMA table_info(usage_rows)`).all().map((c) => c.name));
+    for (const [name, type] of CAPACITY_COLUMNS) {
+      if (!present.has(name)) db.exec(`ALTER TABLE usage_rows ADD COLUMN ${name} ${type}`);
+    }
+  }
+
   // Currency entered the key (fix-fleet-observer-cost-currency): rebuild a
   // pre-change table whose PK ignored it. Idempotent — a table already carrying
   // the 4-column PK is left alone. Old NULL currencies become the unknown slot.
@@ -182,10 +212,26 @@ export function createStatsStore({ file }) {
 
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 
+  // D1: a wrong type or a missing field becomes NULL. An explicit 0 is a
+  // measured zero and stays 0 — only the never-measured case is null.
+  const strOrNull = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  const intOrNull = (v) => {
+    if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.round(n) : null;
+  };
+  const attemptOrNull = (v) => {
+    if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+    const n = Number(v);
+    return Number.isInteger(n) ? n : null;
+  };
+
   function recordUsage(rows) {
     const ins = db.prepare(`INSERT OR IGNORE INTO usage_rows
-      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, tokens_known, duration_ms, error_kind)
-      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @tokens_known, @duration_ms, @error_kind)`);
+      (id, ts, agent, pack, model, session, harness, source, basis, turn_kind, outcome, tokens_in, tokens_out, cache_read, cache_write, tokens_known, duration_ms, error_kind,
+       lease_id, attempt, credential_lane, queue_ms, spawn_ms, first_token_ms, tools_ms, settle_ms)
+      VALUES (@id, @ts, @agent, @pack, @model, @session, @harness, @source, @basis, @turn_kind, @outcome, @tokens_in, @tokens_out, @cache_read, @cache_write, @tokens_known, @duration_ms, @error_kind,
+       @lease_id, @attempt, @credential_lane, @queue_ms, @spawn_ms, @first_token_ms, @tools_ms, @settle_ms)`);
     const tx = db.transaction((list) => {
       for (const r of list) {
         ins.run({
@@ -209,6 +255,14 @@ export function createStatsStore({ file }) {
           tokens_known: r.tokens_known === 0 || r.tokens_known === false ? 0 : 1,
           duration_ms: Number.isFinite(Number(r.duration_ms)) ? Number(r.duration_ms) : null,
           error_kind: r.error_kind ?? null,
+          lease_id: strOrNull(r.lease_id),
+          attempt: attemptOrNull(r.attempt),
+          credential_lane: strOrNull(r.credential_lane),
+          queue_ms: intOrNull(r.queue_ms),
+          spawn_ms: intOrNull(r.spawn_ms),
+          first_token_ms: intOrNull(r.first_token_ms),
+          tools_ms: intOrNull(r.tools_ms),
+          settle_ms: intOrNull(r.settle_ms),
         });
       }
     });
@@ -329,8 +383,20 @@ export function createStatsStore({ file }) {
     return out;
   }
 
-  function sub2apiDaily(sinceMs) {
-    return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at FROM sub2api_day ORDER BY day")
+  // Lease coverage (fleet-capacity-readers D4): the share of turns that
+  // carried a lease_id. Zero measured leases is indistinguishable from "the
+  // lease lane is not wired yet" — both answer null, never 0.
+  function leaseCoverage(sinceMs) {
+    const r = db.prepare(`SELECT COUNT(*) AS total,
+        SUM(CASE WHEN lease_id IS NOT NULL AND lease_id <> '' THEN 1 ELSE 0 END) AS leased
+      FROM usage_rows WHERE ts >= ?`).get(Number(sinceMs) || 0);
+    const total = Number(r?.total) || 0;
+    const leased = Number(r?.leased) || 0;
+    if (total === 0 || leased === 0) return null;
+    return { total, leased, ratio: leased / total };
+  }
+
+  function sub2apiDaily(sinceMs) {    return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at FROM sub2api_day ORDER BY day")
       .all()
       .filter((r) => Date.parse(r.day + "T00:00:00Z") >= sinceMs)
       .map((r) => ({
@@ -405,6 +471,7 @@ export function createStatsStore({ file }) {
     daily,
     byHarness,
     recentErrorKindByAgent,
+    leaseCoverage,
     sub2apiDaily,
     provisionCollectorToken,
     verifyCollectorToken,

@@ -163,6 +163,18 @@ export function isValidEventShape(e) {
     && Number.isFinite(Number(e.ts));
 }
 
+// fleet-capacity-readers D3: cold/warm follows the EXISTING wake_ms signal —
+// a recorded positive wake (or a positive spawn_ms) is a cold wake; an
+// explicit 0 is warm; absent/wrong type is unknown (null), never 0. No second
+// threshold constant is introduced.
+export function wakeClassOf(payload) {
+  const spawn = payload?.latency?.spawn_ms;
+  if (typeof spawn === "number" && Number.isFinite(spawn)) return spawn > 0 ? "cold" : "warm";
+  const wake = payload?.wake_ms;
+  if (typeof wake === "number" && Number.isFinite(wake)) return wake > 0 ? "cold" : "warm";
+  return null;
+}
+
 export function createEventStore({ file }) {
   mkdirSync(path.dirname(file), { recursive: true });
   const db = new Database(file);
@@ -194,7 +206,37 @@ export function createEventStore({ file }) {
     wake_p95_ms INTEGER,
     budget_kills INTEGER NOT NULL DEFAULT 0,
     paused_minutes REAL NOT NULL DEFAULT 0,
+    avg_turn_ms INTEGER,
+    cold_wakes INTEGER,
+    warm_wakes INTEGER,
+    error_kinds_json TEXT,
     PRIMARY KEY (hour, agent)
+  )`);
+  // fleet-capacity-readers D3: nullable capacity columns on an existing
+  // rollup_agent_hour. NULL = not measured (e.g. the runner never emitted
+  // wake_ms); no backfill, no zero default.
+  for (const [col, type] of [
+    ["avg_turn_ms", "INTEGER"],
+    ["cold_wakes", "INTEGER"],
+    ["warm_wakes", "INTEGER"],
+    ["error_kinds_json", "TEXT"],
+  ]) {
+    if (!db.prepare(`PRAGMA table_info(rollup_agent_hour)`).all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE rollup_agent_hour ADD COLUMN ${col} ${type}`);
+    }
+  }
+  // fleet-capacity-readers D3: hour × harness latency/capacity face. p50/p95
+  // are nullable (no duration data); cold/warm nullable for the same reason.
+  db.exec(`CREATE TABLE IF NOT EXISTS rollup_harness_hour (
+    hour TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    turns INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    p50_ms INTEGER,
+    p95_ms INTEGER,
+    cold_wakes INTEGER,
+    warm_wakes INTEGER,
+    PRIMARY KEY (hour, harness)
   )`);
   // board-spend-excludes-pending: rows written before this change lack the
   // pending buckets — same idempotent ALTER pattern as residency cpu_ms.
@@ -279,6 +321,8 @@ export function createEventStore({ file }) {
     const rows = db.prepare(`SELECT agent, kind, ts, payload FROM events WHERE ts >= ? AND ts < ? ORDER BY ts`).all(windowStartMs, windowEndMs);
     const acc = new Map(); // agent → accumulators
     const wake = new Map(); // agent → [wake_ms…]
+    const harness = new Map(); // harness → { turns, errors, durations[], cold, warm }
+    const wakeBySession = new Map(); // agent\0session → cold|warm (from turn_started)
     const pausedAt = new Map(); // agent → open paused ts (hour-clamped)
     for (const r of rows) {
       // Cell snapshots (add-fleet-cell-views) and per-tenant channel usage
@@ -286,13 +330,58 @@ export function createEventStore({ file }) {
       // registering their identities here would leak them into the board's
       // resident agents_total.
       if (r.kind === "cell_stats" || r.kind === "channel_usage") continue;
-      const a = acc.get(r.agent) ?? { turns: 0, errors: 0, minutes: 0, usd: 0, pending_usd: 0, pending_minutes: 0, kills: 0, pausedMs: 0 };
+      const a = acc.get(r.agent) ?? {
+        turns: 0, errors: 0, minutes: 0, usd: 0, pending_usd: 0, pending_minutes: 0, kills: 0, pausedMs: 0,
+        durSum: 0, durCount: 0, cold: 0, warm: 0, errorKinds: null,
+      };
       const p = JSON.parse(r.payload || "{}");
+      const sessionKey = `${r.agent}\u0000${p.session ?? ""}`;
+      const hName = typeof p.harness === "string" && p.harness ? p.harness : "unknown";
+      const hAcc = () => {
+        let h = harness.get(hName);
+        if (!h) {
+          h = { turns: 0, errors: 0, durations: [], cold: 0, warm: 0 };
+          harness.set(hName, h);
+        }
+        return h;
+      };
+      const countWake = (wc) => {
+        if (!wc) return;
+        const h = hAcc();
+        if (wc === "cold") { a.cold += 1; h.cold += 1; } else { a.warm += 1; h.warm += 1; }
+      };
       switch (r.kind) {
-        case "turn_ended":
-          a.turns += 1;
-          if (p.outcome === "error") a.errors += 1;
+        case "turn_started": {
+          if (Number.isFinite(Number(p.wake_ms))) {
+            (wake.get(r.agent) ?? wake.set(r.agent, []).get(r.agent)).push(Number(p.wake_ms));
+          }
+          const wc = wakeClassOf(p);
+          if (wc) wakeBySession.set(sessionKey, wc);
           break;
+        }
+        case "turn_ended": {
+          a.turns += 1;
+          const h = hAcc();
+          h.turns += 1;
+          if (p.outcome === "error") { a.errors += 1; h.errors += 1; }
+          const dur = typeof p.duration_ms === "number" && Number.isFinite(p.duration_ms) ? p.duration_ms : null;
+          if (dur != null) {
+            a.durSum += dur;
+            a.durCount += 1;
+            h.durations.push(dur);
+          }
+          // One wake count per ended turn: the start's classification is the
+          // truth; an end-only payload (older/other runner shapes) still
+          // counts. Missing both stays unknown.
+          const wc = wakeBySession.get(sessionKey) ?? wakeClassOf(p);
+          wakeBySession.delete(sessionKey);
+          countWake(wc);
+          if (p.outcome === "error" && typeof p.error_kind === "string" && p.error_kind) {
+            a.errorKinds ??= new Map();
+            a.errorKinds.set(p.error_kind, (a.errorKinds.get(p.error_kind) ?? 0) + 1);
+          }
+          break;
+        }
         case "settled": {
           // board-spend-excludes-pending: only money that was really
           // collected counts as spent. A pending settlement (settlement
@@ -308,11 +397,6 @@ export function createEventStore({ file }) {
           }
           break;
         }
-        case "turn_started":
-          if (Number.isFinite(Number(p.wake_ms))) {
-            (wake.get(r.agent) ?? wake.set(r.agent, []).get(r.agent)).push(Number(p.wake_ms));
-          }
-          break;
         case "budget_killed": a.kills += 1; break;
         case "paused": pausedAt.set(r.agent, Math.max(r.ts, windowStartMs)); break;
         case "resumed": {
@@ -338,8 +422,12 @@ export function createEventStore({ file }) {
       return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]);
     };
     const put = db.prepare(`INSERT OR REPLACE INTO rollup_agent_hour
-      (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes, pending_usd, pending_minutes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes, pending_usd, pending_minutes,
+       avg_turn_ms, cold_wakes, warm_wakes, error_kinds_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const putHarness = db.prepare(`INSERT OR REPLACE INTO rollup_harness_hour
+      (hour, harness, turns, errors, p50_ms, p95_ms, cold_wakes, warm_wakes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
     const metaSet = progress
       ? db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       : null;
@@ -347,7 +435,19 @@ export function createEventStore({ file }) {
       for (const [agent, a] of acc) {
         put.run(hourKey, agent, a.turns, a.errors, a.minutes, a.usd,
           pct(wake.get(agent)), pct95(wake.get(agent)), a.kills, a.pausedMs / 60_000,
-          a.pending_usd, a.pending_minutes);
+          a.pending_usd, a.pending_minutes,
+          a.durCount > 0 ? Math.round(a.durSum / a.durCount) : null,
+          (a.cold + a.warm) > 0 ? a.cold : null,
+          (a.cold + a.warm) > 0 ? a.warm : null,
+          a.errorKinds && a.errorKinds.size > 0
+            ? JSON.stringify(Object.fromEntries([...a.errorKinds.entries()].sort(([x], [y]) => x.localeCompare(y))))
+            : null);
+      }
+      for (const [name, h] of harness) {
+        if (h.turns === 0 && h.cold === 0 && h.warm === 0) continue;
+        putHarness.run(hourKey, name, h.turns, h.errors, pct(h.durations), pct95(h.durations),
+          (h.cold + h.warm) > 0 ? h.cold : null,
+          (h.cold + h.warm) > 0 ? h.warm : null);
       }
       // Hours with prior rollup rows but no raw events left (retention
       // cleaned them, or the recompute window shifted) keep their values —
@@ -494,6 +594,11 @@ export function createEventStore({ file }) {
     rollupRows(hourKeys) {
       if (!hourKeys.length) return [];
       return db.prepare(`SELECT * FROM rollup_agent_hour WHERE hour IN (${hourKeys.map(() => "?").join(",")})`).all(...hourKeys);
+    },
+
+    rollupHarnessRows(hourKeys) {
+      if (!hourKeys.length) return [];
+      return db.prepare(`SELECT * FROM rollup_harness_hour WHERE hour IN (${hourKeys.map(() => "?").join(",")})`).all(...hourKeys);
     },
 
     // ── Board helpers ───────────────────────────────────────────────────────

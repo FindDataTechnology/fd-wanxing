@@ -57,6 +57,22 @@ const toAuthoritativeErrorKind = (k) =>
   AUTHORITATIVE_ERROR_KINDS.has(k) ? k : (RUNNER_KIND_TO_ERROR_KIND[k] ?? "other");
 export { toAuthoritativeErrorKind };
 
+// fleet-capacity-readers D1: ingest-side normalisation. Wrong types are
+// "not reported" (null), never coerced to 0. The stats store repeats the
+// guard so the path is safe even for direct callers.
+const nullableText = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+const nullableInt = (v) => {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : null;
+};
+const nullableAttempt = (v) => {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+  const n = Number(v);
+  return Number.isInteger(n) ? n : null;
+};
+const latencyField = (p, name) => nullableInt(p?.latency?.[`${name}_ms`]);
+
 export function createObserver({
   dataRoot,
   ingestToken,
@@ -414,7 +430,19 @@ export function createObserver({
         // must not masquerade as a real zero-token turn.
         const rawTokens = e.payload?.tokens;
         const tokensKnown = rawTokens != null && Number.isFinite(Number(rawTokens));
-        if (!tokensKnown && !model) continue;
+        const duration = Number.isFinite(Number(e.payload?.duration_ms)) ? Number(e.payload.duration_ms) : null;
+        const leaseId = nullableText(e.payload?.lease_id);
+        const attempt = nullableAttempt(e.payload?.attempt);
+        const credentialLane = nullableText(e.payload?.credential_lane);
+        const queueMs = latencyField(e.payload, "queue");
+        const spawnMs = latencyField(e.payload, "spawn");
+        const firstTokenMs = latencyField(e.payload, "first_token");
+        const toolsMs = latencyField(e.payload, "tools");
+        const settleMs = latencyField(e.payload, "settle");
+        // A turn with only capacity facts (duration/lane/lease) is still a
+        // real turn row even when the ACP usage block is absent.
+        const hasCapacity = [duration, leaseId, attempt, credentialLane, queueMs, spawnMs, firstTokenMs, toolsMs, settleMs].some((v) => v !== null);
+        if (!tokensKnown && !model && !hasCapacity) continue;
         usageRows.push({
           id: `evt:${e.id}`,
           ts: Number(e.ts),
@@ -433,8 +461,17 @@ export function createObserver({
           tokens_known: tokensKnown ? 1 : 0,
           cache_read: 0,
           cache_write: 0,
-          duration_ms: Number.isFinite(Number(e.payload?.duration_ms)) ? Number(e.payload.duration_ms) : null,
+          duration_ms: duration,
           error_kind: typeof e.payload?.error_kind === "string" ? e.payload.error_kind : null,
+          // Capacity reader fields: NULL = unknown, never 0.
+          lease_id: leaseId,
+          attempt,
+          credential_lane: credentialLane,
+          queue_ms: queueMs,
+          spawn_ms: spawnMs,
+          first_token_ms: firstTokenMs,
+          tools_ms: toolsMs,
+          settle_ms: settleMs,
         });
       }
       if (usageRows.length) statsStore.recordUsage(usageRows);
@@ -710,6 +747,85 @@ export function createObserver({
     }));
     res.json({ from, to, agents: rows });
   });
+  // ── Capacity read face (fleet-capacity-readers D4) ─────────────────────────
+  // Derived from the hourly rollup + stats lease coverage only. Every field
+  // that has no measured source is null AND named in `unknowns`; a null never
+  // renders as a zero. queue_depth intentionally has no source in this
+  // change (the runner_stats queue is per-runner, not a fleet queue).
+  const capacitySnapshot = (t, windowMs = 2 * 3600_000) => {
+    const windowSeconds = Math.round(windowMs / 1000);
+    const hourKeys = [];
+    for (let i = 0; i < Math.max(1, Math.round(windowMs / 3600_000)); i++) hourKeys.push(hourKeyOf(t - i * 3600_000));
+    const rows = store.rollupRows(hourKeys);
+    const hRows = store.rollupHarnessRows(hourKeys);
+    const turns = rows.reduce((n, r) => n + (Number(r.turns) || 0), 0);
+    const errors = rows.reduce((n, r) => n + (Number(r.errors) || 0), 0);
+    const agents = new Set(rows.map((r) => r.agent)).size;
+    // Weighted mean of hourly means, weighted by each hour's turns. Hours with
+    // a null avg_turn_ms contribute no weight (unknown is not zero).
+    let durWeight = 0;
+    let durSum = 0;
+    let coldKnown = false;
+    let cold = 0;
+    let warm = 0;
+    for (const r of rows) {
+      if (r.avg_turn_ms != null && Number(r.turns) > 0) {
+        durWeight += Number(r.turns);
+        durSum += Number(r.avg_turn_ms) * Number(r.turns);
+      }
+      if (r.cold_wakes != null || r.warm_wakes != null) {
+        coldKnown = true;
+        cold += Number(r.cold_wakes) || 0;
+        warm += Number(r.warm_wakes) || 0;
+      }
+    }
+    const avgTurnMs = durWeight > 0 ? Math.round(durSum / durWeight) : null;
+    const qps = turns > 0 ? Number((turns / windowSeconds).toFixed(4)) : null;
+    const coldWakes = coldKnown ? cold : null;
+    const warmWakes = coldKnown ? warm : null;
+    const coldWakeRatio = coldKnown && cold + warm > 0 ? Number((cold / (cold + warm)).toFixed(4)) : null;
+    const lease = statsStore.leaseCoverage(t - windowMs);
+    const byHarness = hRows.map((r) => ({
+      hour: r.hour,
+      harness: r.harness,
+      turns: Number(r.turns) || 0,
+      errors: Number(r.errors) || 0,
+      p50_ms: r.p50_ms ?? null,
+      p95_ms: r.p95_ms ?? null,
+      cold_wakes: r.cold_wakes ?? null,
+      warm_wakes: r.warm_wakes ?? null,
+    }));
+    const unknowns = [];
+    if (qps == null) unknowns.push("qps");
+    if (avgTurnMs == null) unknowns.push("avg_turn_ms");
+    if (!coldKnown) unknowns.push("cold_wakes", "warm_wakes", "cold_wake_ratio");
+    if (lease == null) unknowns.push("lease_coverage");
+    unknowns.push("queue_depth");
+    if (!byHarness.length) unknowns.push("by_harness");
+    return {
+      window: "2h",
+      window_seconds: windowSeconds,
+      generated_at: t,
+      agents,
+      turns,
+      qps,
+      avg_turn_ms: avgTurnMs,
+      errors,
+      cold_wakes: coldWakes,
+      warm_wakes: warmWakes,
+      cold_wake_ratio: coldWakeRatio,
+      by_harness: byHarness,
+      lease_coverage: lease == null ? null : { total: lease.total, leased: lease.leased, ratio: Number(lease.ratio.toFixed(4)) },
+      queue_depth: null,
+      unknowns,
+    };
+  };
+
+  app.get("/api/fleet/v1/capacity", (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(capacitySnapshot(now(), 2 * 3600_000));
+  });
+
   app.get("/api/fleet/v1/board", (_req, res) => {
     if (!requireToken(_req, res)) return;
     const t = now();
@@ -950,6 +1066,9 @@ export function createObserver({
       reaped,
       wake_ms: { p50: pct(wake, 0.5), p95: pct(wake, 0.95) },
       settled_pending: settledPending,
+      // Capacity block (fleet-capacity-readers): same projection as
+      // /api/fleet/v1/capacity; unknowns stay explicit.
+      capacity: capacitySnapshot(t, 2 * 3600_000),
       // Additive only: existing consumers keep every field above unchanged.
       agent_health: agentHealth,
       missions,
@@ -1004,6 +1123,7 @@ export function createObserver({
     statsStore,
     bookkeeper,
     rollupPass,
+    capacitySnapshot,
     // Health is a schedulable pass like the rollup: the bootstrap owns the
     // timer, tests drive it by hand.
     evaluateHealth,
