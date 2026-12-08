@@ -108,9 +108,79 @@ export function createSub2apiClient({ baseUrl = null, adminKey = null, mintKey =
     return items;
   };
 
+  // ── Billing group metadata (deploy-credential-preflight) ──────────────────
+  // The group is the credential lane: `allow_messages_dispatch` is the one
+  // boolean that decides whether POST /v1/messages can ever succeed there.
+  // Read-only admin reads; no key material is returned or logged.
+  const listGroups = async ({ pageSize = 100 } = {}) => {
+    const size = Math.max(1, Math.min(Number(pageSize) || 100, 1000));
+    const items = [];
+    for (let page = 1; ; page += 1) {
+      const out = await call(`/api/v1/admin/groups?page=${page}&page_size=${size}`);
+      const batch = Array.isArray(out?.items) ? out.items : [];
+      items.push(...batch);
+      const pages = Number(out?.pages);
+      const total = Number(out?.total);
+      const more = Number.isFinite(pages) ? page < pages
+        : Number.isFinite(total) ? items.length < total
+        : batch.length === size;
+      if (!more) break;
+    }
+    return items;
+  };
+
+  const getGroup = async (groupId) => {
+    const id = Number(groupId);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const rows = await listGroups({ pageSize: 1000 });
+    return rows.find((g) => Number(g?.id) === id) ?? null;
+  };
+
+  // Resolve a pasted key to its GROUP without trusting the key value in logs.
+  // Same two-step proof as findUserByKey: hash match + the user's own key list.
+  const resolveKeyGroup = async (plainKey) => {
+    const digest = sha256(plainKey);
+    const listed = await call(`/api/v1/admin/users?search=${digest}&page=1&page_size=50`, {
+      headers: { "X-Api-Key-Hash": digest },
+    });
+    const items = listed?.items ?? [];
+    if (items.length !== 1) return null;
+    const keys = await listUserApiKeys(items[0].id);
+    const hit = keys.find((k) => typeof k.key === "string" && sha256(k.key) === digest);
+    if (!hit) return null;
+    const groupId = Number(hit.group_id ?? hit.groupId);
+    return {
+      userId: Number(items[0].id),
+      groupId: Number.isInteger(groupId) && groupId > 0 ? groupId : null,
+      keyId: Number(hit.id) || null,
+      keyName: hit.name ?? null,
+    };
+  };
+
+  // Model catalog for a lane: GET /v1/models is a zero-cost, auth+billing
+  // gated read that the preflight may use with its dedicated service key.
+  const listModelsForKey = async (plainKey) => {
+    const res = await doFetch("/v1/models", { headers: { Authorization: `Bearer ${plainKey}` } });
+    const doc = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw Object.assign(new Error(`model catalog ${res.status}`), { status: res.status, code: doc?.code ?? null });
+    }
+    const rows = Array.isArray(doc) ? doc
+      : Array.isArray(doc?.data) ? doc.data
+      : Array.isArray(doc?.models) ? doc.models
+      : Array.isArray(doc?.data?.models) ? doc.data.models
+      : [];
+    return rows.map((m) => (typeof m === "string" ? m : String(m?.id ?? ""))).filter(Boolean);
+  };
+
   return {
     degraded,
     listUserApiKeys,
+    listGroups,
+    getGroup,
+    resolveKeyGroup,
+    listModelsForKey,
+    baseUrl: () => base,
 
     // Startup/ops self-check: the admin key must list users.
     async selfCheck() {

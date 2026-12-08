@@ -13,6 +13,7 @@ import express from "express";
 import { slugFor } from "./identity.js";
 import { resolve, resolveBase } from "./env.js";
 import { collectPackPages } from "./a2a.js";
+import { createDeployPreflight, nonDefaultHarnessSelection, preflightEnabled } from "./deploy-preflight.js";
 
 export function createSelfServiceFace({
   store,
@@ -21,6 +22,9 @@ export function createSelfServiceFace({
   requireToken,
   env = process.env,
   fetchImpl = fetch,
+  // Fleet reporter seam (deploy-credential-preflight): optional event sink,
+  // same shape as the chat face's. Preflight events carry NO key material.
+  report = () => {},
   // Deployments snapshot (add-catalog-facets): async () → [{ slug, agentPath,
   // packId }] — the in-service signal for the directory source and the
   // greenfield gate.
@@ -45,6 +49,7 @@ export function createSelfServiceFace({
   const facetToken = () => resolve("facade", "facet", env).token ?? "";
   const channelReady = () => Boolean(facetBase() && facetToken());
   const shareBase = () => webBase || String(env.WANXING_WEB_BASE_URL || "https://wanxing.finddatatech.cloud").replace(/\/+$/, "");
+  const preflight = createDeployPreflight({ sub2api, env, fetchImpl, log });
 
   // The forwarded-identity call: facet trusts the internal credential and
   // treats the forwarded user as the caller (facet/identity.js semantics).
@@ -297,6 +302,37 @@ export function createSelfServiceFace({
     };
     // Auto path only: an absent billingKey is what makes the facet mint.
     const autoMint = !billingKey;
+
+    // ── Deploy credential preflight (deploy-credential-preflight D2) ────────
+    // Only non-default harnesses are gated. Runs BEFORE the facet forward, so
+    // a refusal creates no deployment record, mints no key, and provisions
+    // nothing. WANXING_DEPLOY_PREFLIGHT=0 reproduces the old behavior verbatim.
+    const preflightRuns = [];
+    if (preflightEnabled(env)) {
+      const requested = nonDefaultHarnessSelection({
+        serving,
+        selected,
+        harnesses,
+        models: body?.models,
+        opsProbe: Boolean(opts.opsProbe),
+      });
+      for (const item of requested) {
+        preflightRuns.push(await preflight.run({ ...item, billingKey }));
+      }
+      const refused = preflightRuns.find((r) => r.verdict !== "pass");
+      if (refused) {
+        log(`selfservice: ${who.email} deploy ${packId} refused by credential preflight (${refused.code})`);
+        return {
+          status: 400,
+          body: {
+            error: `部署预检未通过：${refused.detail}`,
+            code: refused.code,
+            preflight: refused,
+          },
+        };
+      }
+    }
+
     try {
       // A greenfield foreign deploy bridges the console's operator-granted
       // deployer credential into the facet's creator gate: the allowlisted
@@ -320,6 +356,31 @@ export function createSelfServiceFace({
       }
       log(`selfservice: ${who.email} deployed ${packId} v${version} (${selected.join(",")})`);
       await recordMintedKeys(who.email, autoMint ? doc?.mintedKeyIds : null);
+      // Preflight evidence: one event per gated agent, payload only — never a
+      // key, token, or request body. An event flush failure must not fail the
+      // deploy (the reporter is already spool-backed and non-blocking).
+      for (const p of preflightRuns) {
+        try {
+          report({
+            id: `deploy-preflight:${packId}:${version}:${p.agent_id}:${Date.now()}`,
+            source: "facade",
+            agent: slugFor(`/packs/${packId}/${p.agent_id}`),
+            kind: "deploy_preflight",
+            ts: Date.now(),
+            payload: {
+              pack_id: packId,
+              version,
+              harness: p.harness,
+              model: p.model,
+              lane: p.lane,
+              verdict: p.verdict,
+              checks: p.checks,
+              latency_ms: p.latency_ms,
+              timeout_ms: p.timeout_ms,
+            },
+          });
+        } catch { /* observability never blocks a deploy */ }
+      }
       return {
         status: 200,
         body: {
@@ -330,6 +391,9 @@ export function createSelfServiceFace({
           })),
           version,
           effectiveWithinSecs: doc?.effectiveWithinSecs ?? null,
+          ...(preflightRuns.length
+            ? { preflight: preflightRuns.length === 1 ? preflightRuns[0] : { verdict: "pass", agents: preflightRuns } }
+            : {}),
         },
       };
     } catch (e) {

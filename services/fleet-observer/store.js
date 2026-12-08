@@ -134,6 +134,10 @@ export const EVENT_KINDS = [
   // fact). Registered BEFORE the reclaim is enabled in prod: an
   // emitted-but-unaccepted kind rejects the WHOLE batch (the `minted` incident).
   "orphan_home", "orphan_home_reclaimed",
+  // Deploy credential preflight (deploy-credential-preflight): emitted BEFORE
+  // the facet forward, so an accepted deploy carries its evidence. Registered
+  // here in the same release as the emitter (whole-batch rejection rule above).
+  "deploy_preflight",
 ];
 
 // The mission family (add-mission-board): board synthesis keys off this set.

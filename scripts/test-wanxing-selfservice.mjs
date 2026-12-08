@@ -84,7 +84,7 @@ function harness({
 } = {}) {
   const store = freshStore();
   const env = channel
-    ? { FACET_BASE_URL: facet.base, FACET_INTERNAL_TOKEN: "fit-secret", WANXING_WEB_BASE_URL: "https://wanxing.example", ...extraEnv }
+    ? { FACET_BASE_URL: facet.base, FACET_INTERNAL_TOKEN: "fit-secret", WANXING_WEB_BASE_URL: "https://wanxing.example", WANXING_DEPLOY_PREFLIGHT: "0", ...extraEnv }
     : { ...extraEnv };
   const face = createSelfServiceFace({
     store,

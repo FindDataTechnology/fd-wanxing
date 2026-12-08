@@ -622,6 +622,8 @@ export function registerWanxingRoutes(app, {
     // chat lane: the bookkeeping row (owner) and the a2a face's registry view.
     resolveDeployment,
     agentState: face.agentState,
+    // Preflight evidence rides the existing fleet reporter (spool-backed).
+    report: (ev) => fleetReporter.report(ev),
     requireToken: (req) => {
       const t = consoleToken();
       return Boolean(t) && req.headers.authorization === `Bearer ${t}`;
