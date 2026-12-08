@@ -8,7 +8,7 @@
 // unknowns, and capacity-report exit codes 0/2/1.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -139,6 +139,7 @@ test("api: board carries capacity; nulls stay null and are named in unknowns", a
   const base = `http://127.0.0.1:${srv.address().port}`;
   try {
     const cap = obs.capacitySnapshot(now(), 2 * 3600_000);
+    for (const k of ["window", "window_seconds", "generated_at", "agents", "turns", "qps", "avg_turn_ms", "errors", "cold_wakes", "warm_wakes", "cold_wake_ratio", "by_harness", "lease_coverage", "queue_depth", "unknowns"]) assert.ok(k in cap, `capacity.${k}`);
     assert.equal(cap.turns, 0);
     assert.equal(cap.qps, null);
     assert.equal(cap.cold_wakes, null);
@@ -175,7 +176,10 @@ test("report: exit 2 on no turns / no average", () => {
 test("report: exit 0 below threshold, exit 1 above (real formula, both computed)", () => {
   const low = report(rollupDb({ turns: 100, avg: 10_000 }), ["--sessions-per-process", "4", "--warn-processes", "8"]);
   assert.equal(low.status, 0, low.stderr);
-  assert.equal(JSON.parse(low.stdout).processes_needed, 1);
+  const lowDoc = JSON.parse(low.stdout);
+  assert.equal(lowDoc.processes_needed, 1);
+  assert.ok(lowDoc.outputs.json && existsSync(lowDoc.outputs.json), "JSON report exists");
+  assert.ok(lowDoc.outputs.markdown && existsSync(lowDoc.outputs.markdown), "Markdown report exists");
   const high = report(rollupDb({ turns: 7200, avg: 10_000 }), ["--sessions-per-process", "1", "--warn-processes", "8"]);
   assert.equal(high.status, 1, high.stderr);
   assert.equal(JSON.parse(high.stdout).processes_needed, 10);

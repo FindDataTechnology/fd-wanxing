@@ -879,6 +879,153 @@
               }
             }
           }
+        },
+        "capacity": {
+          "type": "object",
+          "description": "2h capacity read face (fleet-capacity-readers). Every unknown is null and named in unknowns; a null must never be read as 0.",
+          "required": [
+            "window",
+            "window_seconds",
+            "generated_at",
+            "agents",
+            "turns",
+            "qps",
+            "avg_turn_ms",
+            "errors",
+            "cold_wakes",
+            "warm_wakes",
+            "cold_wake_ratio",
+            "by_harness",
+            "lease_coverage",
+            "queue_depth",
+            "unknowns"
+          ],
+          "properties": {
+            "window": {
+              "type": "string"
+            },
+            "window_seconds": {
+              "type": "number"
+            },
+            "generated_at": {
+              "type": "number"
+            },
+            "agents": {
+              "type": "number"
+            },
+            "turns": {
+              "type": "number"
+            },
+            "qps": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "avg_turn_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "errors": {
+              "type": "number"
+            },
+            "cold_wakes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "warm_wakes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "cold_wake_ratio": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "by_harness": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "hour": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "harness": {
+                    "type": "string"
+                  },
+                  "turns": {
+                    "type": "number"
+                  },
+                  "errors": {
+                    "type": "number"
+                  },
+                  "p50_ms": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "p95_ms": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "cold_wakes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "warm_wakes": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            },
+            "lease_coverage": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "total": {
+                  "type": "number"
+                },
+                "leased": {
+                  "type": "number"
+                },
+                "ratio": {
+                  "type": "number"
+                }
+              }
+            },
+            "queue_depth": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "unknowns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },

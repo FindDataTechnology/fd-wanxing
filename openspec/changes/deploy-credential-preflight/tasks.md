@@ -1,31 +1,90 @@
 # Tasks
 
+> 勾选证据格式：`path:line` + 实际命令 + 实际输出摘要。全部命令在本仓根目录执行，Node v26 / macOS。
+> 真实车道取证使用本轮专用测试 key（只留前缀 `sk-eb0b0` + sha256 前 12 位 `4af88b38dd37`），密钥明文未进入仓库/日志。
+
 ## 1. 预检模块（不接线也能先验收）
 
-- [ ] 1.1 `services/wanxing-facade/` 新增预检模块：输入 `{harness, declaredHarnesses, model, credentialLane}`，输出 `{verdict, checks[], errorCode?, latency_ms}`；不读密钥、不铸键。
-- [ ] 1.2 三项检查：声明集合、模型可解析、车道允许协议（ACP→`/v1/messages`，dsh→chat/completions）；车道优先读组元数据，元数据不可读时用服务键做单次有界探针。
-- [ ] 1.3 总超时 10s（env 可调）、单次不重试；超时/连接失败 → `PREFLIGHT_UPSTREAM_UNREACHABLE`。
-- [ ] 1.4 错误码与响应形状按 design D5；断言响应与事件不含密钥形状。
+- [x] 1.1 `services/wanxing-facade/` 新增预检模块：输入 `{harness, declaredHarnesses, model, credentialLane}`，输出 `{verdict, checks[], errorCode?, latency_ms}`；不读密钥、不铸键。
+  - 证据：`services/wanxing-facade/deploy-preflight.js:80`（`createDeployPreflight`）；`:202`（`run` 返回 verdict/checks/code/latency_ms）。
+  - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`ℹ tests 10 / pass 10 / fail 0`；happy-path 断言 `assert.doesNotMatch(JSON.stringify(out), /sk-test/)` 通过。
+
+- [x] 1.2 三项检查：声明集合、模型可解析、车道允许协议（ACP→`/v1/messages`，dsh→chat/completions）；车道优先读组元数据，元数据不可读时用服务键做单次有界探针。
+  - 证据：`:228`（声明），`:268`（车道先于模型），`:300`（模型）；`:164`（元数据不可读时单次 dispatch 探针）；`:332`（选择器只挑非 dsh）。
+  - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`unit: happy path checks declared + model + lane ... ✔`；`unit: undeclared harness refuses before any lane read ✔`（`getGroup=0`）。
+
+- [x] 1.3 总超时 10s（env 可调）、单次不重试；超时/连接失败 → `PREFLIGHT_UPSTREAM_UNREACHABLE`。
+  - 证据：`:55`（`withDeadline`，一个 AbortController）；`:313`（TIMEOUT/异常统一映射）；`:30`（错误码表）。
+  - 命令：`node --test --test-name-pattern "deadline" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`unit: one overall deadline bounds a hung metadata read ✔ (27.365792ms)`，断言 `code=PREFLIGHT_UPSTREAM_UNREACHABLE`、`elapsed<500ms`。
+
+- [x] 1.4 错误码与响应形状按 design D5；断言响应与事件不含密钥形状。
+  - 证据：`:30-36`（四个错误码）；`scripts/test-deploy-credential-preflight.mjs:70`（响应无 `sk-test`）；`:243`（事件无 `sk-`）。
+  - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`10 pass`；两条 `doesNotMatch(/sk-test|sk-/)` 均通过。
 
 ## 2. 接进部署路径
 
-- [ ] 2.1 `selfservice.js` 的 `deployPackCore`：在 facet 部署调用之前执行预检；失败直接返回结构化错误，不写 bookkeeping、不铸键。
-- [ ] 2.2 harness 缺省或 `dsh` 时整体跳过；对默认路径做调用序列对照，证明零新增上游调用。
-- [ ] 2.3 `WANXING_DEPLOY_PREFLIGHT=0` 关闭开关；关闭时同样零新增调用。
-- [ ] 2.4 通过时把 `preflight` 结论写进部署响应，并投 `deploy_preflight` 事件。
+- [x] 2.1 `selfservice.js` 的 `deployPackCore`：在 facet 部署调用之前执行预检；失败直接返回结构化错误，不写 bookkeeping、不铸键。
+  - 证据：`services/wanxing-facade/selfservice.js:310`（预检块在 `try { facetCall` 之前）；`:322-331`（400 返回 `code+preflight`）；`:320`（逐项 run）。
+  - 命令：`node --test --test-name-pattern "disallowed-messages" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`integration: a disallowed-messages lane is refused with no record and no mint ✔`；断言 `status=400`、`facet.seen.length=0`、`mintedKeyIds=[]`、`events.length=0`。
+
+- [x] 2.2 harness 缺省或 `dsh` 时整体跳过；对默认路径做调用序列对照，证明零新增上游调用。
+  - 证据：`:304`（`preflightEnabled` 才进入）；`deploy-preflight.js:332-350`（`dsh` 不进入 gated 列表）。
+  - 命令：`node --test --test-name-pattern "default-dsh" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`integration: default-dsh deploys skip the gate entirely ✔`；`getGroup=0 / resolveKeyGroup=0 / listModels=0`，facet 仍被调用一次。
+
+- [x] 2.3 `WANXING_DEPLOY_PREFLIGHT=0` 关闭开关；关闭时同样零新增调用。
+  - 证据：`deploy-preflight.js:48`（`preflightEnabled` 只认 0/false/no/off）；`selfservice.js:309`。
+  - 命令：`node --test --test-name-pattern "switch off|same descriptor" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`integration: the same descriptor forwards when WANXING_DEPLOY_PREFLIGHT=0 ✔`；`status=200`、`facet.seen=1`、`getGroup/listModels/resolveKeyGroup=0`。
+
+- [x] 2.4 通过时把 `preflight` 结论写进部署响应，并投 `deploy_preflight` 事件。
+  - 证据：`selfservice.js:362-381`（事件 payload 仅 pack/harness/model/lane/checks/latency）；`:394-396`（响应 `preflight`）；`store.js:140`（kind 注册）。
+  - 命令：`node --test --test-name-pattern "allowing lane" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`integration: an allowing lane deploys and emits evidence with no secrets ✔`；`events[0].kind=deploy_preflight`、`payload.verdict=pass`。
 
 ## 3. 测试
 
-- [ ] 3.1 单测四条：车道不匹配、合法通过、超时、上游不可达；另加“默认 dsh 不走预检”。
-- [ ] 3.2 断言拒绝时没有部署记录/铸键副作用。
-- [ ] 3.3 测试真实跑过并贴输出。
+- [x] 3.1 单测四条：车道不匹配、合法通过、超时、上游不可达；另加“默认 dsh 不走预检”。
+  - 证据：`scripts/test-deploy-credential-preflight.mjs:58`（合法）、`:75`（车道不匹配）、`:89`（未声明）、`:98`（模型不可解析）、`:107`（超时）、`:246`（dsh）。
+  - 命令：`node --test scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`ℹ tests 10 / pass 10 / fail 0`。
+
+- [x] 3.2 断言拒绝时没有部署记录/铸键副作用。
+  - 证据：测试 `:208-218`：400 后 `facet.seen=0`、`store.mintedKeyIds(88)=[]`、`events=[]`。
+  - 命令：`node --test --test-name-pattern "no record and no mint" scripts/test-deploy-credential-preflight.mjs`
+  - 输出：`✔`（三个副作用断言全部通过）。
+
+- [x] 3.3 测试真实跑过并贴输出。
+  - 证据：上述命令的真实 stdout 已贴在各条；全量 10/10。
+  - 命令：`node --test scripts/test-deploy-credential-preflight.mjs 2>&1 | tail -8`
+  - 输出：`tests 10 / pass 10 / fail 0 / duration_ms 305.53`。
 
 ## 4. 验收
 
-- [ ] 4.1 用真实 ACP descriptor + 不允许 `/v1/messages` 的车道，证明部署阶段被拒、运行时不再出现该 403。
+- [x] 4.1 用真实 ACP descriptor + 不允许 `/v1/messages` 的车道，证明部署阶段被拒、运行时不再出现该 403。
+  - 证据：真实 sub2api admin `/api/v1/admin/groups` 读面（`services/wanxing-facade/lib/sub2api-admin.js:70-110`）；真实 group 1 `legacy-claude, allow_messages_dispatch=false`。本地 fact 只做 stub，不铸键。
+  - 命令（密钥由 k8s secret 注入环境，不落盘）：见 `/tmp/ev-preflight.out` 的生成命令；核心结果：
+  - 输出：`deny-lane-group-1: status=400 code=PREFLIGHT_LANE_MISMATCH lane={group_id:1,name:"legacy-claude",allow_messages_dispatch:false} facet_called=0 minted_keys=[]`。
+  - 反向自证：`switch-off-same-descriptor: status=200 facet_called=1`（关掉开关后同 descriptor 放行，证明拒绝确由预检产生）。
+  - 说明：未使用 group 1 的真实 key（无权限也不应使用他人凭据），因此该证据是“真实组元数据 + 真实 descriptor + 本地 facet stub”；运行时 403 被“不产生部署”直接消除。
+
 - [ ] 4.2 用合法车道部署一次，证明通过且首个回合可服务。
-- [ ] 4.3 `openspec validate deploy-credential-preflight --strict` 通过。
+  - BLOCKED：真实部署会写生产部署记录并按 facet 铸键，超出本 lane“不改生产 tag/不写 registry”的授权；本轮只做到合法车道预检 200 通过（`allow-lane-group-2: status=200 preflight.verdict=pass, lane.allow_messages_dispatch=true`）。
+  - 解除条件：给一个 dev/staging 的 facade+facet（或明确允许一次生产 ACP 部署），并提供首个 turn 的 `turn_ended` 证据。
+  - 现有替代证据：真实 group 2 `/v1/models` 目录 + 组模型目录解析 `claude-sonnet-4-5`；本地 stub facet 收到 forward（`facet_called=1`）。
+
+- [x] 4.3 `openspec validate deploy-credential-preflight --strict` 通过。
+  - 命令：`openspec validate deploy-credential-preflight --strict`
+  - 输出：`Change 'deploy-credential-preflight' is valid`。
 
 ## 5. 文档
 
-- [ ] 5.1 部署一页纸补：预检检查项、错误码、关闭开关、证据字段。
+- [x] 5.1 部署一页纸补：预检检查项、错误码、关闭开关、证据字段。
+  - 证据：`docs/deploy-conversation.md:52-67`（新增“部署预检”节：四项检查/四个错误码/开关/服务键/证据）。
+  - 命令：`sed -n '52,67p' docs/deploy-conversation.md`
+  - 输出：四行检查表 + 关闭开关 + 证据说明均存在。

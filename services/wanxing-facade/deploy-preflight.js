@@ -88,8 +88,8 @@ export function createDeployPreflight({
   const probeKey = String(env.WANXING_PREFLIGHT_PROBE_KEY ?? "").trim();
   const defaultModel = String(env.WANXING_PREFLIGHT_DEFAULT_MODEL ?? "").trim() || null;
   // The service key's probe talks to the same billing gateway the sub2api
-  // client uses; relative paths would break under a real fetch.
-  const probeBase = String(env.SUB2API_BASE_URL ?? "http://127.0.0.1:32080").replace(/\/+$/, "");
+  // client uses. Take the client's resolved base (no second env spelling).
+  const probeBase = String(typeof sub2api?.baseUrl === "function" ? sub2api.baseUrl() : "http://127.0.0.1:32080").replace(/\/+$/, "");
 
   const laneGroupFor = async ({ billingKey }) => {
     if (!sub2api || typeof sub2api !== "object") return { groupId: null, source: "no-billing-plane" };

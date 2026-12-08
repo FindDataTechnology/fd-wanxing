@@ -49,7 +49,24 @@ Content-Type: application/json
 - 草稿与已部署事实冲突时（如 agent 已下线），以接口返回为准，草稿不改写线上。
 - 部署完成后提供「去对话试用」交接：`Try({kind:"deployment", id})` → 壹座对话页深链。
 
-## 4. 未做（边界）
+## 4. 部署预检（deploy-credential-preflight）
+
+非默认 harness 的部署在 facade 调 facet 之前先过一道只读预检；默认 `dsh` 跳过。
+预检不读调用者密钥、不铸键、不写部署记录。
+
+| 检查 | 判定 | 错误码 |
+|---|---|---|
+| harness 声明 | harness 必须在 agent `serving.harnesses` 内 | `PREFLIGHT_HARNESS_UNDECLARED` |
+| 车道协议 | ACP 车道 `allow_messages_dispatch` 必须为 true；元数据不可读时用服务键做一次最小 `/v1/messages` 探针 | `PREFLIGHT_LANE_MISMATCH` |
+| 模型可解析 | 模型须出现在车道 provider 目录或组模型目录 | `PREFLIGHT_MODEL_UNRESOLVED` |
+| 有界 | 整次预检共享 10s 预算（`WANXING_DEPLOY_PREFLIGHT_TIMEOUT_MS`），不重试 | `PREFLIGHT_UPSTREAM_UNREACHABLE` |
+
+- 关闭开关：`WANXING_DEPLOY_PREFLIGHT=0`（关闭后与旧路径逐字节一致，零新增上游调用）。
+- 服务键：`WANXING_PREFLIGHT_PROBE_KEY`（车道只读探测；不是调用者键）；自动铸键的车道组读 `SUB2API_MINT_GROUP_ID_ACP`。
+- 证据：通过时响应带 `preflight`（verdict/checks/lane/latency_ms），并投 `deploy_preflight` 事件；两者都不含 key/token。
+- 拒绝：HTTP 400，`{error, code, preflight}`；facet 不会被调用，不会产生 mint 或部署记录。
+
+## 5. 未做（边界）
 
 - 无自动发布、无定时重部署、无跨账户代部署（`/ops/...` 仅测试用）。
 - 本仓暂无对话 UI；接入按上面的契约实现，起草桥可复用 facet 的 studio 起草面。

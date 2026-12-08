@@ -215,24 +215,30 @@ test("integration: a disallowed-messages lane is refused with no record and no m
     assert.equal(h.facet.seen.length, 0, "facet must never be called");
     assert.deepEqual(h.store.mintedKeyIds(88), [], "no key may be recorded as minted");
     assert.equal(h.events.length, 0, "a refusal emits no deploy_preflight pass event");
+    assert.doesNotMatch(JSON.stringify(out), /sk-test|sk-/, "the refusal body must not carry a key");
   } finally { await h.close(); }
 });
 
 test("integration: the same descriptor forwards when WANXING_DEPLOY_PREFLIGHT=0", async () => {
-  const h = await harness({ preflight: "0", sub2api: stubSub2api({ group: GROUP_DENY }) });
+  const sub2api = stubSub2api({ group: GROUP_DENY });
+  const h = await harness({ preflight: "0", sub2api });
   try {
     const out = await h.call(ACP_BODY);
-    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(out.status, 200);
     assert.equal(h.facet.seen.length, 1, "switch off reproduces the old forward");
     assert.deepEqual(h.facet.seen[0].body.harnesses, { a1: "acp-claude-code" });
     assert.equal(out.body.preflight, undefined, "no preflight evidence when the gate is off");
+    assert.equal(sub2api.calls.getGroup, 0, "switch off adds zero group reads");
+    assert.equal(sub2api.calls.listModels, 0, "switch off adds zero model reads");
+    assert.equal(sub2api.calls.resolveKeyGroup, 0, "switch off adds zero key reads");
   } finally { await h.close(); }
 });
 
 test("integration: an allowing lane deploys and emits evidence with no secrets", async () => {
   const h = await harness({ preflight: "1", sub2api: stubSub2api({ group: GROUP_ALLOW }) });
   try {
-    const out = await h.call(ACP_BODY);    assert.equal(out.status, 200);
+    const out = await h.call(ACP_BODY);
+    assert.equal(out.status, 200);
     assert.equal(out.body.preflight.verdict, "pass");
     assert.equal(out.body.preflight.lane.group_id, 2);
     assert.equal(h.events.length, 1);
@@ -251,5 +257,7 @@ test("integration: default-dsh deploys skip the gate entirely (one existing key 
     assert.equal(out.status, 200);
     assert.equal(out.body.preflight, undefined);
     assert.equal(sub2api.calls.getGroup, 0, "no lane read for a dsh deploy");
+    assert.equal(sub2api.calls.resolveKeyGroup, 0, "no key read for a dsh deploy");
+    assert.equal(sub2api.calls.listModels, 0, "no model read for a dsh deploy");
   } finally { await h.close(); }
 });
