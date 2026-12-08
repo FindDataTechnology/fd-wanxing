@@ -9,7 +9,7 @@
 | `4bcc338` | `feat(fleet): capacity readers over turns, rollups and API` |
 | `3857bc5` | `docs(evidence): tick 29/30 tasks and declare capacity in the public contract` |
 | `ddedfc2` | `docs(acceptance): wanxing readers acceptance ledger` |
-| `（本批）` | `feat(evidence): real-descriptor denial path with a fake facade` |
+| `238fa98` | `feat(evidence): refuse a real ACP descriptor on a denying lane via a fake facade` |
 
 ## 1. 总览
 
