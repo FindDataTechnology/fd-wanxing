@@ -2,8 +2,9 @@
 //
 // 跑法（需要显式 PG env；测试上下文默认不触 PG）：
 //   set -a; source ~/.config/fd-shared-pg/roles.env; set +a
-//   NODE_TEST_CONTEXT=1 WANXING_ALLOW_PG_IN_TESTS=1 \
-//     node --test scripts/test-wanxing-pg.mjs
+//   WANXING_ALLOW_PG_IN_TESTS=1 node --test scripts/test-wanxing-pg.mjs
+// （不要手动 export NODE_TEST_CONTEXT：node --test 自动设置，重复设置会触发
+//  run() 递归守卫并跳过全部文件。）
 //
 // 没有 WANXING_PG_URI / 离散 PG env 时整组 skip——不写生产库。
 // 所有写入都带 smoke- 前缀，finally 里清理。
@@ -149,7 +150,10 @@ test("observer event store: insertMany / rawSince / rollup / residency / storage
       { id: "smoke-ev-pg-3", source: "smoke", agent: SMOKE_AGENT, runner: "smoke-runner-pg", kind: "storage_sample", ts: NOW, ingested_at: NOW, payload: { bytes: 4096, deployer: SMOKE_EMAIL } },
     ];
     assert.equal(store.insertMany(evts, NOW), 3);
-    const rows = store.rawSince(0).filter((r) => r.id.startsWith("smoke-ev-pg"));
+    // PG 桥是一次性 SAB 回传（64MB/方向），rawSince 全历史扫只在全新库上合法；
+    // 生产 board 读有界窗口（kindSince/runnerLastSeen）。smoke 行 ts=NOW，取最近
+    // 一分钟窗口即可，避免把整库 events 经桥回传。
+    const rows = store.rawSince(NOW - 60_000).filter((r) => r.id.startsWith("smoke-ev-pg"));
     assert.equal(rows.length, 3);
     assert.deepEqual(rows[0].payload, { outcome: "ok", duration_ms: 120 });
 
