@@ -8,8 +8,14 @@
 
 import Database from "better-sqlite3";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import path, { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PgSyncDatabase } from "../../lib/pg-sync.js";
+import { resolveStoreBackend } from "../../lib/pg-env.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const STATS_DDL = readFileSync(path.join(HERE, "..", "..", "scripts", "sql", "fleet-stats.sql"), "utf8");
 
 export const DETAIL_RETENTION_MONTHS = 13;
 
@@ -23,10 +29,19 @@ export function packOfAgent(agent) {
   return i > 0 ? rest.slice(0, i) : rest;
 }
 
-export function createStatsStore({ file }) {
-  mkdirSync(dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
+export function createStatsStore({ file, pgUri } = {}) {
+  const backend = resolveStoreBackend({ file, pgUri });
+  const isPg = backend.kind === "pg";
+  if (!isPg) mkdirSync(dirname(file), { recursive: true });
+  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
+  if (isPg) {
+    // PG 终态结构由 scripts/sql/fleet-stats.sql 幂等落地；SQLite 分支保留
+    // 原来的 CREATE IF NOT EXISTS、幂等 ALTER 与 sqlite_master 重建迁移。
+    db.exec(STATS_DDL);
+  } else {
+    db.pragma("journal_mode = WAL");
+  }
+  if (!isPg) {
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS usage_rows (
@@ -209,6 +224,7 @@ export function createStatsStore({ file }) {
   if (!db.prepare(`PRAGMA table_info(rollup_day)`).all().some((c) => c.name === "tokens_unknown_turns")) {
     db.exec(`ALTER TABLE rollup_day ADD COLUMN tokens_unknown_turns INTEGER NOT NULL DEFAULT 0`);
   }
+  } // !isPg: SQLite schema + migration guards
 
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 

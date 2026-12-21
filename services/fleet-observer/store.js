@@ -7,8 +7,14 @@
 // deterministic usage-row ids) — INSERT OR IGNORE, counted.
 
 import Database from "better-sqlite3";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PgSyncDatabase } from "../../lib/pg-sync.js";
+import { resolveStoreBackend } from "../../lib/pg-env.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const OBSERVER_DDL = readFileSync(path.join(HERE, "..", "..", "scripts", "sql", "fleet-observer.sql"), "utf8");
 
 // ── Release order for new kinds (add-agent-led-multi-host-lease 0.4) ────────
 //
@@ -175,10 +181,19 @@ export function wakeClassOf(payload) {
   return null;
 }
 
-export function createEventStore({ file }) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
+export function createEventStore({ file, pgUri } = {}) {
+  const backend = resolveStoreBackend({ file, pgUri });
+  const isPg = backend.kind === "pg";
+  if (!isPg) mkdirSync(path.dirname(file), { recursive: true });
+  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
+  if (isPg) {
+    // PG 终态结构由 scripts/sql/fleet-observer.sql 幂等落地；SQLite 分支
+    // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
+    db.exec(OBSERVER_DDL);
+  } else {
+    db.pragma("journal_mode = WAL");
+  }
+  if (!isPg) {
 
   db.exec(`CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
@@ -288,6 +303,7 @@ export function createEventStore({ file }) {
   if (!db.prepare("PRAGMA table_info(storage_daily)").all().some((c) => c.name === "deployer")) {
     db.exec("ALTER TABLE storage_daily ADD COLUMN deployer TEXT");
   }
+  } // !isPg: SQLite schema + migration guards
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
     (id, source, agent, runner, kind, ts, ingested_at, trace_id, payload)
@@ -297,10 +313,10 @@ export function createEventStore({ file }) {
   const upResident = db.prepare(`INSERT INTO residency_hourly (hour, agent, mem_mb_ms, cpu_ms, samples, shared_samples)
     VALUES (@hour, @agent, @mem_mb_ms, @cpu_ms, 1, @shared)
     ON CONFLICT(hour, agent) DO UPDATE SET
-      mem_mb_ms = mem_mb_ms + excluded.mem_mb_ms,
-      cpu_ms = cpu_ms + excluded.cpu_ms,
-      samples = samples + 1,
-      shared_samples = shared_samples + excluded.shared_samples`);
+      mem_mb_ms = residency_hourly.mem_mb_ms + excluded.mem_mb_ms,
+      cpu_ms = residency_hourly.cpu_ms + excluded.cpu_ms,
+      samples = residency_hourly.samples + 1,
+      shared_samples = residency_hourly.shared_samples + excluded.shared_samples`);
   const upStorage = db.prepare(`INSERT INTO storage_daily (day, agent, bytes, deployer)
     VALUES (@day, @agent, @bytes, @deployer)
     ON CONFLICT(day, agent) DO UPDATE SET bytes = excluded.bytes,

@@ -10,8 +10,14 @@
 
 import Database from "better-sqlite3";
 import { randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { PgSyncDatabase } from "../../lib/pg-sync.js";
+import { resolveStoreBackend } from "../../lib/pg-env.js";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const FACADE_DDL = readFileSync(path.join(HERE, "..", "..", "scripts", "sql", "wanxing-facade.sql"), "utf8");
 
 // snake_case row → the facade's camelCase shape (line copilot bindings).
 const lineCopilotRow = (r) => ({
@@ -75,10 +81,19 @@ export function chargedUsdFor(row, rates = {}) {
   return 0;
 }
 
-export function createWanxingStore({ file }) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
-  db.pragma("journal_mode = WAL");
+export function createWanxingStore({ file, pgUri } = {}) {
+  const backend = resolveStoreBackend({ file, pgUri });
+  const isPg = backend.kind === "pg";
+  if (!isPg) mkdirSync(path.dirname(file), { recursive: true });
+  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
+  if (isPg) {
+    // PG 终态结构由 scripts/sql/wanxing-facade.sql 幂等落地；SQLite 分支
+    // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
+    db.exec(FACADE_DDL);
+  } else {
+    db.pragma("journal_mode = WAL");
+  }
+  if (!isPg) {
 
   // Desktop seat registry (add-desktop-fleet-runner ③): one row per paired
   // seat — owner identity, display name, and the SHA-256 of the seat's fleet
@@ -475,6 +490,7 @@ export function createWanxingStore({ file }) {
     code TEXT
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS wanxing_deploy_attempts_email ON wanxing_deploy_attempts (email, at DESC)`);
+  } // !isPg: SQLite schema + migration guards
 
   const now = () => Date.now();
   const PLAN_REQUEST_COLS = `ref, user_id AS userId, email, limit_minutes AS limitMinutes, note, status,
@@ -1025,7 +1041,7 @@ export function createWanxingStore({ file }) {
     },
     recordSettlementFailure(userId, reason) {
       db.prepare(`INSERT INTO wanxing_caller_state (user_id, consecutive_failures, suspended_reason, updated_at) VALUES (?, 1, NULL, ?)
-        ON CONFLICT (user_id) DO UPDATE SET consecutive_failures = consecutive_failures + 1, updated_at = excluded.updated_at`)
+        ON CONFLICT (user_id) DO UPDATE SET consecutive_failures = wanxing_caller_state.consecutive_failures + 1, updated_at = excluded.updated_at`)
         .run(Number(userId), now());
       return db.prepare(`SELECT consecutive_failures FROM wanxing_caller_state WHERE user_id = ?`).get(Number(userId)).consecutive_failures;
     },

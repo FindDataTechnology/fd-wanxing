@@ -1,0 +1,197 @@
+// PG 后端读写 smoke（共享 PG：role=wanxing，schema facade/observer/stats）。
+//
+// 跑法（需要显式 PG env；测试上下文默认不触 PG）：
+//   set -a; source ~/.config/fd-shared-pg/roles.env; set +a
+//   NODE_TEST_CONTEXT=1 WANXING_ALLOW_PG_IN_TESTS=1 \
+//     node --test scripts/test-wanxing-pg.mjs
+//
+// 没有 WANXING_PG_URI / 离散 PG env 时整组 skip——不写生产库。
+// 所有写入都带 smoke- 前缀，finally 里清理。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import pg from "pg";
+import { createWanxingStore } from "../services/wanxing-facade/store.js";
+import { createEventStore } from "../services/fleet-observer/store.js";
+import { createStatsStore } from "../services/fleet-observer/stats-store.js";
+
+const pgUri = process.env.WANXING_PG_URI || (() => {
+  const host = process.env.WANXING_PG_HOST || process.env.PG_HOST;
+  const database = process.env.WANXING_PG_DATABASE || process.env.PG_DATABASE;
+  if (!host || !database) return null;
+  const port = process.env.WANXING_PG_PORT || process.env.PG_PORT || "5432";
+  const user = process.env.WANXING_PG_USER || process.env.PG_USER || "";
+  const pass = process.env.WANXING_PG_PASSWORD || process.env.PG_PASSWORD || "";
+  const auth = user ? `${encodeURIComponent(user)}${pass ? `:${encodeURIComponent(pass)}` : ""}@` : "";
+  return `postgresql://${auth}${host}:${port}/${database}`;
+})();
+
+const SMOKE_EMAIL = "smoke-pg@x.com";
+const SMOKE_AGENT = "packs-smoke-pg-agent";
+const NOW = Date.now();
+
+// 全量清理 smoke 行（store 没有暴露删除接口；直接走 PG 客户端，test.after 兜底）。
+const SMOKE_DELETES = [
+  { sql: "DELETE FROM facade.wanxing_mailbox WHERE runner_id LIKE 'smoke%'" },
+  { sql: "DELETE FROM facade.wanxing_devices WHERE runner_id LIKE 'smoke%' OR owner_email = $1", params: [SMOKE_EMAIL] },
+  { sql: "DELETE FROM facade.wanxing_agent_callers WHERE sub2api_user_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_requests WHERE caller_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_usage WHERE caller_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_resource_charges WHERE deployer_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_host_allowance WHERE agent_slug LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM facade.wanxing_embed_settings WHERE agent_slug LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM facade.wanxing_plans WHERE user_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_missions WHERE owner_email = $1", params: [SMOKE_EMAIL] },
+  { sql: "DELETE FROM facade.wanxing_mission_writebacks WHERE mission_id LIKE 'msn_%'" },
+  { sql: "DELETE FROM facade.wanxing_deployer_earnings WHERE usage_id LIKE 'smoke%'" },
+  { sql: "DELETE FROM facade.wanxing_collections WHERE owner_email = $1", params: [SMOKE_EMAIL] },
+  { sql: "DELETE FROM facade.wanxing_meta WHERE key LIKE 'smoke%'" },
+  { sql: "DELETE FROM facade.wanxing_minted_keys WHERE user_id = 4242" },
+  { sql: "DELETE FROM facade.wanxing_deploy_attempts WHERE email = $1", params: [SMOKE_EMAIL] },
+  { sql: "DELETE FROM observer.events WHERE id LIKE 'smoke%'" },
+  { sql: "DELETE FROM observer.residency_hourly WHERE agent LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM observer.storage_daily WHERE agent LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM observer.rollup_agent_hour WHERE agent LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM stats.usage_rows WHERE id LIKE 'smoke%'" },
+  { sql: "DELETE FROM stats.rollup_day WHERE agent LIKE 'packs-smoke%'" },
+  { sql: "DELETE FROM stats.sub2api_day WHERE bucket = 'smoke-bucket'" },
+  { sql: "DELETE FROM stats.collector_tokens WHERE label = 'smoke-pg'" },
+  { sql: "DELETE FROM stats.collector_seen WHERE fingerprint = 'smoke-fp-pg'" },
+];
+
+test.after(async () => {
+  if (!pgUri) return;
+  const c = new pg.Client({ connectionString: pgUri });
+  await c.connect();
+  try {
+    for (const d of SMOKE_DELETES) await c.query(d.sql, d.params ?? []);
+  } finally {
+    await c.end();
+  }
+});
+
+test("facade store: device / mailbox / allowlist / request / usage / plan / mission / earnings / collections / meta / minted / deploy attempt round-trip over PG", { skip: !pgUri }, () => {
+  const store = createWanxingStore({ pgUri });
+  try {
+    // device upsert + read-back
+    store.deviceUpsert({ runnerId: "smoke-runner-pg", ownerEmail: SMOKE_EMAIL, name: "Smoke", tokenHash: "hash-pg", now: NOW });
+    const dev = store.deviceByTokenHash("hash-pg");
+    assert.equal(dev.owner_email, SMOKE_EMAIL);
+
+    // mailbox enqueue + pull
+    store.mailboxEnqueue({ id: "smoke-mail-pg", runnerId: "smoke-runner-pg", agentPath: "a/b", text: "hi", callerEmail: SMOKE_EMAIL, now: NOW });
+    const pulled = store.mailboxPull("smoke-runner-pg", NOW);
+    assert.equal(pulled[0].taskId, "smoke-mail-pg");
+
+    // allowlist
+    store.allowlistAdd(SMOKE_AGENT, 4242, SMOKE_EMAIL);
+    assert.equal(store.allowlistHas(SMOKE_AGENT, 4242), true);
+    const al = store.allowlistList(SMOKE_AGENT);
+    assert.equal(al[0].userId, 4242);
+    assert.ok(typeof al[0].addedAt === "number");
+
+    // request lifecycle
+    assert.equal(store.requestStart(4242, SMOKE_AGENT, "smoke-req-pg", "rh", "task-pg", "ctx-pg", 0), true);
+    const req = store.requestGet(4242, SMOKE_AGENT, "smoke-req-pg");
+    assert.equal(req.state, "running");
+
+    // usage insert + get
+    store.usageInsert({ id: "smoke-usage-pg", callerId: 4242, callerEmail: SMOKE_EMAIL, agentSlug: SMOKE_AGENT, idemKey: "smoke-req-pg", startedAt: NOW, endedAt: NOW, durationMs: 1000, outcome: "ok", minutesBilled: 1, rateUsd: 0.01, settlementStatus: "pending", channel: "api" });
+    const u = store.usageGet("smoke-usage-pg");
+    assert.equal(u.id, "smoke-usage-pg");
+
+    // host allowance + embed settings
+    store.hostAllowanceSet(SMOKE_AGENT, 60, "ops");
+    assert.equal(store.hostAllowanceGet(SMOKE_AGENT).limitMinutes, 60);
+    store.embedSettingsSet(SMOKE_AGENT, { anonymous: true, origins: ["https://a.example"], updatedBy: "ops" });
+    const emb = store.embedSettingsGet(SMOKE_AGENT);
+    assert.equal(emb.anonymous, true);
+    assert.deepEqual(emb.origins, ["https://a.example"]);
+
+    // plan
+    store.planSet(4242, 30, "ops", "note", SMOKE_EMAIL);
+    const plan = store.planGet(4242);
+    assert.equal(plan.limitMinutes, 30);
+    const plist = store.planList();
+    assert.ok(plist.some((p) => p.userId === 4242 && typeof p.usedMinutes === "number"));
+
+    // mission
+    const m = store.missionCreate({ ownerId: 4242, ownerEmail: SMOKE_EMAIL, goal: "smoke goal", model: "m", windowStart: NOW - 1000, windowEnd: NOW + 1000, costCapMinutes: 5, approval: "human" });
+    assert.ok(m.id.startsWith("msn_"));
+    assert.equal(store.missionGet(m.id).goal, "smoke goal");
+
+    // resource charge + earnings
+    store.resourceChargeInsertOrIgnore({ deployerId: 4242, day: "2026-12-22", usage: { mem: 1 }, amountUsd: 0.02, createdAt: NOW });
+    assert.equal(store.resourceChargeGet(4242, "2026-12-22").deployerId, 4242);
+    store.earningsInsertOrIgnore({ usageId: "smoke-usage-pg", deployerUserId: 4242, deployerEmail: SMOKE_EMAIL, agentSlug: SMOKE_AGENT, revenueUsd: 0.01, amountUsd: 0.006, commission: 0.4 });
+    assert.equal(store.earningsGet("smoke-usage-pg").usageId, "smoke-usage-pg");
+
+    // collection + meta + minted key + deploy attempt
+    const col = store.collectionInsert({ ownerEmail: SMOKE_EMAIL, name: "Smoke Col", description: "d" });
+    assert.ok(col.id.startsWith("col_"));
+    store.metaPut("smoke-key-pg", "smoke-value-pg");
+    assert.equal(store.metaGet("smoke-key-pg"), "smoke-value-pg");
+    store.mintedKeyRecord({ keyId: 9001, userId: 4242 });
+    assert.deepEqual(store.mintedKeyIds(4242), [9001]);
+    store.recordDeployAttempt(SMOKE_EMAIL, SMOKE_AGENT, "v1", "success");
+    const attempts = store.deployAttemptsSince(SMOKE_EMAIL);
+    assert.equal(attempts[0].status, "success");
+  } finally {
+    store.close();
+  }
+});
+
+test("observer event store: insertMany / rawSince / rollup / residency / storage over PG", { skip: !pgUri }, () => {
+  const store = createEventStore({ pgUri });
+  try {
+    const evts = [
+      { id: "smoke-ev-pg-1", source: "smoke", agent: SMOKE_AGENT, runner: "smoke-runner-pg", kind: "turn_ended", ts: NOW, ingested_at: NOW, payload: { outcome: "ok", duration_ms: 120 } },
+      { id: "smoke-ev-pg-2", source: "smoke", agent: SMOKE_AGENT, runner: "smoke-runner-pg", kind: "resident_sample", ts: NOW, ingested_at: NOW, payload: { mem_mb_ms: 1000, cpu_ms: 20, shared: 1 } },
+      { id: "smoke-ev-pg-3", source: "smoke", agent: SMOKE_AGENT, runner: "smoke-runner-pg", kind: "storage_sample", ts: NOW, ingested_at: NOW, payload: { bytes: 4096, deployer: SMOKE_EMAIL } },
+    ];
+    assert.equal(store.insertMany(evts, NOW), 3);
+    const rows = store.rawSince(0).filter((r) => r.id.startsWith("smoke-ev-pg"));
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows[0].payload, { outcome: "ok", duration_ms: 120 });
+
+    const res = store.resourcesBetween(0, NOW + 1000).find((r) => r.agent === SMOKE_AGENT);
+    assert.ok(res, "resident/storage aggregate row present");
+    assert.equal(res.memMbMs, 1000);
+    assert.equal(res.storageBytes, 4096);
+  } finally {
+    store.close();
+  }
+});
+
+test("stats store: recordUsage / rollupDay / grouped / daily / byHarness / sub2api / tokens / seen over PG", { skip: !pgUri }, () => {
+  const store = createStatsStore({ pgUri });
+  try {
+    store.recordUsage([
+      { id: "smoke-stat-pg-1", ts: NOW, agent: SMOKE_AGENT, pack: "packs-smoke", model: "m1", source: "api", basis: "turn", outcome: "ok", tokens_in: 100, tokens_out: 200, cache_read: 10, cache_write: 5, harness: "h1" },
+      { id: "smoke-stat-pg-2", ts: NOW, agent: SMOKE_AGENT, pack: "packs-smoke", model: "m1", source: "api", basis: "turn", outcome: "error", tokens_in: 50, tokens_out: 60, cache_read: 0, cache_write: 0, harness: "h1", error_kind: "timeout" },
+    ]);
+    const g = store.grouped(0, "agent").filter((r) => r.agent === SMOKE_AGENT);
+    assert.equal(g[0].turns, 2);
+    assert.equal(g[0].tokens_in, 150);
+
+    const day = new Date(NOW).toISOString().slice(0, 10);
+    const rolled = store.rollupDay(day);
+    assert.ok(rolled >= 1);
+    const d = store.daily(0).filter((r) => r.day === day);
+    assert.ok(d[0].turns >= 2);
+
+    const h = store.byHarness(0).filter((r) => r.harness === "h1");
+    assert.equal(h[0].turns, 2);
+
+    store.recordSub2apiDay([{ day: day, bucket: "smoke-bucket", tokens_in: 300, tokens_out: 400, requests: 3, cost: "1.20", currency: "USD" }], NOW);
+    const s2 = store.sub2apiDaily(0).filter((r) => r.bucket === "smoke-bucket");
+    assert.equal(s2[0].requests, 3);
+
+    const token = store.mintCollectorToken("smoke-pg");
+    assert.equal(store.verifyCollectorToken(token), true);
+    store.recordCollectorSeen("smoke-fp-pg", NOW);
+    const seen = store.collectorLastSeen({ sinceMs: 0 }).filter((r) => r.fingerprint === "smoke-fp-pg");
+    assert.equal(seen[0].fingerprint, "smoke-fp-pg");
+  } finally {
+    store.close();
+  }
+});
