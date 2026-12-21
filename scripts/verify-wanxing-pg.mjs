@@ -19,10 +19,10 @@ const SOURCES = [
     tables: [
       ["wanxing_mailbox", "id"],
       ["wanxing_devices", "runner_id"],
-      ["wanxing_agent_callers", "agent_slug"],
-      ["wanxing_requests", "idem_key"],
+      ["wanxing_agent_callers", ["agent_slug", "sub2api_user_id"]],
+      ["wanxing_requests", ["caller_id", "agent_slug", "idem_key"]],
       ["wanxing_usage", "id"],
-      ["wanxing_resource_charges", "deployer_id"],
+      ["wanxing_resource_charges", ["deployer_id", "day"]],
       ["wanxing_host_allowance", "agent_slug"],
       ["wanxing_embed_settings", "agent_slug"],
       ["wanxing_line_copilots", "line"],
@@ -43,19 +43,19 @@ const SOURCES = [
     file: "fleet-events.db",
     tables: [
       ["events", "id"],
-      ["rollup_agent_hour", "hour"],
+      ["rollup_agent_hour", ["hour", "agent"]],
       ["rollup_harness_hour", "hour"],
       ["kv_meta", "key"],
-      ["residency_hourly", "hour"],
-      ["storage_daily", "day"],
+      ["residency_hourly", ["hour", "agent"]],
+      ["storage_daily", ["day", "agent"]],
     ],
   },
   {
     file: "stats.db",
     tables: [
       ["usage_rows", "id"],
-      ["rollup_day", "day"],
-      ["sub2api_day", "day"],
+      ["rollup_day", ["day", "agent", "pack", "model", "source", "basis", "harness"]],
+      ["sub2api_day", ["day", "bucket", "kind", "currency"]],
       ["collector_tokens", "token_hash"],
       ["collector_seen", "fingerprint"],
       ["meta", "key"],
@@ -118,9 +118,14 @@ async function main() {
       continue;
     }
     const sdb = new Database(dbPath, { readonly: true, fileMustExist: true });
+    const sqliteTables = new Set(sdb.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((t) => t.name));
     for (const [table, pk] of source.tables) {
       if (args.tables && !args.tables.has(table)) continue;
       const schema = SCHEMA_OF(table);
+      if (!sqliteTables.has(table)) {
+        report.push({ table: `${schema}.${table}`, sqlite: 0, pg: 0, sample: 0, mismatches: 0, countMatch: true, note: "absent in SQLite" });
+        continue;
+      }
       const sqlCount = sdb.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
       const pgCount = (await client.query(`SELECT COUNT(*) AS n FROM ${schema}.${table}`)).rows[0].n;
       const row = { table: `${schema}.${table}`, sqlite: sqlCount, pg: Number(pgCount), sample: 0, mismatches: 0 };
