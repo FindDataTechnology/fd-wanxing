@@ -394,7 +394,7 @@ export function createStatsStore({ file, pgUri } = {}) {
     const out = new Map();
     const rows = db.prepare(`SELECT agent, error_kind, MAX(ts) AS ts FROM usage_rows
       WHERE ts >= ? AND outcome = 'error' AND error_kind IS NOT NULL
-      GROUP BY agent`).all(sinceMs);
+      GROUP BY agent, error_kind`).all(sinceMs);
     for (const r of rows) out.set(String(r.agent), String(r.error_kind));
     return out;
   }

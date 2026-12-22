@@ -437,13 +437,22 @@ export function createEventStore({ file, pgUri } = {}) {
       const s = xs.slice().sort((x, y) => x - y);
       return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]);
     };
-    const put = db.prepare(`INSERT OR REPLACE INTO rollup_agent_hour
+    const put = db.prepare(`INSERT INTO rollup_agent_hour
       (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes, pending_usd, pending_minutes,
        avg_turn_ms, cold_wakes, warm_wakes, error_kinds_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const putHarness = db.prepare(`INSERT OR REPLACE INTO rollup_harness_hour
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (hour, agent) DO UPDATE SET
+        turns=excluded.turns, errors=excluded.errors, minutes_billed=excluded.minutes_billed, usd=excluded.usd,
+        wake_p50_ms=excluded.wake_p50_ms, wake_p95_ms=excluded.wake_p95_ms, budget_kills=excluded.budget_kills,
+        paused_minutes=excluded.paused_minutes, pending_usd=excluded.pending_usd, pending_minutes=excluded.pending_minutes,
+        avg_turn_ms=excluded.avg_turn_ms, cold_wakes=excluded.cold_wakes, warm_wakes=excluded.warm_wakes,
+        error_kinds_json=excluded.error_kinds_json`);
+    const putHarness = db.prepare(`INSERT INTO rollup_harness_hour
       (hour, harness, turns, errors, p50_ms, p95_ms, cold_wakes, warm_wakes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (hour, harness) DO UPDATE SET
+        turns=excluded.turns, errors=excluded.errors, p50_ms=excluded.p50_ms, p95_ms=excluded.p95_ms,
+        cold_wakes=excluded.cold_wakes, warm_wakes=excluded.warm_wakes`);
     const metaSet = progress
       ? db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       : null;
