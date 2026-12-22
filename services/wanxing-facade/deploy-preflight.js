@@ -60,7 +60,9 @@ async function withDeadline(work, timeoutMs) {
       controller.abort();
       reject(Object.assign(new Error(`preflight exceeded ${timeoutMs}ms`), { code: "TIMEOUT" }));
     }, Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
-    timer.unref?.();
+    // 不能 unref：测试/runner 工作线程在被挂起的上游 Promise 上等待时，
+    // 唯一存活的句柄就是这个 deadline 定时器；unref 会让线程在定时器
+    // 触发前退出，挂起的检查永远收不到超时拒绝。
   });
   try {
     return await Promise.race([work(controller.signal), deadline]);
