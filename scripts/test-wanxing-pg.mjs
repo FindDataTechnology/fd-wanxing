@@ -166,8 +166,13 @@ test("observer event store: insertMany / rawSince / rollup / residency / storage
   }
 });
 
-test("stats store: recordUsage / rollupDay / grouped / daily / byHarness / sub2api / tokens / seen over PG", { skip: !pgUri }, () => {
+test("stats store: recordUsage / rollupDay / grouped / daily / byHarness / sub2api / tokens / seen over PG", { skip: !pgUri }, async () => {
   const store = createStatsStore({ pgUri });
+  // recordSub2apiDay 会把生产游标 meta.sub2api_last_success 改写为 fetchedAt；
+  // 这行不是 smoke 行，test.after 的 DELETE 不能动它，先存原值、finally 还原。
+  const metaClient = new pg.Client({ connectionString: pgUri });
+  await metaClient.connect();
+  const metaBefore = (await metaClient.query("SELECT value FROM stats.meta WHERE key='sub2api_last_success'")).rows[0]?.value ?? null;
   try {
     store.recordUsage([
       { id: "smoke-stat-pg-1", ts: NOW, agent: SMOKE_AGENT, pack: "packs-smoke", model: "m1", source: "api", basis: "turn", outcome: "ok", tokens_in: 100, tokens_out: 200, cache_read: 10, cache_write: 5, harness: "h1" },
@@ -196,6 +201,15 @@ test("stats store: recordUsage / rollupDay / grouped / daily / byHarness / sub2a
     const seen = store.collectorLastSeen({ sinceMs: 0 }).filter((r) => r.fingerprint === "smoke-fp-pg");
     assert.equal(seen[0].fingerprint, "smoke-fp-pg");
   } finally {
+    if (metaBefore == null) {
+      await metaClient.query("DELETE FROM stats.meta WHERE key='sub2api_last_success'");
+    } else {
+      await metaClient.query(
+        "INSERT INTO stats.meta (key, value) VALUES ($1, $2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        ["sub2api_last_success", metaBefore],
+      );
+    }
+    await metaClient.end();
     store.close();
   }
 });
