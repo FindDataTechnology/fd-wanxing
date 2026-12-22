@@ -18,11 +18,9 @@
 //   stats.db           → stats.*
 import Database from "better-sqlite3";
 import pg from "pg";
-import { Readable } from "node:stream";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { copyIn } from "../lib/pgcopy.js";
 import { resolvePgUrl } from "../lib/pg-env.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -104,15 +102,39 @@ function parseArgs(argv) {
   return args;
 }
 
-// COPY 文本格式：NULL → \N；反斜杠/换行/回车/制表符转义。
-function copyCell(v) {
-  if (v === null || v === undefined) return "\\N";
-  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "\\N";
-  return String(v)
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t");
+// 参数化绑定：NULL 透传；Buffer 转 UTF-8；其余原值交 pg 驱动。
+function norm(v) {
+  if (v === null || v === undefined) return null;
+  if (Buffer.isBuffer(v)) return v.toString("utf8");
+  return v;
+}
+
+// 分批多行 INSERT（走标准 pg 查询通道，避开裸 COPY 协议时序）；
+// 整表一个事务，避免逐批 autocommit 的 fsync 开销。
+const INSERT_BATCH = 500;
+async function batchInsert(client, qualified, cols, rows) {
+  let loaded = 0;
+  await client.query("BEGIN");
+  try {
+    for (let i = 0; i < rows.length; i += INSERT_BATCH) {
+      const slice = rows.slice(i, i + INSERT_BATCH);
+      const placeholders = [];
+      const params = [];
+      for (const r of slice) {
+        const rowPh = cols.map((_, j) => `$${params.length + j + 1}`).join(", ");
+        placeholders.push(`(${rowPh})`);
+        for (const c of cols) params.push(norm(r[c]));
+      }
+      const text = `INSERT INTO ${qualified} (${cols.map((c) => `"${c}"`).join(", ")}) VALUES ${placeholders.join(", ")}`;
+      await client.query(text, params);
+      loaded += slice.length;
+    }
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK");
+    throw e;
+  }
+  return loaded;
 }
 
 function sqliteColumns(db, table) {
@@ -128,15 +150,19 @@ async function main() {
   const url = resolvePgUrl(process.env);
   if (!url) throw new Error("缺少 PG 连接：设 WANXING_PG_URI 或 WANXING_PG_HOST/...");
 
-  const client = new pg.Client({ connectionString: url });
-  await client.connect();
-
   // 1) 幂等 DDL 落地（IF NOT EXISTS + ADD COLUMN IF NOT EXISTS）。
+  // DDL 走一条短连接：多语句 DDL 后的连接复用曾让后续写入挂起，故落地即关。
+  const ddlClient = new pg.Client({ connectionString: url });
+  await ddlClient.connect();
   let ddl = "";
   for (const file of DDL_FILES) ddl += fs.readFileSync(file, "utf8") + "\n";
-  await client.query(ddl);
+  await ddlClient.query(ddl);
+  await ddlClient.end();
   console.log("[ddl] 三个 schema 已确保存在");
 
+  // 数据加载用全新连接。
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
   const before = Number((await client.query("SELECT pg_database_size(current_database()) AS n")).rows[0].n);
   const report = [];
 
@@ -146,6 +172,7 @@ async function main() {
       console.warn(`[skip] 源文件不存在：${dbPath}`);
       continue;
     }
+    console.error(`[step] open ${source.file}`);
     const sdb = new Database(dbPath, { readonly: true, fileMustExist: true });
     try {
       for (const [table, columns] of source.tables) {
@@ -156,7 +183,10 @@ async function main() {
           report.push({ table: `${schema}.${table}`, rows: 0, note: "no common columns" });
           continue;
         }
+        const t0 = Date.now();
+        console.error(`[step] SELECT ${schema}.${table}`);
         const rows = sdb.prepare(`SELECT ${cols.join(", ")} FROM ${table}`).all();
+        console.error(`[step] ${schema}.${table} rows=${rows.length} ${Date.now() - t0}ms`);
         if (args.reload && rows.length > 0) {
           await client.query(`TRUNCATE TABLE ${schema}.${table} RESTART IDENTITY`);
         }
@@ -165,10 +195,8 @@ async function main() {
           continue;
         }
         if (!args.dryRun) {
-          const stream = Readable.from(
-            rows.map((r) => cols.map((c) => copyCell(r[c])).join("\t") + "\n"),
-          );
-          const loaded = await copyIn(client, `${schema}.${table}`, cols, stream);
+          const loaded = await batchInsert(client, `${schema}.${table}`, cols, rows);
+          console.error(`[load] ${schema}.${table} ${loaded} rows ${Date.now() - t0}ms`);
           report.push({ table: `${schema}.${table}`, rows: loaded });
         } else {
           report.push({ table: `${schema}.${table}`, rows: rows.length, note: "dry-run" });

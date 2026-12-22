@@ -23,6 +23,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-fund --no-audit
 COPY services ./services
+COPY lib ./lib
 
 FROM ${BASE_IMAGE} AS runtime
 ARG APT_MIRROR=""
@@ -35,6 +36,12 @@ ENV NODE_ENV=production
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/services ./services
+COPY --from=builder /app/lib ./lib
+
+# 构建期防漏：lib 被 services 运行时以相对路径引用（../../lib/pg-sync.js 等），
+# COPY 漏目录要到 pod 启动才 ERR_MODULE_NOT_FOUND。这里在镜像内断言全部 pg 模块
+# 入口可解析；缺任一文件 build 即失败。
+RUN node -e 'for (const f of ["./lib/pg-sync.js","./lib/pg-env.js","./lib/pg-sync-worker.js","./lib/pg-sync-result.js","./lib/pgcopy.js"]) require.resolve(f)'
 
 # The shared data root (wanxing.db / fleet-events.db) — mount a volume here.
 ENV WANXING_DATA_ROOT=/data FLEET_DATA_ROOT=/data
