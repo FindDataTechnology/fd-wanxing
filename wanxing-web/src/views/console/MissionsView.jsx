@@ -3,6 +3,9 @@
 // Moved verbatim from the ConsoleView monolith.
 import { useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
+import { Button } from "../../components/ui/button";
+import { Select } from "../../components/ui/select";
+import { Input } from "../../components/ui/input";
 
 // Cockpit watermark (add-cockpit-views, M4④b): spent against a cap — the
 // amber tone starts at 80% of the ceiling; a capped bar never lies about 100%.
@@ -98,44 +101,44 @@ export function MissionsView() {
         </div>
       )}
       <form onSubmit={createMission} className="space-y-2">
-        <input aria-label="任务目标"
+        <Input unstyled aria-label="任务目标"
           value={mDraft.goal}
           onChange={(e) => setMDraft({ ...mDraft, goal: e.target.value })}
           placeholder="目标：一句话说清要 planner 做什么"
           className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
         />
         <div className="flex gap-2 items-center flex-wrap">
-          <input aria-label="模型（可空=默认）"
+          <Input unstyled aria-label="模型（可空=默认）"
             value={mDraft.model}
             onChange={(e) => setMDraft({ ...mDraft, model: e.target.value })}
             placeholder="模型（可空=默认）"
             className="w-40 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
           />
-          <input aria-label="时间窗（小时）"
+          <Input unstyled aria-label="时间窗（小时）"
             value={mDraft.hours}
             onChange={(e) => setMDraft({ ...mDraft, hours: e.target.value })}
             inputMode="numeric"
             placeholder="时间窗(小时)"
             className="w-24 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
           />
-          <input aria-label="成本上限（分钟）"
+          <Input unstyled aria-label="成本上限（分钟）"
             value={mDraft.cap}
             onChange={(e) => setMDraft({ ...mDraft, cap: e.target.value })}
             inputMode="numeric"
             placeholder="成本上限(分钟)"
             className="w-28 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
           />
-          <select
+          <Select unstyled
             value={mDraft.approval}
             onChange={(e) => setMDraft({ ...mDraft, approval: e.target.value })}
             className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
           >
             <option value="human">人批计划</option>
             <option value="auto">自动执行</option>
-          </select>
-          <button disabled={mBusy || !mDraft.goal.trim()} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+          </Select>
+          <Button variant="bare" disabled={mBusy || !mDraft.goal.trim()} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
             {mBusy ? "处理中…" : "创建任务"}
-          </button>
+          </Button>
         </div>
       </form>
       {/* 空态既要说明「这里是什么」，也要给下一步。此前只有表单 + 一片空白，
@@ -155,12 +158,12 @@ export function MissionsView() {
           {(missions.missions ?? []).map((m) => (
             <div key={m.id} className="flex gap-2 items-center flex-wrap">
               <span className={`px-1.5 py-0.5 rounded font-mono ${m.status === "reported" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : m.status === "failed" || m.status === "aborted" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>{m.status}</span>
-              <button onClick={() => openMission(m.id)} className="w-64 truncate text-left hover:underline">{m.goal || "—"}</button>
+              <Button variant="bare" onClick={() => openMission(m.id)} className="w-64 truncate text-left hover:underline">{m.goal || "—"}</Button>
               <Watermark spent={m.spentMinutes ?? 0} cap={m.costCapMinutes ?? 0} label="成本" testid={`mission-cost-${m.id}`} />
               <span className="text-slate-400">{m.approval === "auto" ? "自动" : "人批"}</span>
-              {m.status === "draft" && <button disabled={mBusy} onClick={() => missionAction(m.id, "submit")} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">提交</button>}
-              {m.status === "awaiting_approval" && <button disabled={mBusy} onClick={() => missionAction(m.id, "approve")} className="px-2 py-0.5 rounded border border-emerald-400 text-emerald-700 dark:text-emerald-300">批准</button>}
-              {!["reported", "failed", "aborted"].includes(m.status) && <button disabled={mBusy} onClick={() => missionAction(m.id, "abort")} className="px-2 py-0.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300">中止</button>}
+              {m.status === "draft" && <Button variant="bare" disabled={mBusy} onClick={() => missionAction(m.id, "submit")} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">提交</Button>}
+              {m.status === "awaiting_approval" && <Button variant="bare" disabled={mBusy} onClick={() => missionAction(m.id, "approve")} className="px-2 py-0.5 rounded border border-emerald-400 text-emerald-700 dark:text-emerald-300">批准</Button>}
+              {!["reported", "failed", "aborted"].includes(m.status) && <Button variant="bare" disabled={mBusy} onClick={() => missionAction(m.id, "abort")} className="px-2 py-0.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300">中止</Button>}
             </div>
           ))}
         </div>

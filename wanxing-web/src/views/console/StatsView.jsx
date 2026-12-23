@@ -9,6 +9,8 @@ import { useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
 import { DailyChart } from "../../components/DailyChart.jsx";
 import { planRequestBadge } from "./shared.jsx";
+import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
 
 const DAY_CHOICES = [1, 7, 30, 90];
 const PAGE_SIZE = 10;
@@ -66,22 +68,22 @@ function Pager({ page, setPage, total, testid }) {
   return (
     <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-500" data-testid={`${testid}-pager`}>
       <span data-testid={`${testid}-count`}>共 {total} 项 · 第 {page + 1}/{pages} 页</span>
-      <button
+      <Button variant="bare"
         onClick={() => setPage(Math.max(0, page - 1))}
         disabled={page === 0}
         className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40"
         data-testid={`${testid}-prev`}
       >
         上一页
-      </button>
-      <button
+      </Button>
+      <Button variant="bare"
         onClick={() => setPage(Math.min(pages - 1, page + 1))}
         disabled={page >= pages - 1}
         className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40"
         data-testid={`${testid}-next`}
       >
         下一页
-      </button>
+      </Button>
     </div>
   );
 }
@@ -176,7 +178,7 @@ function StatementCard() {
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3" data-testid="my-statement-panel">
       <h3 className="font-semibold">API 调用对账</h3>
       <div className="text-[11px] text-slate-400">即原「我的套餐」——你作为 API 调用方的对账单：套餐是平台发放的预付分钟包（找运维开通，用完可再申请补足），无套餐时按调用键余额逐分钟实扣。</div>
-      {stmtErr && <div className="text-xs text-amber-600 dark:text-amber-400">对账读取失败：{stmtErr} <button onClick={loadStatement} className="underline ml-1">重试</button></div>}
+      {stmtErr && <div className="text-xs text-amber-600 dark:text-amber-400">对账读取失败：{stmtErr} <Button variant="bare" onClick={loadStatement} className="underline ml-1">重试</Button></div>}
       {stmt && (
         <div className="text-xs text-slate-500 space-y-1" data-testid="my-statement-body">
           {stmt.plan ? (
@@ -219,7 +221,7 @@ function StatementCard() {
               <div className="flex gap-1 flex-wrap items-center">
                 <span className="text-slate-500">建议档：</span>
                 {PLAN_SUGGESTIONS.map((n) => (
-                  <button
+                  <Button variant="bare"
                     type="button"
                     key={n}
                     onClick={() => setDraft({ ...draft, limit: String(n) })}
@@ -227,11 +229,11 @@ function StatementCard() {
                     data-testid={`plan-request-suggest-${n}`}
                   >
                     {n} 分钟
-                  </button>
+                  </Button>
                 ))}
               </div>
               <div className="flex gap-2 flex-wrap items-center">
-                <input aria-label="自定义分钟上限"
+                <Input unstyled aria-label="自定义分钟上限"
                   value={draft.limit}
                   onChange={(e) => setDraft({ ...draft, limit: e.target.value })}
                   inputMode="numeric"
@@ -239,7 +241,7 @@ function StatementCard() {
                   className={`w-36 font-mono ${inputCls}`}
                   data-testid="plan-request-limit"
                 />
-                <input aria-label="申请备注（可选）"
+                <Input unstyled aria-label="申请备注（可选）"
                   value={draft.note}
                   onChange={(e) => setDraft({ ...draft, note: e.target.value })}
                   maxLength={200}
@@ -247,13 +249,13 @@ function StatementCard() {
                   className={`w-64 ${inputCls}`}
                   data-testid="plan-request-note"
                 />
-                <button
+                <Button variant="bare"
                   disabled={reqBusy}
                   className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
                   data-testid="plan-request-submit"
                 >
                   {reqBusy ? "提交中…" : "提交申请"}
-                </button>
+                </Button>
               </div>
               {reqNote && <div className="text-amber-600 dark:text-amber-400" data-testid="plan-request-feedback">{reqNote}</div>}
               <div className="text-[11px] text-slate-400">申请只是把「找运维开通」搬进控制台：由运维审批、批准即经发放路径生效，不从调用键余额扣款；范围 {PLAN_REQUEST_MIN}–{PLAN_REQUEST_MAX} 分钟，有未决申请时也可再提。</div>
@@ -408,14 +410,14 @@ export function StatsView() {
         <h2 className="text-base font-semibold">消耗</h2>
         <div className="flex gap-1">
           {DAY_CHOICES.map((d) => (
-            <button
+            <Button variant="bare"
               key={d}
               onClick={() => setDays(d)}
               className={`text-xs px-2.5 py-1 rounded-full border ${days === d ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
               data-testid={`stats-days-${d}`}
             >
               {d === 1 ? "24h" : `${d}天`}
-            </button>
+            </Button>
           ))}
         </div>
       </div>

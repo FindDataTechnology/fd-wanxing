@@ -4,6 +4,10 @@
 // billing step keeps everything entered.
 import { useEffect, useState } from "react";
 import { SkeletonLines } from "../../components/Skeleton.jsx";
+import { Textarea } from "../../components/ui/textarea";
+import { Select } from "../../components/ui/select";
+import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
 
 // ── Deployment wizard (add-deploy-wizard, M4①) ──────────────────────────────
 //
@@ -290,7 +294,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           <span className="text-xs text-slate-500" data-testid="wizard-effective">
             {result.effectiveWithinSecs != null ? `≤${Math.ceil(Number(result.effectiveWithinSecs) / 60)} 分钟内生效` : "生效时间未知"}
           </span>
-          <button onClick={reset} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">再部署一个</button>
+          <Button variant="bare" onClick={reset} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">再部署一个</Button>
         </div>
         {(result.rows ?? []).map(({ agentId, slug, share }) => {
           const denied = Boolean(share?.error);
@@ -303,7 +307,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                 {chatUrl && (
                   <>
                     <code className="truncate flex-1">{chatUrl}</code>
-                    <button onClick={() => navigator.clipboard?.writeText(chatUrl)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">复制</button>
+                    <Button variant="bare" onClick={() => navigator.clipboard?.writeText(chatUrl)} className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">复制</Button>
                     <a href={chatUrl} target="_blank" rel="noreferrer" className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">打开</a>
                   </>
                 )}
@@ -314,7 +318,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
             <div className="border-t border-slate-100 dark:border-slate-900 pt-2 space-y-1.5">
               <div className="text-[11px] text-slate-400">开放对话：设置一次性额度（访客对话按分钟实扣你的计费键，扣完即止）。</div>
               <div className="flex gap-2 items-center">
-                <input aria-label="一次性额度（分钟，0=关闭）"
+                <Input unstyled aria-label="一次性额度（分钟，0=关闭）"
                   value={alwDraft[slug] ?? ""}
                   onChange={(e) => setAlwDraft((p) => ({ ...p, [slug]: e.target.value }))}
                   inputMode="numeric"
@@ -322,19 +326,19 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                   className={`${inputCls} w-32`}
                   data-testid={`wizard-allowance-${slug}`}
                 />
-                <button onClick={() => saveAllowance(slug)} className="px-2 py-1 rounded bg-accent text-white text-xs">设置额度</button>
+                <Button variant="bare" onClick={() => saveAllowance(slug)} className="px-2 py-1 rounded bg-accent text-white text-xs">设置额度</Button>
                 {alwNote[slug] && <span className="text-xs text-amber-600 dark:text-amber-400">{alwNote[slug]}</span>}
               </div>
               <div className="text-[11px] text-slate-400">API 调用者：把 email 加进允许清单（私有 agent 的调用门）。</div>
               <div className="flex gap-2 items-center">
-                <input aria-label="API 调用者邮箱"
+                <Input unstyled aria-label="API 调用者邮箱"
                   value={callerEmail[slug] ?? ""}
                   onChange={(e) => setCallerEmail((p) => ({ ...p, [slug]: e.target.value }))}
                   placeholder="调用者邮箱"
                   className={`${inputCls} flex-1`}
                   data-testid={`wizard-caller-${slug}`}
                 />
-                <button onClick={() => addCaller(slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">添加调用者</button>
+                <Button variant="bare" onClick={() => addCaller(slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">添加调用者</Button>
                 {callerNote[slug] && <span className="text-xs text-amber-600 dark:text-amber-400">{callerNote[slug]}</span>}
               </div>
             </div>
@@ -358,7 +362,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           </span>
         ))}
         {packId && (
-          <button onClick={reset} className="ml-auto text-slate-400 hover:underline">关闭向导</button>
+          <Button variant="bare" onClick={reset} className="ml-auto text-slate-400 hover:underline">关闭向导</Button>
         )}
       </div>
 
@@ -369,14 +373,14 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
               ["mine", "我的 pack"],
               ["dir", "目录可部署"],
             ].map(([key, label]) => (
-              <button
+              <Button variant="bare"
                 key={key}
                 onClick={() => switchSource(key)}
                 className={`text-xs px-2.5 py-1 rounded-full border ${source === key ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
                 data-testid={`wizard-source-${key}`}
               >
                 {label}
-              </button>
+              </Button>
             ))}
           </div>
           {source === "mine" && (
@@ -384,9 +388,9 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
               {deployable.map((p) => (
                 <div key={p.id} className="flex gap-2 items-center flex-wrap">
                   <span className="px-1.5 py-0.5 rounded font-mono bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">可部署</span>
-                  <button onClick={() => choosePack(p)} className="text-left hover:underline" data-testid={`wizard-pack-row-${p.id}`}>
+                  <Button variant="bare" onClick={() => choosePack(p)} className="text-left hover:underline" data-testid={`wizard-pack-row-${p.id}`}>
                     {p.name}（v{p.version}{p.visibility === "private" ? " · 私有" : ""}）
-                  </button>
+                  </Button>
                   <span className="text-slate-400">{(p.deployableAgents ?? []).map((a) => a.name ?? a.id).join("、") || "—"}</span>
                 </div>
               ))}
@@ -402,14 +406,14 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                 <div key={p.id} className="flex gap-2 items-center flex-wrap">
                   <span className="px-1.5 py-0.5 rounded font-mono bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">读取失败</span>
                   <span className="text-left">{p.name}（v{p.version}）——pack 详情暂不可读，无法判定可部署性</span>
-                  <button onClick={() => loadMyPacks?.()} className="underline ml-1">重试</button>
+                  <Button variant="bare" onClick={() => loadMyPacks?.()} className="underline ml-1">重试</Button>
                 </div>
               ))}
             </div>
           )}
           {source === "dir" && (
             <div className="space-y-1">
-              {dirErr && <div className="text-xs text-amber-600 dark:text-amber-400">目录读取失败（{dirErr}）<button onClick={loadDirectory} className="underline ml-1">重试</button></div>}
+              {dirErr && <div className="text-xs text-amber-600 dark:text-amber-400">目录读取失败（{dirErr}）<Button variant="bare" onClick={loadDirectory} className="underline ml-1">重试</Button></div>}
               {!dirErr && !dirPacks && <SkeletonLines rows={2} />}
               {dirPacks && (dirPacks.packs ?? []).filter((p) => p.deployable || p.detailUnavailable).length === 0 && (
                 <div className="text-xs text-slate-500">目录里暂无可部署的 pack（公开且含 serving 契约）。</div>
@@ -424,9 +428,9 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                       {p.name}（v{p.version}）
                     </span>
                   ) : (
-                    <button onClick={() => choosePack(p)} className="text-left hover:underline" data-testid={`wizard-dir-row-${p.id}`}>
+                    <Button variant="bare" onClick={() => choosePack(p)} className="text-left hover:underline" data-testid={`wizard-dir-row-${p.id}`}>
                       {p.name}（v{p.version}）
-                    </button>
+                    </Button>
                   )}
                   <span className="text-slate-400">{(p.deployableAgents ?? []).map((a) => a.name ?? a.id).join("、") || "—"}</span>
                 </div>
@@ -435,7 +439,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                 <div key={p.id} className="flex gap-2 items-center flex-wrap">
                   <span className="px-1.5 py-0.5 rounded font-mono bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">读取失败</span>
                   <span className="text-left text-slate-500">{p.name}（v{p.version}）——pack 详情暂不可读，无法判定可部署性</span>
-                  <button onClick={loadDirectory} className="underline ml-1">重试</button>
+                  <Button variant="bare" onClick={loadDirectory} className="underline ml-1">重试</Button>
                 </div>
               ))}
             </div>
@@ -476,21 +480,21 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
             <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="wizard-multi-agent-note">{ONE_KEY_ONE_AGENT_NOTE}</div>
           )}
           <div className="flex gap-2 items-center">
-            <input aria-label="部署版本（空=最新）"
+            <Input unstyled aria-label="部署版本（空=最新）"
               value={version}
               onChange={(e) => setVersion(e.target.value)}
               inputMode="numeric"
               placeholder={`版本（空=最新 v${pack.version}）`}
               className={`${inputCls} w-40`}
             />
-            <button
+            <Button variant="bare"
               onClick={() => picked.size > 0 ? setStep(3) : setErr("至少勾选一个 agent 才能继续")}
               className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs"
             >
               下一步：配置
-            </button>
+            </Button>
             {picked.size === 0 && <span className="text-xs text-amber-600 dark:text-amber-400">至少勾选一个 agent</span>}
-            <button onClick={() => setStep(1)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">上一步</button>
+            <Button variant="bare" onClick={() => setStep(1)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">上一步</Button>
           </div>
         </div>
       )}
@@ -507,7 +511,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                 <div className="grid gap-2 sm:grid-cols-3 text-xs">
                   <label className="space-y-1">
                     <span className="text-slate-500">模型（留空=声明默认）</span>
-                    <input
+                    <Input unstyled
                       value={c.model}
                       onChange={(e) => set({ model: e.target.value })}
                       list={`wizard-lanes-${id}`}
@@ -524,7 +528,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-500">回合预算（分钟，留空=声明默认）</span>
-                    <input
+                    <Input unstyled
                       value={c.budget}
                       onChange={(e) => set({ budget: e.target.value })}
                       inputMode="numeric"
@@ -536,21 +540,21 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-500">工作节奏</span>
-                    <select
+                    <Select unstyled
                       value={c.rhythmKey}
                       onChange={(e) => set({ rhythmKey: e.target.value })}
                       className={`${inputCls} w-full`}
                       data-testid={`wizard-rhythm-${id}`}
                     >
                       {RHYTHM_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-                    </select>
+                    </Select>
                     <span className="block text-[11px] text-slate-400">驻留 agent 的自主唤醒计划</span>
                   </label>
                 </div>
                 {a.harnesses?.length ? (
                   <label className="block space-y-1 text-xs">
                     <span className="text-slate-500">运行底座（harness）</span>
-                    <select
+                    <Select unstyled
                       value={c.harness ?? ""}
                       onChange={(e) => set({ harness: e.target.value })}
                       className={`${inputCls} w-full sm:w-72`}
@@ -558,14 +562,14 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                     >
                       <option value="">跟随包声明（{a.servingHarness ?? a.harnesses[0]}）</option>
                       {a.harnesses.map((h) => <option key={h} value={h}>{h}</option>)}
-                    </select>
+                    </Select>
                     <span className="block text-[11px] text-slate-400">
                       可选：{a.harnesses.join(" · ")}；切换需重新部署，非默认底座在首个成功回合前标「尚未验证」
                     </span>
                   </label>
                 ) : null}
                 {c.rhythmKey === "custom" && (
-                  <textarea
+                  <Textarea unstyled
                     value={c.rhythmJson}
                     onChange={(e) => set({ rhythmJson: e.target.value })}
                     rows={2}
@@ -578,8 +582,8 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
             );
           })}
           <div className="flex gap-2 items-center">
-            <button onClick={() => setStep(4)} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs">下一步：计费与通知</button>
-            <button onClick={() => setStep(2)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">上一步</button>
+            <Button variant="bare" onClick={() => setStep(4)} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs">下一步：计费与通知</Button>
+            <Button variant="bare" onClick={() => setStep(2)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">上一步</Button>
           </div>
         </div>
       )}
@@ -594,25 +598,25 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
             <label className="space-y-1">
               <span className="text-slate-500">计费键</span>
               <div className="flex gap-1" data-testid="wizard-billing-mode">
-                <button
+                <Button variant="bare"
                   type="button"
                   onClick={() => setBillingMode("auto")}
                   className={`px-2 py-1 rounded-md border text-xs ${billingMode === "auto" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
                   data-testid="wizard-billing-auto"
                 >
                   自动配置（推荐）
-                </button>
-                <button
+                </Button>
+                <Button variant="bare"
                   type="button"
                   onClick={() => setBillingMode("manual")}
                   className={`px-2 py-1 rounded-md border text-xs ${billingMode === "manual" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
                   data-testid="wizard-billing-manual"
                 >
                   使用自有键
-                </button>
+                </Button>
               </div>
               {billingMode === "manual" ? (
-                <input
+                <Input unstyled
                   type="password"
                   value={billingKey}
                   onChange={(e) => setBillingKey(e.target.value)}
@@ -629,7 +633,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
             </label>
             <label className="space-y-1">
               <span className="text-slate-500">通知通道（可空）</span>
-              <input
+              <Input unstyled
                 value={notifyChannel}
                 onChange={(e) => setNotifyChannel(e.target.value)}
                 placeholder="如 fd-ops"
@@ -645,7 +649,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           <DeployError err={err} />
           <div className="mb-3">
           <label className="block text-xs font-medium text-slate-500 mb-1">部署目标</label>
-          <select
+          <Select unstyled
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             data-testid="deploy-target"
@@ -657,7 +661,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
                 桌面机位：{d.name || d.runnerId}（{d.runnerId}）
               </option>
             ))}
-          </select>
+          </Select>
           {target ? (
             <p className="text-[11px] text-slate-400 mt-1">
               桌面目标：agents 在该机位本地运行与计费；对外 A2A 服务待信箱协议（后续切片）开放。
@@ -665,15 +669,15 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           ) : null}
         </div>
         <div className="flex gap-2 items-center">
-            <button
+            <Button variant="bare"
               disabled={busy || (billingMode === "manual" && !billingKey)}
               onClick={submit}
               className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
               data-testid="wizard-submit"
             >
               {busy ? "部署中…" : "部署为服务"}
-            </button>
-            <button disabled={busy} onClick={() => setStep(3)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-40">上一步</button>
+            </Button>
+            <Button variant="bare" disabled={busy} onClick={() => setStep(3)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-40">上一步</Button>
           </div>
         </div>
       )}

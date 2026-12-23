@@ -5,6 +5,7 @@
 // Wanxing Fleet preferences; this side never sees the token.
 import { useCallback, useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
+import { Button } from "../../components/ui/button";
 
 function seatState(board) {
   if (!board) return { label: "未见上报", tone: "text-slate-400" };
@@ -76,14 +77,14 @@ export function DevicesView() {
             配对後的桌面可承接部署（部署目标选机位）、上报舰队遥测；吊销即时断链。
           </p>
         </div>
-        <button
+        <Button variant="bare"
           onClick={() => void mint()}
           disabled={busy}
           className="text-xs px-3 py-1.5 rounded-full bg-accent text-white"
           data-testid="devices-mint"
         >
           生成配对码
-        </button>
+        </Button>
       </div>
 
       {codeLive && (
@@ -125,14 +126,14 @@ export function DevicesView() {
                     {d.board?.agents != null ? ` · ${d.board.agents} agents` : ""}
                   </div>
                 </div>
-                <button
+                <Button variant="bare"
                   onClick={() => void revoke(d.runnerId)}
                   disabled={busy}
                   className="text-xs px-2.5 py-1 rounded-full border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950"
                   data-testid="device-revoke"
                 >
                   吊销
-                </button>
+                </Button>
               </div>
             );
           })}

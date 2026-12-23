@@ -4,6 +4,8 @@
 // (signed-in visitor) — the same endpoint, the same honesty.
 import { useState } from "react";
 import { authFetch } from "../auth.js";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
 
 // A non-allowlisted identity (e.g. a chat-gate tenant) reaches this dialog
 // with a valid token but no deploy permission; the console gate answers 401.
@@ -61,15 +63,15 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
         <label className="space-y-1">
           <span className="text-slate-500">计费键</span>
           <div className="flex gap-1" data-testid="bundle-billing-mode">
-            <button
+            <Button variant="bare"
               type="button"
               onClick={() => setBillingMode("auto")}
               className={`px-2 py-1 rounded-md border text-xs ${billingMode === "auto" ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-500"}`}
               data-testid="bundle-billing-auto"
             >
               自动配置（推荐）
-            </button>
-            <button
+            </Button>
+            <Button variant="bare"
               type="button"
               onClick={() => setBillingMode("manual")}
               disabled={entries > 1}
@@ -77,10 +79,10 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
               data-testid="bundle-billing-manual"
             >
               使用自有键
-            </button>
+            </Button>
           </div>
           {billingMode === "manual" && (
-            <input type="password" value={billingKey} onChange={(e) => setBillingKey(e.target.value)} placeholder="sk-…"
+            <Input unstyled type="password" value={billingKey} onChange={(e) => setBillingKey(e.target.value)} placeholder="sk-…"
               className={`${inputCls} w-full`} data-testid="bundle-billing-key" />
           )}
           <span className="block text-[11px] text-slate-400">
@@ -93,19 +95,19 @@ export function BundleDeployDialog({ collectionId, entries, onDone = () => {} })
         </label>
         <label className="space-y-1">
           <span className="text-slate-500">通知通道（可空，全部条目共用）</span>
-          <input value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value)} placeholder="如 fd-ops"
+          <Input unstyled value={notifyChannel} onChange={(e) => setNotifyChannel(e.target.value)} placeholder="如 fd-ops"
             className={`${inputCls} w-full`} data-testid="bundle-notify" />
         </label>
       </div>
       {err && <div className="text-xs text-amber-600 dark:text-amber-400" data-testid="bundle-deploy-error">{err}</div>}
-      <button
+      <Button variant="bare"
         disabled={busy || (billingMode === "manual" && !billingKey)}
         onClick={submit}
         className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
         data-testid="bundle-deploy-submit"
       >
         {busy ? "部署中…" : `一键部署 ${entries} 个条目`}
-      </button>
+      </Button>
       {results && (
         <div className="space-y-1 text-xs" data-testid="bundle-deploy-results">
           {(results.results ?? []).map((r, i) => (

@@ -16,6 +16,7 @@ import { useEffect, useState } from "react";
 import { factOf, badgeFor } from "../status-facts.js";
 import { label, isTranslated, categoryLabel } from "../labels.js";
 import { WANXING_BASE } from "../components/A2aSample.jsx";
+import { Button } from "../components/ui/button";
 
 
 // One copy-pasteable call for THIS agent: the shared sample writes
@@ -306,7 +307,7 @@ export function AgentDetailView({ focusSlug }) {
           : err.status
             ? `加载这个 agent 失败（HTTP ${err.status}）——这不是「不存在」，可以重试。`
             : "加载这个 agent 失败（网络错误）——这不是「不存在」，可以重试。"}
-        <button type="button" onClick={() => setReloadKey((k) => k + 1)} data-testid="agent-detail-retry" className="ml-2 underline">重试</button>
+        <Button variant="bare" type="button" onClick={() => setReloadKey((k) => k + 1)} data-testid="agent-detail-retry" className="ml-2 underline">重试</Button>
         <a className="ml-2 underline text-slate-500" href="#/catalog">回目录</a>
       </div>
     );
@@ -482,14 +483,14 @@ export function AgentDetailView({ focusSlug }) {
               对话入口未开放
             </span>
           )}
-          <button
+          <Button variant="bare"
             onClick={() => copy("slug", agent.slug)}
             data-testid="detail-copy-slug"
             className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs"
             title="复制 agent slug（对接时的路由标识）"
           >
             {copied === "slug" ? "已复制" : "复制 slug"}
-          </button>
+          </Button>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="detail-visibility">{visibility}</p>
 
@@ -515,13 +516,13 @@ export function AgentDetailView({ focusSlug }) {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <h3 className="text-xs font-medium text-slate-500 dark:text-slate-400">A2A 调用</h3>
-            <button
+            <Button variant="bare"
               onClick={() => copy("curl", curlFor(agent.slug))}
               data-testid="detail-copy-curl"
               className="text-[11px] px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700"
             >
               {copied === "curl" ? "已复制" : "复制"}
-            </button>
+            </Button>
           </div>
           <pre className="overflow-x-auto rounded-lg bg-slate-900 text-slate-100 p-3 text-[11px] leading-relaxed">{curlFor(agent.slug)}</pre>
         </div>
@@ -529,13 +530,13 @@ export function AgentDetailView({ focusSlug }) {
         <div>
           <div className="flex items-center gap-2 mb-1">
             <h3 className="text-xs font-medium text-slate-500 dark:text-slate-400">嵌入一行</h3>
-            <button
+            <Button variant="bare"
               onClick={() => copy("embed", embedFor(agent.slug))}
               data-testid="detail-copy-embed"
               className="text-[11px] px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700"
             >
               {copied === "embed" ? "已复制" : "复制"}
-            </button>
+            </Button>
           </div>
           <pre className="overflow-x-auto rounded-lg bg-slate-100 dark:bg-slate-800 p-3 text-[11px] leading-relaxed">{embedFor(agent.slug)}</pre>
         </div>

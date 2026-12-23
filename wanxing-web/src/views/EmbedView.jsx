@@ -53,6 +53,8 @@ import { AskCard } from "../components/AskCard.jsx";import {
   saveHistory,
   setOwnKey as persistOwnKey,
 } from "../chat-core.js";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 
 // Conversation persistence and stream parsing are SHARED with the chat view
 // (chat-core.js). This file keeps only what is embed-specific: the identity
@@ -605,7 +607,7 @@ export function EmbedView({ focusSlug } = {}) {
   if (!open) {
     return (
       <div className="fixed bottom-3 right-3">
-        <button
+        <Button variant="bare"
           type="button"
           data-testid="wx-embed-launcher"
           aria-label={`打开 ${agentName}`}
@@ -614,7 +616,7 @@ export function EmbedView({ focusSlug } = {}) {
           style={{ background: accent }}
         >
           <span className="text-lg leading-none">✦</span>
-        </button>
+        </Button>
       </div>
     );
   }
@@ -629,11 +631,11 @@ export function EmbedView({ focusSlug } = {}) {
         {remaining != null && <span className="text-[11px] opacity-80">今日剩余约 {remaining} 分钟</span>}
         <span className="ml-auto flex items-center gap-2">
           {tier === "tenant" ? (
-            <button type="button" onClick={logout} className="text-[11px] underline opacity-80 hover:opacity-100">退出</button>
+            <Button variant="bare" type="button" onClick={logout} className="text-[11px] underline opacity-80 hover:opacity-100">退出</Button>
           ) : (
-            <button type="button" onClick={startLogin} className="text-[11px] underline opacity-80 hover:opacity-100" data-testid="wx-embed-login">登录</button>
+            <Button variant="bare" type="button" onClick={startLogin} className="text-[11px] underline opacity-80 hover:opacity-100" data-testid="wx-embed-login">登录</Button>
           )}
-          <button type="button" aria-label="收起" onClick={() => setOpen(false)} className="grid h-6 w-6 place-items-center rounded hover:bg-white/20">—</button>
+          <Button variant="bare" type="button" aria-label="收起" onClick={() => setOpen(false)} className="grid h-6 w-6 place-items-center rounded hover:bg-white/20">—</Button>
         </span>
       </header>
 
@@ -669,7 +671,7 @@ export function EmbedView({ focusSlug } = {}) {
         <div className="px-3 py-2 text-xs text-red-600">
           {configErr.includes("AGENT_NOT_FOUND") ? "该助手不存在或未公开。" : `无法加载助手配置：${configErr}`}
           {!configErr.includes("AGENT_NOT_FOUND") && (
-            <button type="button" onClick={() => setConfigReload((n) => n + 1)} data-testid="wx-embed-config-retry" className="ml-2 underline">重试</button>
+            <Button variant="bare" type="button" onClick={() => setConfigReload((n) => n + 1)} data-testid="wx-embed-config-retry" className="ml-2 underline">重试</Button>
           )}
         </div>
       )}
@@ -743,7 +745,7 @@ export function EmbedView({ focusSlug } = {}) {
               to sign into a product they did not open. A host relaying its own
               identity (loader `identify()`) never reaches this bar. */}
           <span>登录萬星后继续对话（完整额度，跨设备记录）。</span>
-          <button type="button" onClick={startLogin} className="ml-2 rounded px-2 py-0.5 text-white" style={{ background: accent }}>登录萬星</button>
+          <Button variant="bare" type="button" onClick={startLogin} className="ml-2 rounded px-2 py-0.5 text-white" style={{ background: accent }}>登录萬星</Button>
           {loginFallbackUrl && (
             <a className="ml-2 underline" href={loginFallbackUrl} target="_blank" rel="opener">弹窗被拦截？在新窗口打开登录</a>
           )}
@@ -754,13 +756,13 @@ export function EmbedView({ focusSlug } = {}) {
         <details className={`border-t px-3 py-2 text-xs ${dark ? "border-slate-700" : "border-slate-200"}`} open>
           <summary className="cursor-pointer select-none">额度用完了——粘贴自己的调用键继续</summary>
           <div className="mt-2 flex gap-2">
-            <input
+            <Input unstyled
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
               placeholder="sk-…（只保存在本机浏览器）"
               className={`flex-1 rounded-xl border px-3 py-2 ${dark ? "border-slate-600 bg-slate-800" : "border-slate-300"}`}
             />
-            <button type="button" onClick={applyOwnKey} className="rounded px-2 py-1 text-white" style={{ background: accent }}>启用</button>
+            <Button variant="bare" type="button" onClick={applyOwnKey} className="rounded px-2 py-1 text-white" style={{ background: accent }}>启用</Button>
           </div>
           {ownKey && <p className={`mt-1 ${subtle}`}>已启用自带键（{ownKey.slice(0, 6)}…）。</p>}
           {/* First-touch honesty: an agent nobody has visited yet has no warm
@@ -786,7 +788,7 @@ export function EmbedView({ focusSlug } = {}) {
       {hostIntents.includes("open-support") && (
         <div className={`flex items-center gap-2 border-t px-3 py-1.5 text-[12px] ${dark ? "border-slate-700" : "border-slate-200"}`}>
           <span className={subtle}>需要真人？</span>
-          <button
+          <Button variant="bare"
             type="button"
             data-testid="wx-embed-open-support"
             disabled={supportPending}
@@ -795,7 +797,7 @@ export function EmbedView({ focusSlug } = {}) {
             style={{ borderColor: accent, color: accent }}
           >
             {supportPending ? "正在打开…" : "联系人工客服"}
-          </button>
+          </Button>
           {supportNote && <span className={subtle}>{supportNote}</span>}
         </div>
       )}

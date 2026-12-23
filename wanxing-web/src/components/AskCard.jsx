@@ -10,6 +10,8 @@
 //   onIntentChoice(question, label)   // first option of an intent question
 import { useEffect, useRef, useState } from "react";
 import { parseIntent } from "../chat-core.js";
+import { Input } from "./ui/input";
+import { Button } from "./ui/button";
 
 export function AskCard({
   ask,                 // { askId, questions: [{ id, question, header?, detail?, options?, multiSelect? }], deadlineAt, busy? }
@@ -72,7 +74,7 @@ export function AskCard({
         <span className="font-medium">助手问询</span>
         {left != null && left > 0 && <span className={subtle}>{left}s 后自动取消</span>}
         {ask.busy && <span className={subtle}>宿主执行中…</span>}
-        <button type="button" className="ml-auto underline" onClick={() => submit({ cancelled: true })}>取消</button>
+        <Button variant="bare" type="button" className="ml-auto underline" onClick={() => submit({ cancelled: true })}>取消</Button>
       </div>
 
       {ask.questions.map((q, qi) => {
@@ -102,7 +104,7 @@ export function AskCard({
                   const isChosen = chosen.includes(o.label);
                   const primary = Boolean(intent) && oi === 0;
                   return (
-                    <button
+                    <Button variant="bare"
                       key={o.label}
                       type="button"
                       data-testid={`${testId}-option`}
@@ -126,12 +128,12 @@ export function AskCard({
                       style={primary && !isChosen ? { borderColor: accent, color: accent } : undefined}
                     >
                       {o.label}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
             )}
-            <input
+            <Input unstyled
               value={custom[qi] ?? ""}
               onChange={(e) => setCustom((prev) => ({ ...prev, [qi]: e.target.value }))}
               placeholder="补充说明（可选，随答案提交）"
@@ -141,7 +143,7 @@ export function AskCard({
         );
       })}
 
-      <button
+      <Button variant="bare"
         type="button"
         disabled={ask.busy}
         onClick={submitAll}
@@ -149,7 +151,7 @@ export function AskCard({
         style={{ background: accent }}
       >
         提交回答
-      </button>
+      </Button>
     </div>
   );
 }

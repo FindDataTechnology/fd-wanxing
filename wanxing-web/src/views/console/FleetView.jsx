@@ -16,6 +16,9 @@ import { Drawer } from "../../components/Drawer.jsx";
 import { useToast } from "../../components/Toast.jsx";
 import { channelLabel, sourceBadge, HealthBadge, healthCauseLabel } from "./shared.jsx";
 import { factOf, badgeFor } from "../../status-facts.js";
+import { Input } from "../../components/ui/input";
+import { Textarea } from "../../components/ui/textarea";
+import { Button } from "../../components/ui/button";
 
 // A deployment's single status fact (unify-wanxing-surface-language D1/D2).
 // The facade status is derived here because the fleet row carries only `paused`
@@ -569,24 +572,24 @@ export function FleetView({ focusSlug } = {}) {
                   {/* 操作分层（D5）：卡面留两个高频的——配置 / 记录；其余低频管理面
                       与暂停/恢复收进「更多」。每个按钮的 onClick / 端点 / testid 一字不改，只换容器。 */}
                   <div className="flex gap-2 flex-wrap items-center pt-0.5">
-                    <button onClick={() => openPanel("config", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">配置</button>
-                    <button onClick={() => openPanel("usage", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">记录</button>
+                    <Button variant="bare" onClick={() => openPanel("config", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">配置</Button>
+                    <Button variant="bare" onClick={() => openPanel("usage", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">记录</Button>
                     <details className="text-xs" data-testid={`fleet-more-${d.slug}`}>
                       <summary className="cursor-pointer select-none px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-slate-500">
                         更多管理
                       </summary>
                       <div className="flex gap-2 flex-wrap mt-1.5">
-                        <button
+                        <Button variant="bare"
                           disabled={pauseUnknown || busy === `${d.slug}:${d.paused ? "resume" : "pause"}`}
                           onClick={() => { if (!pauseUnknown) manage(d.slug, d.paused ? "resume" : "pause"); }}
                           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-40"
                         >
                           {busy === `${d.slug}:${d.paused ? "resume" : "pause"}` ? "…" : pauseLabel(d.paused)}
-                        </button>
-                        {memoryLaneAvailable && <button onClick={() => openPanel("memory", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">记忆</button>}
-                        <button onClick={() => openPanel("allowance", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">额度</button>
-                        <button onClick={() => openPanel("embed", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">嵌入</button>
-                        <button onClick={() => openPanel("callers", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">允许清单</button>
+                        </Button>
+                        {memoryLaneAvailable && <Button variant="bare" onClick={() => openPanel("memory", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">记忆</Button>}
+                        <Button variant="bare" onClick={() => openPanel("allowance", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">额度</Button>
+                        <Button variant="bare" onClick={() => openPanel("embed", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">嵌入</Button>
+                        <Button variant="bare" onClick={() => openPanel("callers", d.slug)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">允许清单</Button>
                       </div>
                     </details>
                     <details className="text-[11px] text-slate-400 ml-auto self-center">
@@ -612,7 +615,7 @@ export function FleetView({ focusSlug } = {}) {
                 <div className="grid gap-3 sm:grid-cols-3 text-xs">
                   <label className="space-y-1">
                     <span className="text-slate-500">工作节奏（JSON 数组）{sourceBadge(cfg.data.config?.rhythm)}</span>
-                    <textarea
+                    <Textarea unstyled
                       value={cfgDraft.rhythm}
                       onChange={(e) => setCfgDraft((p) => ({ ...p, rhythm: e.target.value }))}
                       rows={3}
@@ -622,7 +625,7 @@ export function FleetView({ focusSlug } = {}) {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-500">回合预算（分钟）{sourceBadge(cfg.data.config?.budgetMinutes)}</span>
-                    <input
+                    <Input unstyled
                       value={cfgDraft.budget}
                       onChange={(e) => setCfgDraft((p) => ({ ...p, budget: e.target.value }))}
                       inputMode="numeric"
@@ -632,7 +635,7 @@ export function FleetView({ focusSlug } = {}) {
                   </label>
                   <label className="space-y-1">
                     <span className="text-slate-500">模型{sourceBadge(cfg.data.config?.model)}</span>
-                    <input
+                    <Input unstyled
                       value={cfgDraft.model}
                       onChange={(e) => setCfgDraft((p) => ({ ...p, model: e.target.value }))}
                       list={`lanes-${cfg.slug}`}
@@ -650,14 +653,14 @@ export function FleetView({ focusSlug } = {}) {
                   </label>
                 </div>
                 <div className="flex items-center gap-3">
-                  <button
+                  <Button variant="bare"
                     disabled={cfgBusy}
                     onClick={() => saveConfig(cfg.slug)}
                     className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
                   >
                     {cfgBusy ? "保存中…" : "保存"}
-                  </button>
-                  <button onClick={closePanel} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">收起</button>
+                  </Button>
+                  <Button variant="bare" onClick={closePanel} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">收起</Button>
                   {cfgNote && <span className="text-xs text-amber-600 dark:text-amber-400">{cfgNote}</span>}
                 </div>
               </div>
@@ -670,7 +673,7 @@ export function FleetView({ focusSlug } = {}) {
                   <div key={c.userId} className="flex items-center gap-3 text-xs">
                     <span className="font-mono">{c.userId}</span>
                     <span>{c.email}</span>
-                    <button onClick={() => removeCaller(callers.slug, c.userId)} className="ml-auto px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">移除</button>
+                    <Button variant="bare" onClick={() => removeCaller(callers.slug, c.userId)} className="ml-auto px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700">移除</Button>
                   </div>
                 ))}
                 <form
@@ -680,13 +683,13 @@ export function FleetView({ focusSlug } = {}) {
                   }}
                   className="flex gap-2"
                 >
-                  <input aria-label="调用者邮箱"
+                  <Input unstyled aria-label="调用者邮箱"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
                     placeholder="调用者邮箱（须已在计费面板登录过一次）"
                     className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   />
-                  <button className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs">添加</button>
+                  <Button variant="bare" className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs">添加</Button>
                 </form>
                 {alNote && <div className="text-xs text-amber-600 dark:text-amber-400">{alNote}</div>}
               </div>
@@ -707,13 +710,13 @@ export function FleetView({ focusSlug } = {}) {
                     <div className="flex items-center gap-2 flex-wrap">
                       <div className="flex gap-1">
                         {["", "L0", "L1", "L2"].map((l) => (
-                          <button
+                          <Button variant="bare"
                             key={l || "all"}
                             onClick={() => loadMemory(memory.slug, l)}
                             className={`px-2 py-0.5 rounded border text-xs ${memoryLayer === l ? "border-slate-900 dark:border-slate-100" : "border-slate-300 dark:border-slate-700"}`}
                           >
                             {l || "全部"}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     </div>
@@ -730,16 +733,16 @@ export function FleetView({ focusSlug } = {}) {
                               memoryArmed === it.path ? (
                                 <span className="flex gap-1 items-center">
                                   <span className="text-amber-600 dark:text-amber-400">确认遗忘？</span>
-                                  <button
+                                  <Button variant="bare"
                                     onClick={() => { forgetMemoryItem(memory.slug, it.path); setMemoryArmed(null); }}
                                     className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11px]"
                                   >
                                     确认
-                                  </button>
-                                  <button onClick={() => setMemoryArmed(null)} className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px]">取消</button>
+                                  </Button>
+                                  <Button variant="bare" onClick={() => setMemoryArmed(null)} className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px]">取消</Button>
                                 </span>
                               ) : (
-                                <button onClick={() => setMemoryArmed(it.path)} className="px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-[11px]">遗忘</button>
+                                <Button variant="bare" onClick={() => setMemoryArmed(it.path)} className="px-1.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-[11px]">遗忘</Button>
                               )
                             )}
                           </div>
@@ -815,16 +818,16 @@ export function FleetView({ focusSlug } = {}) {
                   }}
                   className="flex gap-2 items-center"
                 >
-                  <input aria-label="对话额度新上限（分钟，0=关闭）"
+                  <Input unstyled aria-label="对话额度新上限（分钟，0=关闭）"
                     value={alwDraft}
                     onChange={(e) => setAlwDraft(e.target.value)}
                     inputMode="numeric"
                     placeholder="新上限（分钟，0=关闭）"
                     className="w-48 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
                   />
-                  <button disabled={alwBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+                  <Button variant="bare" disabled={alwBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
                     {alwBusy ? "保存中…" : "保存"}
-                  </button>
+                  </Button>
                   {alwNote && <span className="text-xs text-amber-600 dark:text-amber-400">{alwNote}</span>}
                 </form>
                 <div className="text-[11px] text-slate-400">一次性限额：访客对话按分钟实扣你的部署计费键，扣完即止、随时可调。</div>
@@ -843,7 +846,7 @@ export function FleetView({ focusSlug } = {}) {
                 </label>
                 <div className="space-y-1">
                   <div className="text-xs text-slate-500">允许嵌入的网页源（每行一个，形如 https://lex.finddatatech.cloud）——匿名凭据只对这些源铸发。</div>
-                  <textarea
+                  <Textarea unstyled
                     value={embedDraft.origins}
                     onChange={(e) => setEmbedDraft((d) => ({ ...d, origins: e.target.value }))}
                     rows={3}
@@ -853,13 +856,13 @@ export function FleetView({ focusSlug } = {}) {
                   />
                 </div>
                 <div className="flex gap-2 items-center">
-                  <button
+                  <Button variant="bare"
                     disabled={embedBusy}
                     onClick={() => saveEmbed(embedS.slug)}
                     className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40"
                   >
                     {embedBusy ? "保存中…" : "保存"}
-                  </button>
+                  </Button>
                   {embedNote && <span className="text-xs text-amber-600 dark:text-amber-400">{embedNote}</span>}
                 </div>
                 <div className="space-y-1">

@@ -22,6 +22,8 @@ import {
   saveHistory,
   setOwnKey as persistOwnKey,
 } from "../chat-core.js";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 
 // Conversation persistence, stream dispatch, and the ask lane are SHARED with
 // the embed widget (chat-core.js) — this view keeps only its login shell, its
@@ -300,7 +302,7 @@ export function ChatView({ focusSlug } = {}) {
               你的问题会带过去：<span className="text-slate-700 dark:text-slate-200">{input}</span>
             </div>
           )}
-          <button
+          <Button variant="bare"
             onClick={() =>
               loginLogto({ gate: "chat", returnTo: window.location.hash || `#/chat/${encodeURIComponent(slug)}` }).catch((e) =>
                 alert(String(e?.message || e)),
@@ -309,7 +311,7 @@ export function ChatView({ focusSlug } = {}) {
             className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm"
           >
             使用寻数账号登录（Logto）
-          </button>
+          </Button>
         </div>
       ) : statusErr ? (
         <div className="rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 px-4 py-3 text-sm">
@@ -340,14 +342,14 @@ export function ChatView({ focusSlug } = {}) {
               主人池剩余 <b>{status.hostPoolRemaining ?? 0}</b> 分钟
             </span>
             {ownKeyMode ? (
-              <button onClick={dropOwnKey} className="underline hover:text-slate-900 dark:hover:text-slate-100">
+              <Button variant="bare" onClick={dropOwnKey} className="underline hover:text-slate-900 dark:hover:text-slate-100">
                 已用自己的键（点此切回免费额度）
-              </button>
+              </Button>
             ) : (
               ownKey && (
-                <button onClick={() => setOwnKeyMode(true)} className="underline hover:text-slate-900 dark:hover:text-slate-100">
+                <Button variant="bare" onClick={() => setOwnKeyMode(true)} className="underline hover:text-slate-900 dark:hover:text-slate-100">
                   用自己的键继续
-                </button>
+                </Button>
               )
             )}
           </div>
@@ -436,19 +438,19 @@ export function ChatView({ focusSlug } = {}) {
 
           {messages.length > 0 && (
             <div className="flex items-center gap-3 text-xs text-slate-500" data-testid="chat-history-tools">
-              <button onClick={exportHistory} data-testid="chat-history-export" className="underline hover:text-slate-900 dark:hover:text-slate-100">
+              <Button variant="bare" onClick={exportHistory} data-testid="chat-history-export" className="underline hover:text-slate-900 dark:hover:text-slate-100">
                 导出本机记录
-              </button>
+              </Button>
               {clearArmed ? (
                 <span className="flex items-center gap-1.5" data-testid="chat-history-clear-confirm">
                   <span className="text-rose-500">清空本机对话记录？</span>
-                  <button onClick={clearHistory} className="px-2 py-0.5 rounded bg-rose-600 text-white">确认清空</button>
-                  <button onClick={() => setClearArmed(false)} className="underline">取消</button>
+                  <Button variant="bare" onClick={clearHistory} className="px-2 py-0.5 rounded bg-rose-600 text-white">确认清空</Button>
+                  <Button variant="bare" onClick={() => setClearArmed(false)} className="underline">取消</Button>
                 </span>
               ) : (
-                <button onClick={clearHistory} data-testid="chat-history-clear" className="underline hover:text-rose-600">
+                <Button variant="bare" onClick={clearHistory} data-testid="chat-history-clear" className="underline hover:text-rose-600">
                   清空记录
-                </button>
+                </Button>
               )}
               <span className="text-slate-400">仅本机：换设备不同步，服务端不存内容。</span>
             </div>
@@ -464,14 +466,14 @@ export function ChatView({ focusSlug } = {}) {
                 }}
                 className="flex gap-2 pt-2"
               >
-                <input
+                <Input unstyled
                   type="password"
                   value={keyDraft}
                   onChange={(e) => setKeyDraft(e.target.value)}
                   placeholder="sk-…（只保存在本机浏览器）"
                   className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
                 />
-                <button className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">启用</button>
+                <Button variant="bare" className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">启用</Button>
               </form>
             </details>
           )}

@@ -13,6 +13,8 @@ import { MissionsView } from "./console/MissionsView.jsx";
 import { OpsView } from "./console/OpsView.jsx";
 import { DevicesView } from "./console/DevicesView.jsx";
 import { StatsView } from "./console/StatsView.jsx";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 
 const TABS = [
   ["fleet", "我的舰队"],
@@ -54,12 +56,12 @@ export function ConsoleView({ focusSlug } = {}) {
             {auth.notice}
           </div>
         )}
-        <button
+        <Button variant="bare"
           onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
           className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm"
         >
           使用寻数账号登录（Logto）
-        </button>
+        </Button>
         <p className="text-xs text-slate-500 dark:text-slate-400">
           只是来用 agent？去<a className="underline" href="#/catalog">目录</a>挑一个对话，或读<a className="underline" href="#/docs">对接文档</a>。
         </p>
@@ -73,14 +75,14 @@ export function ConsoleView({ focusSlug } = {}) {
             }}
             className="space-y-3 pt-2"
           >
-            <input
+            <Input unstyled
               type="password"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder="service token"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm"
             />
-            <button className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm">进入</button>
+            <Button variant="bare" className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm">进入</Button>
           </form>
         </details>
       </div>
@@ -95,7 +97,7 @@ export function ConsoleView({ focusSlug } = {}) {
         <h1 className="text-xl font-semibold">部署者控制台</h1>
         <div className="flex gap-1 ml-2" data-testid="console-tabs">
           {TABS.map(([key, label]) => (
-            <button
+            <Button variant="bare"
               key={key}
               onClick={() => setTab(key)}
               className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
@@ -106,7 +108,7 @@ export function ConsoleView({ focusSlug } = {}) {
               data-testid={`console-tab-${key}`}
             >
               {label}
-            </button>
+            </Button>
           ))}
         </div>
       </div>

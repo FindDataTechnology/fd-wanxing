@@ -1,0 +1,943 @@
+{
+  "pack": {
+    "id": "ds-migrate",
+    "version": "1.3.0"
+  },
+  "contract": {
+    "version": "0.9.0",
+    "hash": "3d32e8757ee66c74"
+  },
+  "files": {
+    "src/App.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 199 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 209 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 2,
+        "lines": 231
+      },
+      "keeps": [],
+      "bareDebt": 2,
+      "updatedAt": "2026-12-23T09:49:02.940Z",
+      "beforeHash": "144bf0a7787fae25",
+      "afterHash": "ade5c8b0569520e8",
+      "edits": 7,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.345Z"
+      }
+    },
+    "src/components/AskCard.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 75 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 105 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 134 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 144 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 4,
+        "lines": 156
+      },
+      "keeps": [],
+      "bareDebt": 4,
+      "updatedAt": "2026-12-23T09:49:02.951Z",
+      "beforeHash": "a66a345509ca74ec",
+      "afterHash": "108d919d3a1250d8",
+      "edits": 13,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/components/BundleDeployDialog.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 64 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 72 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 83 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 96 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 101 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 5,
+        "lines": 134
+      },
+      "keeps": [],
+      "bareDebt": 5,
+      "updatedAt": "2026-12-23T09:49:02.964Z",
+      "beforeHash": "f995ec1e133cb4f8",
+      "afterHash": "96862e99fdedb3e0",
+      "edits": 15,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/components/Drawer.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 30 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 43
+      },
+      "keeps": [],
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T09:49:02.978Z",
+      "beforeHash": "9952643c9cd85671",
+      "afterHash": "9b447e942a684df4",
+      "edits": 4,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/components/ui/button.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 3,
+        "lines": 67
+      },
+      "keeps": [
+        {
+          "at": "button（第 37 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        },
+        {
+          "at": "button（第 40 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        },
+        {
+          "at": "button（第 43 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.692Z"
+    },
+    "src/components/ui/input.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 44
+      },
+      "keeps": [
+        {
+          "at": "input（第 22 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.693Z"
+    },
+    "src/components/ui/select.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 39
+      },
+      "keeps": [
+        {
+          "at": "select（第 18 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.694Z"
+    },
+    "src/components/ui/textarea.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 42
+      },
+      "keeps": [
+        {
+          "at": "textarea（第 21 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.695Z"
+    },
+    "src/views/AgentDetailView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 309 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 485 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 518 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 532 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 4,
+        "lines": 546
+      },
+      "keeps": [],
+      "bareDebt": 4,
+      "updatedAt": "2026-12-23T09:49:03.008Z",
+      "beforeHash": "3f6ab93df6544f3e",
+      "afterHash": "f243c04d39aa9ee6",
+      "edits": 13,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/BundleView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 107 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 116
+      },
+      "keeps": [],
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T09:49:03.011Z",
+      "beforeHash": "0a5f16705a1ac609",
+      "afterHash": "83c7caed3b4b9f23",
+      "edits": 4,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/CatalogView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 264 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 277 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 300 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 310 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 317 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 325 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 335 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 389 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 397 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 9,
+        "lines": 409
+      },
+      "keeps": [],
+      "bareDebt": 9,
+      "updatedAt": "2026-12-23T09:49:03.023Z",
+      "beforeHash": "e2e9bd8583c47d15",
+      "afterHash": "379fa4c6ffa94e91",
+      "edits": 28,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/ChatView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 303 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 343 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 348 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 439 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 445 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 446 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 449 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 467 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 474 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 9,
+        "lines": 483
+      },
+      "keeps": [],
+      "bareDebt": 9,
+      "updatedAt": "2026-12-23T09:49:03.030Z",
+      "beforeHash": "40a6230ec4c173e1",
+      "afterHash": "40f37543f734b86d",
+      "edits": 28,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/CollectionsView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 31 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 43 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 49 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 54 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 59 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<textarea>第 74 行 → <Textarea unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 102 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 332 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 362 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 364 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 369 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 380 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 392 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 399 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 404 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 408 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 409 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 412 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 419 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 427 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 435 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 448 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 22,
+        "lines": 466
+      },
+      "keeps": [],
+      "bareDebt": 22,
+      "updatedAt": "2026-12-23T09:49:03.045Z",
+      "beforeHash": "66e2c06964a8de20",
+      "afterHash": "631f33d9362c9af3",
+      "edits": 65,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/ConsoleView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 57 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 76 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 83 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 98 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 4,
+        "lines": 128
+      },
+      "keeps": [],
+      "bareDebt": 4,
+      "updatedAt": "2026-12-23T09:49:03.047Z",
+      "beforeHash": "da9a872fefca9f07",
+      "afterHash": "91a0dd494089bdd0",
+      "edits": 13,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/DocsView.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 158
+      },
+      "keeps": [
+        {
+          "at": "table（第 137 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.724Z"
+    },
+    "src/views/EmbedView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 608 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 632 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 634 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 636 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 672 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 746 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 757 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 763 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 789 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 9,
+        "lines": 826
+      },
+      "keeps": [],
+      "bareDebt": 9,
+      "updatedAt": "2026-12-23T09:49:03.059Z",
+      "beforeHash": "f84f543721bea7d5",
+      "afterHash": "64fff575458cd501",
+      "edits": 28,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/IntroView.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 201
+      },
+      "keeps": [
+        {
+          "at": "table（第 122 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.733Z"
+    },
+    "src/views/console/DeployWizard.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 689
+      },
+      "keeps": [
+        {
+          "at": "input type=\"checkbox\"（第 464 行）",
+          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.743Z",
+      "beforeHash": "0acd5fe065ec9b55",
+      "afterHash": "1bdacef009338222",
+      "edits": 86,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/console/DevicesView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 79 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 128 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 2,
+        "lines": 144
+      },
+      "keeps": [],
+      "bareDebt": 2,
+      "updatedAt": "2026-12-23T09:49:03.080Z",
+      "beforeHash": "263c34932090d654",
+      "afterHash": "3ca0be4c32bde7a2",
+      "edits": 7,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/console/FleetView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 2,
+        "lines": 932
+      },
+      "keeps": [
+        {
+          "at": "table（第 772 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        },
+        {
+          "at": "input type=\"checkbox\"（第 839 行）",
+          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.756Z",
+      "beforeHash": "cf7958722fd15323",
+      "afterHash": "ee9621b0e9aff2ae",
+      "edits": 66,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/console/MissionsView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 101 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 108 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 114 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 121 行 → <Input unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<select>第 128 行 → <Select unstyled>"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 136 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 158 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 161 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 162 行 → <Button variant=\"bare\">"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<button>第 163 行 → <Button variant=\"bare\">"
+        }
+      ],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 10,
+        "lines": 202
+      },
+      "keeps": [],
+      "bareDebt": 10,
+      "updatedAt": "2026-12-23T09:49:03.098Z",
+      "beforeHash": "d194a6186a6e757b",
+      "afterHash": "8cdd710315e2a00e",
+      "edits": 29,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/console/OpsView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 2,
+        "lines": 922
+      },
+      "keeps": [
+        {
+          "at": "table（第 696 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        },
+        {
+          "at": "input type=\"checkbox\"（第 899 行）",
+          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.764Z",
+      "beforeHash": "f87bfaa17dc91357",
+      "afterHash": "46661133d3063b96",
+      "edits": 44,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    },
+    "src/views/console/StatsView.jsx": {
+      "status": "verified",
+      "attempts": 1,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 4,
+        "lines": 599
+      },
+      "keeps": [
+        {
+          "at": "table（第 320 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        },
+        {
+          "at": "table（第 495 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        },
+        {
+          "at": "table（第 530 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        },
+        {
+          "at": "table（第 559 行）",
+          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T09:50:19.768Z",
+      "beforeHash": "a6085ab54800dfe7",
+      "afterHash": "4b196b7aadef0ffa",
+      "edits": 24,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T09:58:56.346Z"
+      }
+    }
+  },
+  "rounds": [
+    {
+      "at": "2026-12-23T09:48:59.683Z",
+      "command": "plan --lane native",
+      "files": 17,
+      "mappable": 17
+    },
+    {
+      "at": "2026-12-23T09:49:03.123Z",
+      "command": "migrate --lane native",
+      "files": 17
+    },
+    {
+      "at": "2026-12-23T09:49:05.799Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T09:49:20.887Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T09:49:34.803Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T09:50:19.777Z",
+      "command": "plan --lane native",
+      "files": 0,
+      "mappable": 0
+    },
+    {
+      "at": "2026-12-23T09:50:59.220Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T09:58:56.346Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    }
+  ]
+}

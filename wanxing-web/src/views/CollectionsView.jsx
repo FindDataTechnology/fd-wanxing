@@ -6,6 +6,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { authFetch, loginLogto, useAuth } from "../auth.js";
 import { BundleDeployDialog } from "../components/BundleDeployDialog.jsx";
+import { Textarea } from "../components/ui/textarea";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
+import { Select } from "../components/ui/select";
 
 const RHYTHM_PRESETS = [
   { key: "", label: "不设（声明默认）" },
@@ -28,7 +32,7 @@ const EntryRow = ({ entry, agentsFor, onChange, onRemove }) => {
         {entry.category && <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{entry.category}</span>}
         {entry.featured && <span className="text-amber-500">★</span>}
         {entry.inService && <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-400 dark:bg-slate-800">在役</span>}
-        <select
+        <Select unstyled
           value={entry.agentId ?? ""}
           onChange={(e) => onChange({ ...entry, agentId: e.target.value || undefined })}
           className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
@@ -36,27 +40,27 @@ const EntryRow = ({ entry, agentsFor, onChange, onRemove }) => {
         >
           <option value="">全部 serving agent</option>
           {(agents ?? []).map((a) => <option key={a.id} value={a.id}>{a.name ?? a.id}</option>)}
-        </select>
+        </Select>
         {entry.agentId && (
           <span className="text-[11px] text-slate-400">{(agents ?? []).find((a) => a.id === entry.agentId)?.modelWhitelist?.join(" · ") ?? "模型域：按计费键车道"}</span>
         )}
-        <button onClick={onRemove} className="ml-auto px-2 py-0.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs">移除</button>
+        <Button variant="bare" onClick={onRemove} className="ml-auto px-2 py-0.5 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs">移除</Button>
       </div>
       {entry.agentId && (
         <div className="grid gap-2 sm:grid-cols-3 text-xs">
           <label className="space-y-0.5">
             <span className="text-slate-500">建议模型</span>
-            <input value={sc.model ?? ""} onChange={(e) => setSc({ model: e.target.value || undefined })} placeholder="留空=声明默认"
+            <Input unstyled value={sc.model ?? ""} onChange={(e) => setSc({ model: e.target.value || undefined })} placeholder="留空=声明默认"
               className={`${inputCls} w-full`} data-testid={`entry-model-${entry.packId}`} />
           </label>
           <label className="space-y-0.5">
             <span className="text-slate-500">建议预算（分钟）</span>
-            <input value={sc.budgetMinutes ?? ""} onChange={(e) => setSc({ budgetMinutes: e.target.value === "" ? undefined : Number(e.target.value) })} inputMode="numeric" placeholder="1–120"
+            <Input unstyled value={sc.budgetMinutes ?? ""} onChange={(e) => setSc({ budgetMinutes: e.target.value === "" ? undefined : Number(e.target.value) })} inputMode="numeric" placeholder="1–120"
               className={`${inputCls} w-full`} data-testid={`entry-budget-${entry.packId}`} />
           </label>
           <label className="space-y-0.5">
             <span className="text-slate-500">建议节奏</span>
-            <select
+            <Select unstyled
               value={rhythmKey}
               onChange={(e) => {
                 const key = e.target.value;
@@ -66,12 +70,12 @@ const EntryRow = ({ entry, agentsFor, onChange, onRemove }) => {
               data-testid={`entry-rhythm-${entry.packId}`}
             >
               {RHYTHM_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
-            </select>
+            </Select>
           </label>
         </div>
       )}
       {entry.agentId && rhythmKey === "custom" && (
-        <textarea
+        <Textarea unstyled
           value={JSON.stringify(sc.rhythm ?? [])}
           onChange={(e) => {
             try { onChange({ ...entry, suggestedConfig: { ...sc, rhythm: JSON.parse(e.target.value) } }); } catch { /* 暂存非法 JSON——保存时后端拒 */ }
@@ -99,7 +103,7 @@ export function PublicCollections({ pub, pubErr, onRetry }) {
       {pubErr && (
         <div className="rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 px-4 py-3 text-sm" data-testid="public-collections-error">
           公开套装读取失败（{pubErr}）——这不是「没有公开套装」，请稍后再试。
-          <button onClick={onRetry} className="underline ml-1">重试</button>
+          <Button variant="bare" onClick={onRetry} className="underline ml-1">重试</Button>
         </div>
       )}
       {pub !== null && !pubErr && rows.length === 0 && (
@@ -329,10 +333,10 @@ export function CollectionsView() {
             <li>· 给每个条目预设模型、预算与节奏</li>
             <li>· 把公开集合分享成部署链接</li>
           </ul>
-          <button onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
+          <Button variant="bare" onClick={() => loginLogto().catch((e) => alert(String(e?.message || e)))}
             className="w-full px-3 py-2.5 rounded-lg bg-accent text-white text-sm">
             使用寻数账号登录（Logto）
-          </button>
+          </Button>
         </div>
         <p className="text-xs text-slate-500 dark:text-slate-400">
           只是来用 agent？去<a className="underline" href="#/catalog">目录</a>挑一个对话，或读<a className="underline" href="#/docs">对接文档</a>。
@@ -359,16 +363,16 @@ export function CollectionsView() {
       {!detail && (
         <>
           <form onSubmit={create} className="flex gap-2 items-center flex-wrap text-xs">
-            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="集合名（如：研究流水线）"
+            <Input unstyled value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="集合名（如：研究流水线）"
               className="flex-1 min-w-48 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" data-testid="collection-name-input" />
-            <select value={draft.visibility} onChange={(e) => setDraft({ ...draft, visibility: e.target.value })}
+            <Select unstyled value={draft.visibility} onChange={(e) => setDraft({ ...draft, visibility: e.target.value })}
               className="px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
               <option value="private">私有（组织分组）</option>
               <option value="public">公开（可部署套装）</option>
-            </select>
-            <button disabled={busy || !draft.name.trim()} className="px-3 py-2 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+            </Select>
+            <Button variant="bare" disabled={busy || !draft.name.trim()} className="px-3 py-2 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
               新建集合
-            </button>
+            </Button>
           </form>
           {note && <div className="text-xs text-amber-600 dark:text-amber-400">{note}</div>}
           {list && (
@@ -377,7 +381,7 @@ export function CollectionsView() {
               {list.collections.map((c) => (
                 <div key={c.id} className="flex gap-2 items-center text-xs">
                   <span className={`px-1.5 py-0.5 rounded font-mono ${c.visibility === "public" ? "bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800"}`}>{c.visibility === "public" ? "套装" : "私有"}</span>
-                  <button onClick={() => openDetail(c.id)} className="text-left hover:underline">{c.name}</button>
+                  <Button variant="bare" onClick={() => openDetail(c.id)} className="text-left hover:underline">{c.name}</Button>
                   <span className="text-slate-400">{c.entries} 条 · {new Date(c.updatedAt).toLocaleString("zh-CN", { hour12: false })}</span>
                 </div>
               ))}
@@ -389,34 +393,34 @@ export function CollectionsView() {
       {detail && (
         <div className="space-y-4" data-testid="collection-detail">
           <div className="flex gap-2 items-center flex-wrap">
-            <input
+            <Input unstyled
               value={detail.name}
               onChange={(e) => setDetail({ ...detail, name: e.target.value })}
               onBlur={(e) => e.target.value.trim() && saveMeta({ name: e.target.value.trim() })}
               className="text-base font-semibold bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-slate-400 outline-none"
               data-testid="collection-title"
             />
-            <select value={detail.visibility} onChange={(e) => saveMeta({ visibility: e.target.value })}
+            <Select unstyled value={detail.visibility} onChange={(e) => saveMeta({ visibility: e.target.value })}
               className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
               <option value="private">私有（组织分组）</option>
               <option value="public">公开（可部署套装）</option>
-            </select>
-            <button onClick={() => { setDetail(null); setNote(""); }} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">← 返回列表</button>
+            </Select>
+            <Button variant="bare" onClick={() => { setDetail(null); setNote(""); }} className="ml-auto px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">← 返回列表</Button>
             {delArmed ? (
               <span className="flex items-center gap-1" data-testid="collection-delete-confirm">
                 <span className="text-xs text-rose-500">确认删除「{detail.name}」？</span>
-                <button onClick={remove} disabled={delBusy} className="px-2 py-1 rounded bg-rose-600 text-white text-xs disabled:opacity-40">{delBusy ? "删除中…" : "确认删除"}</button>
-                <button onClick={() => setDelArmed(false)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">取消</button>
+                <Button variant="bare" onClick={remove} disabled={delBusy} className="px-2 py-1 rounded bg-rose-600 text-white text-xs disabled:opacity-40">{delBusy ? "删除中…" : "确认删除"}</Button>
+                <Button variant="bare" onClick={() => setDelArmed(false)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs">取消</Button>
               </span>
             ) : (
-              <button onClick={remove} data-testid="collection-delete" className="px-2 py-1 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs">删除集合</button>
+              <Button variant="bare" onClick={remove} data-testid="collection-delete" className="px-2 py-1 rounded border border-rose-300 text-rose-600 dark:text-rose-300 text-xs">删除集合</Button>
             )}
           </div>
           {shareUrl && (
             <div className="flex gap-2 items-center text-xs" data-testid="collection-share">
               <span className="text-slate-500">分享链接：</span>
               <code className="truncate flex-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded">{shareUrl}</code>
-              <button onClick={() => navigator.clipboard?.writeText(shareUrl)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700">复制</button>
+              <Button variant="bare" onClick={() => navigator.clipboard?.writeText(shareUrl)} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700">复制</Button>
               <a href={`#/bundle/${detail.id}`} target="_blank" rel="noreferrer" className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700">打开</a>
             </div>
           )}
@@ -424,15 +428,15 @@ export function CollectionsView() {
           <div className="space-y-2">
             <div className="flex gap-2 items-center flex-wrap text-xs">
               <span className="font-semibold">条目（{entryDraft.length}/20）</span>
-              <select value={pickerId} onChange={(e) => setPickerId(e.target.value)}
+              <Select unstyled value={pickerId} onChange={(e) => setPickerId(e.target.value)}
                 className="flex-1 min-w-56 px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 data-testid="entry-picker">
                 <option value="">+ 从我的 pack / 目录添加…</option>
                 {pickerOptions.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}（v{p.version}{p.deployed ? " · 在役" : ""}）</option>
                 ))}
-              </select>
-              <button onClick={addFromPicker} disabled={!pickerId} className="px-2 py-1 rounded bg-accent text-white text-xs disabled:opacity-40">添加</button>
+              </Select>
+              <Button variant="bare" onClick={addFromPicker} disabled={!pickerId} className="px-2 py-1 rounded bg-accent text-white text-xs disabled:opacity-40">添加</Button>
             </div>
             {entryDraft.length === 0 && <div className="text-xs text-slate-500">空集合——从上方添加 pack 引用。</div>}
             {entryDraft.map((entry, i) => (
@@ -445,9 +449,9 @@ export function CollectionsView() {
               />
             ))}
             <div className="flex gap-2 items-center">
-              <button disabled={busy} onClick={saveEntries} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+              <Button variant="bare" disabled={busy} onClick={saveEntries} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
                 {busy ? "保存中…" : "保存条目"}
-              </button>
+              </Button>
               {note && <span className="text-xs text-amber-600 dark:text-amber-400" data-testid="collection-note">{note}</span>}
             </div>
           </div>

@@ -7,6 +7,7 @@ import { loginLogto, useAuth } from "../auth.js";
 import { categoryLabel } from "../labels.js";
 import { BundleDeployDialog } from "../components/BundleDeployDialog.jsx";
 import { SkeletonCards } from "../components/Skeleton.jsx";
+import { Button } from "../components/ui/button";
 
 // 套装条目行（public-collection-discovery 收尾）：pack 人读名缺失时（对服务
 // 凭据不可见/已下架）不把原始 packId 当名字甩给访客，原值只留在 title 里备查。
@@ -104,10 +105,10 @@ export function BundleView({ focusSlug: focusId } = {}) {
       ) : (
         <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4 text-center space-y-2" data-testid="bundle-login-prompt">
           <div className="text-sm text-slate-500">登录后可用你自己的计费键一键部署整个套装。</div>
-          <button onClick={() => loginLogto({ returnTo: `#/bundle/${c.id}` }).catch((e) => alert(String(e?.message || e)))}
+          <Button variant="bare" onClick={() => loginLogto({ returnTo: `#/bundle/${c.id}` }).catch((e) => alert(String(e?.message || e)))}
             className="px-3 py-2 rounded-lg bg-accent text-white text-sm">
             使用寻数账号登录（Logto）
-          </button>
+          </Button>
         </div>
       )}
     </div>

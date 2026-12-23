@@ -1,0 +1,10 @@
+{
+  "alias": {
+    "@": "src"
+  },
+  "gates": {
+    "typecheck": null,
+    "lint": null
+  },
+  "nativeImport": "relative"
+}

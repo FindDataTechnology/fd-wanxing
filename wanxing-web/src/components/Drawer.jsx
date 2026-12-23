@@ -2,6 +2,7 @@
 // open over the deployments list instead of stacking below the cards — one at
 // a time, closable by the X button, Escape, or the overlay click.
 import { useEffect, useRef } from "react";
+import { Button } from "./ui/button";
 
 export function Drawer({ title, onClose, children, testid }) {
   const panelRef = useRef(null);
@@ -27,13 +28,13 @@ export function Drawer({ title, onClose, children, testid }) {
       >
         <div className="sticky top-0 flex items-center gap-3 px-4 py-3 bg-white/95 dark:bg-slate-950/95 border-b border-slate-200 dark:border-slate-800 backdrop-blur">
           <div className="min-w-0 flex-1">{title}</div>
-          <button
+          <Button variant="bare"
             onClick={onClose}
             aria-label="关闭面板"
             className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs shrink-0"
           >
             ✕
-          </button>
+          </Button>
         </div>
         <div className="px-4 py-4">{children}</div>
       </div>

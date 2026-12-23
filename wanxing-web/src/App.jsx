@@ -16,6 +16,7 @@ import { LineLadder } from "./components/LineLadder.jsx";
 import { SiteMark } from "./components/SiteMark.jsx";
 import { StatusStrip } from "./components/StatusStrip.jsx";
 import { loginLogto, signOut, useAuth } from "./auth.js";
+import { Button } from "./components/ui/button";
 
 // polish-wanxing-console: the authenticated-heavy views code-split — the
 // initial bundle (intro landing, catalog, docs, embed) excludes their code.
@@ -196,22 +197,22 @@ export function App() {
             {auth.signedIn ? (
               tab("#/console", "控制台")
             ) : (
-              <button
+              <Button variant="bare"
                 onClick={onLogin}
                 className="px-3 py-1.5 rounded-md text-sm transition-colors hover:bg-slate-200 dark:hover:bg-slate-800"
               >
                 登录
-              </button>
+              </Button>
             )}
             {auth.signedIn && (
               <span className="ml-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                 {auth.email && <span className="hidden sm:inline">{auth.email}</span>}
-                <button
+                <Button variant="bare"
                   onClick={() => void signOut()}
                   className="underline hover:text-slate-900 dark:hover:text-slate-100"
                 >
                   退出
-                </button>
+                </Button>
               </span>
             )}
           </nav>

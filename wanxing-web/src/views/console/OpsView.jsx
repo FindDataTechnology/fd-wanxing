@@ -8,6 +8,8 @@ import { useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
 import { fmtAgo, fmtMs, planRequestBadge, fmtSpan, healthCauseLabel } from "./shared.jsx";
 import { SkeletonLines, SkeletonCards } from "../../components/Skeleton.jsx";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
 
 const fmtWhen = (ms) => (ms ? new Date(Number(ms)).toLocaleString("zh-CN", { hour12: false }) : "");
 
@@ -573,13 +575,13 @@ export function OpsView() {
           }}
           className="flex gap-2"
         >
-          <input aria-label="agent slug"
+          <Input unstyled aria-label="agent slug"
             value={agent}
             onChange={(e) => setAgent(e.target.value)}
             placeholder="agent slug（见目录页，如 packs-xxxx-agent）"
             className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm font-mono"
           />
-          <button className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm">查询</button>
+          <Button variant="bare" className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-sm">查询</Button>
         </form>
         {tlErr && <div className="text-sm text-amber-600 dark:text-amber-400">时间线读取失败（{tlErr}）</div>}
         {timeline && (
@@ -620,7 +622,7 @@ export function OpsView() {
               <span>申请 <b>{r.limitMinutes}</b> 分钟</span>
               {r.note ? <span className="text-slate-400">「{r.note}」</span> : null}
               <span className="text-slate-400">{fmtWhen(r.createdAt)}</span>
-              <input aria-label="审批备注（可选）"
+              <Input unstyled aria-label="审批备注（可选）"
                 value={qNotes[r.ref] ?? ""}
                 onChange={(e) => setQNotes({ ...qNotes, [r.ref]: e.target.value })}
                 maxLength={200}
@@ -628,22 +630,22 @@ export function OpsView() {
                 className={`w-40 ${qInputCls}`}
                 data-testid="plan-request-decide-note"
               />
-              <button
+              <Button variant="bare"
                 disabled={qBusy === r.ref}
                 onClick={() => decideRequest(r.ref, "approved")}
                 className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white disabled:opacity-40"
                 data-testid="plan-request-approve"
               >
                 {qBusy === r.ref ? "处理中…" : "批准"}
-              </button>
-              <button
+              </Button>
+              <Button variant="bare"
                 disabled={qBusy === r.ref}
                 onClick={() => decideRequest(r.ref, "rejected")}
                 className="px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-40"
                 data-testid="plan-request-reject"
               >
                 驳回
-              </button>
+              </Button>
             </div>
           ))}
           {decidedRows.length > 0 && (
@@ -671,21 +673,21 @@ export function OpsView() {
           <h3 className="font-semibold">自动铸键 · 生命周期</h3>
           <div className="text-[11px] text-slate-400">按部署者邮箱列出其词元 key；部署流程铸出的键名为 <code className="font-mono">wanxing:&lt;pack&gt;:&lt;agent&gt;</code>。删除不可撤销。</div>
           <div className="flex gap-2 items-center flex-wrap text-xs">
-            <input aria-label="部署者邮箱"
+            <Input unstyled aria-label="部署者邮箱"
               value={keyEmail}
               onChange={(e) => setKeyEmail(e.target.value)}
               placeholder="deployer@example.com"
               className={`w-64 ${qInputCls}`}
               data-testid="ops-keys-email"
             />
-            <button
+            <Button variant="bare"
               disabled={keyBusy || !keyEmail.trim()}
               onClick={() => void loadKeys()}
               className="px-2.5 py-1 rounded-lg bg-accent text-white disabled:opacity-40"
               data-testid="ops-keys-load"
             >
               {keyBusy ? "读取中…" : "列出"}
-            </button>
+            </Button>
             {keyErr && <span className="text-amber-600 dark:text-amber-400" data-testid="ops-keys-error">{keyErr}</span>}
           </div>
           {keys && keys.length === 0 && <div className="text-xs text-slate-400">该账号没有 key。</div>}
@@ -712,14 +714,14 @@ export function OpsView() {
                       </td>
                       <td className="py-1 pr-3 text-slate-400">{fmtWhen(k.createdAt)}</td>
                       <td className="py-1 text-right">
-                        <button
+                        <Button variant="bare"
                           disabled={keyBusy}
                           onClick={() => void deleteKey(k)}
                           className="px-2 py-0.5 rounded border border-rose-300 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-40"
                           data-testid={`ops-key-delete-${k.id}`}
                         >
                           删除
-                        </button>
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -770,28 +772,28 @@ export function OpsView() {
           <h3 className="font-semibold">套餐管理 · ops</h3>
           {planErr && <div className="text-xs text-amber-600 dark:text-amber-400">{planErr}</div>}
           <form onSubmit={savePlan} className="flex gap-2 items-center flex-wrap">
-            <input aria-label="调用者邮箱"
+            <Input unstyled aria-label="调用者邮箱"
               value={planDraft.email}
               onChange={(e) => setPlanDraft({ ...planDraft, email: e.target.value })}
               placeholder="调用者邮箱（sub2api 账户）"
               className="w-56 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
             />
-            <input aria-label="分钟上限"
+            <Input unstyled aria-label="分钟上限"
               value={planDraft.limit}
               onChange={(e) => setPlanDraft({ ...planDraft, limit: e.target.value })}
               inputMode="numeric"
               placeholder="分钟上限"
               className="w-28 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
             />
-            <input aria-label="备注（可选）"
+            <Input unstyled aria-label="备注（可选）"
               value={planDraft.note}
               onChange={(e) => setPlanDraft({ ...planDraft, note: e.target.value })}
               placeholder="备注（可选）"
               className="w-40 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
             />
-            <button disabled={planBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+            <Button variant="bare" disabled={planBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
               {planBusy ? "保存中…" : "发放/调整"}
-            </button>
+            </Button>
           </form>
           {plans && (plans.plans ?? []).length > 0 && (
             <div className="text-xs space-y-1" data-testid="plans-list">
@@ -854,7 +856,7 @@ export function OpsView() {
                       缺口 · 匿名未开
                     </span>
                   )}
-                  <button
+                  <Button variant="bare"
                     onClick={() => unbindLine(b.line)}
                     disabled={lineBusy}
                     className={`ml-auto px-2 py-1 rounded border text-xs disabled:opacity-40 ${
@@ -865,7 +867,7 @@ export function OpsView() {
                     data-testid={`line-unbind-${b.line}`}
                   >
                     {unbindArm === b.line ? "确认解绑？" : "解绑"}
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -875,19 +877,19 @@ export function OpsView() {
           )}
 
           <form onSubmit={saveLineBinding} className="flex gap-2 items-center flex-wrap pt-1 border-t border-slate-200 dark:border-slate-800">
-            <input aria-label="线 id"
+            <Input unstyled aria-label="线 id"
               value={lineDraft.line}
               onChange={(e) => setLineDraft({ ...lineDraft, line: e.target.value })}
               placeholder="线 id（如 lex）"
               className="w-32 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
             />
-            <input aria-label="部署 slug"
+            <Input unstyled aria-label="部署 slug"
               value={lineDraft.agentSlug}
               onChange={(e) => setLineDraft({ ...lineDraft, agentSlug: e.target.value })}
               placeholder="公开部署 slug"
               className="w-80 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
             />
-            <input aria-label="线配色"
+            <Input unstyled aria-label="线配色"
               value={lineDraft.accent}
               onChange={(e) => setLineDraft({ ...lineDraft, accent: e.target.value })}
               placeholder="#1d4ed8（可选）"
@@ -902,9 +904,9 @@ export function OpsView() {
               />
               意图允许匿名
             </label>
-            <button disabled={lineBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
+            <Button variant="bare" disabled={lineBusy} className="px-3 py-1.5 rounded-lg bg-accent text-white text-xs disabled:opacity-40">
               {lineBusy ? "保存中…" : "绑定/更新"}
-            </button>
+            </Button>
           </form>
 
           <div className="text-[11px] text-slate-400">

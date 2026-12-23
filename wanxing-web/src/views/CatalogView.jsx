@@ -9,6 +9,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { factOf, badgeFor } from "../status-facts.js";
 import { categoryLabel } from "../labels.js";
+import { Input } from "../components/ui/input";
+import { Button } from "../components/ui/button";
 
 const PAGE_SIZE = 12;
 
@@ -261,26 +263,26 @@ export function CatalogView() {
               {seg.items.length} / {seg.members} 在本页 · 默认 {defaults} · 可选 {optionals}
             </span>
             {cluster?.id !== seg.id && (
-              <button
+              <Button variant="bare"
                 onClick={() => pickCluster(seg.id, seg.name)}
                 data-testid={`cluster-filter-${seg.id}`}
                 className="text-xs underline text-violet-700 dark:text-violet-300"
               >
                 只看这个集群
-              </button>
+              </Button>
             )}
           </div>
           {seg.url ? (
             <div className="flex items-center gap-2 mb-2 text-xs" data-testid={`cluster-endpoint-${seg.id}`}>
               <a href="#/docs" className="text-violet-700 dark:text-violet-300 underline">集群调用</a>
               <code className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-900 font-mono break-all">{seg.url}</code>
-              <button
+              <Button variant="bare"
                 onClick={() => navigator.clipboard?.writeText(seg.url)}
                 data-testid={`cluster-copy-${seg.id}`}
                 className="px-1.5 py-0.5 rounded border border-violet-300 dark:border-violet-700 text-violet-700 dark:text-violet-300"
               >
                 复制
-              </button>
+              </Button>
             </div>
           ) : (
             <div className="mb-2 text-xs text-slate-400">尚不可整体调用——至少需要一个默认成员在役。</div>
@@ -297,7 +299,7 @@ export function CatalogView() {
         调用键持有者可经 A2A 协议直接对话任一公开 agent——如何开始见<a className="underline" href="#/docs">文档</a>。
       </p>
       <div className="flex items-center gap-3 mb-3">
-        <input
+        <Input unstyled
           value={qInput}
           onChange={(e) => setQInput(e.target.value)}
           placeholder="搜索全目录：名称 / 描述 / slug / 标签"
@@ -307,39 +309,39 @@ export function CatalogView() {
         <span className="text-sm text-slate-500" data-testid="catalog-total">{loading ? "读取中…" : `共 ${total} 个`}</span>
       </div>
       <div className="flex flex-wrap items-center gap-2 mb-4" data-testid="catalog-chips">
-        <button
+        <Button variant="bare"
           onClick={() => pickCategory("")}
           className={`text-xs px-2.5 py-1 rounded-full border ${!category && !featured && !cluster ? "bg-accent text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400"}`}
           data-testid="chip-all"
         >
           全部{facets ? ` ${facets.total}` : ""}
-        </button>
-        <button
+        </Button>
+        <Button variant="bare"
           onClick={pickFeatured}
           className={`text-xs px-2.5 py-1 rounded-full border ${featured ? "bg-amber-500 text-white border-transparent" : "border-amber-300 dark:border-amber-700 text-amber-700 dark:text-amber-300"}`}
           data-testid="chip-featured"
         >
           ★ 精选{facets ? ` ${facets.featured}` : ""}
-        </button>
+        </Button>
         {(facets?.categories ?? []).map((c) => (
-          <button
+          <Button variant="bare"
             key={c.name}
             onClick={() => pickCategory(category === c.name ? "" : c.name)}
             className={`text-xs px-2.5 py-1 rounded-full border ${category === c.name ? "bg-sky-600 text-white border-transparent" : "border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400"}`}
             data-testid={`chip-${c.name}`}
           >
             {categoryLabel(c.name)} {c.count}
-          </button>
+          </Button>
         ))}
         {cluster && (
-          <button
+          <Button variant="bare"
             onClick={() => pickCluster(null)}
             className="text-xs px-2.5 py-1 rounded-full border bg-violet-600 text-white border-transparent"
             data-testid="chip-cluster"
             title="清除集群筛选"
           >
             集群：{cluster.name} ×
-          </button>
+          </Button>
         )}
         {!cluster && facets?.clusters > 0 && (
           <span className="text-xs text-slate-400" data-testid="facets-clusters">含 {facets.clusters} 个集群</span>
@@ -386,21 +388,21 @@ export function CatalogView() {
 
       {pages > 1 && (
         <div className="flex items-center justify-center gap-3 mt-6 text-sm">
-          <button
+          <Button variant="bare"
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 disabled:opacity-40"
           >
             上一页
-          </button>
+          </Button>
           <span className="text-slate-500">第 {page} / {pages} 页</span>
-          <button
+          <Button variant="bare"
             disabled={page >= pages}
             onClick={() => setPage((p) => p + 1)}
             className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 disabled:opacity-40"
           >
             下一页
-          </button>
+          </Button>
         </div>
       )}
     </div>
