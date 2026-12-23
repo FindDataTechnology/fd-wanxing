@@ -11,6 +11,7 @@ import { SkeletonLines, SkeletonCards } from "../../components/Skeleton.jsx";
 import { Button } from "../../components/ui/button"
 import { Input } from "../../components/ui/input";;
 import { Checkbox } from "../../components/ui/checkbox";
+import { Table } from "../../components/ui/table";
 
 const fmtWhen = (ms) => (ms ? new Date(Number(ms)).toLocaleString("zh-CN", { hour12: false }) : "");
 
@@ -694,7 +695,7 @@ export function OpsView() {
           {keys && keys.length === 0 && <div className="text-xs text-slate-400">该账号没有 key。</div>}
           {keys && keys.length > 0 && (
             <div className="overflow-x-auto">
-              <table className="w-full text-xs" data-testid="ops-keys-table">
+              <Table unstyled className="w-full text-xs" data-testid="ops-keys-table">
                 <thead>
                   <tr className="text-left text-slate-500 border-b border-slate-200 dark:border-slate-800">
                     <th className="py-1 pr-3">id</th>
@@ -727,7 +728,7 @@ export function OpsView() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </Table>
             </div>
           )}
         </div>

@@ -11,6 +11,7 @@ import { DailyChart } from "../../components/DailyChart.jsx";
 import { planRequestBadge } from "./shared.jsx";
 import { Input } from "../../components/ui/input";
 import { Button } from "../../components/ui/button";
+import { Table } from "../../components/ui/table";
 
 const DAY_CHOICES = [1, 7, 30, 90];
 const PAGE_SIZE = 10;
@@ -317,7 +318,7 @@ function ResourceBillCard() {
         <div className="text-xs text-slate-400">尚无资源读数。</div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-xs" data-testid="resource-bill-table">
+          <Table unstyled className="w-full text-xs" data-testid="resource-bill-table">
             <thead>
               <tr className="text-left text-slate-500 border-b border-slate-200 dark:border-slate-800">
                 <th className="py-1 pr-3">agent</th>
@@ -342,7 +343,7 @@ function ResourceBillCard() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </Table>
         </div>
       )}
     </div>
@@ -492,7 +493,7 @@ export function StatsView() {
               layout. Under auto layout they track content even when every cell
               truncates (measured: 口径 came out 195px vs 188px for two value
               lengths), which leaves headers and rows misaligned. */}
-          <table className="w-full min-w-[34rem] table-fixed text-sm tabular-nums" data-testid="stats-by-agent">
+          <Table unstyled className="w-full min-w-[34rem] table-fixed text-sm tabular-nums" data-testid="stats-by-agent">
             <colgroup>
               <col className="w-[38%]" /><col className="w-[22%]" /><col className="w-[6rem]" /><col className="w-[4.5rem]" /><col className="w-[5.5rem]" />
             </colgroup>
@@ -520,14 +521,14 @@ export function StatsView() {
                 <tr><td colSpan={5} className="py-2 text-slate-400">窗口内无数据</td></tr>
               )}
             </tbody>
-          </table>
+          </Table>
           </div>
           <Pager page={agentPage} setPage={setAgentPage} total={agentRows.length} testid="stats-by-agent" />
         </div>
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
           <div className="text-xs font-semibold text-slate-500 mb-2">按模型</div>
           <div className="overflow-x-auto">
-          <table className="w-full min-w-[26rem] table-fixed text-sm tabular-nums" data-testid="stats-by-model">
+          <Table unstyled className="w-full min-w-[26rem] table-fixed text-sm tabular-nums" data-testid="stats-by-model">
             <colgroup>
               <col className="w-[44%]" /><col className="w-[6.5rem]" /><col className="w-[4.5rem]" /><col className="w-[5.5rem]" />
             </colgroup>
@@ -549,14 +550,14 @@ export function StatsView() {
                 <tr><td colSpan={4} className="py-2 text-slate-400">窗口内无数据</td></tr>
               )}
             </tbody>
-          </table>
+          </Table>
           </div>
           <Pager page={modelPage} setPage={setModelPage} total={modelRows.length} testid="stats-by-model" />
         </div>
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
           <div className="text-xs font-semibold text-slate-500 mb-2">按 harness（声明/实际一致性见舰队卡）</div>
           <div className="overflow-x-auto">
-          <table className="w-full min-w-[30rem] table-fixed text-sm tabular-nums" data-testid="stats-by-harness">
+          <Table unstyled className="w-full min-w-[30rem] table-fixed text-sm tabular-nums" data-testid="stats-by-harness">
             <colgroup>
               <col className="w-[40%]" /><col className="w-[4.5rem]" /><col className="w-[4.5rem]" /><col className="w-[7rem]" />
             </colgroup>
@@ -578,7 +579,7 @@ export function StatsView() {
                 <tr><td colSpan={4} className="py-2 text-slate-400">窗口内无数据</td></tr>
               )}
             </tbody>
-          </table>
+          </Table>
           </div>
         </div>
       </div>

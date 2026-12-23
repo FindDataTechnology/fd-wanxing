@@ -20,6 +20,7 @@ import { Checkbox } from "../../components/ui/checkbox"
 import { Input } from "../../components/ui/input";;
 import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
+import { Table } from "../../components/ui/table";
 
 // A deployment's single status fact (unify-wanxing-surface-language D1/D2).
 // The facade status is derived here because the fleet row carries only `paused`
@@ -770,7 +771,7 @@ export function FleetView({ focusSlug } = {}) {
                     {(usage.doc?.byCaller ?? []).length === 0 ? (
                       <div className="text-xs text-slate-500">暂无调用。</div>
                     ) : (
-                      <table className="w-full text-xs">
+                      <Table unstyled className="w-full text-xs">
                         <thead>
                           <tr className="text-left border-b border-slate-200 dark:border-slate-800">
                             <th className="py-1.5 px-2">调用者</th><th className="px-2">渠道</th><th className="px-2 text-right">回合</th><th className="px-2 text-right">分钟</th><th className="px-2 text-right">最近</th>
@@ -787,7 +788,7 @@ export function FleetView({ focusSlug } = {}) {
                             </tr>
                           ))}
                         </tbody>
-                      </table>
+                      </Table>
                     )}
                     <div className="text-xs text-slate-500 space-y-1">
                       <div className="font-semibold text-slate-600 dark:text-slate-300">最近活动</div>

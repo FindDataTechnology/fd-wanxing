@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { A2aSample } from "../components/A2aSample.jsx";
 import { usePublicStatus, statusReadouts, rateCaliber, tokenCaliber, cpuCaliber } from "../components/StatusStrip.jsx";
 import { AgentCard } from "./CatalogView.jsx";
+import { Table } from "../components/ui/table";
 
 const LANDING_CARDS = 6;
 
@@ -119,7 +120,7 @@ export function IntroView() {
       <section>
         <h2 className="font-semibold mb-2">计费口径</h2>
         <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-xs">
+          <Table unstyled className="w-full text-xs">
             <thead>
               <tr className="text-left border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                 <th className="py-2 px-4 font-medium">项目</th>
@@ -176,7 +177,7 @@ export function IntroView() {
                 </td>
               </tr>
             </tbody>
-          </table>
+          </Table>
         </div>
         <p className="mt-2 text-slate-500">
           费率取自结算面本身的生效单价，随结算面变动，不在此页另行编造；面板里的余额与消费窗是你的财务硬顶。

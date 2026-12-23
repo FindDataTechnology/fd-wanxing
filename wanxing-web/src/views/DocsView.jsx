@@ -2,6 +2,7 @@
 // source of truth; this page carries the caller essentials).
 import { A2aSample, ClusterA2aSample, WANXING_BASE } from "../components/A2aSample.jsx";
 import { usePublicStatus, rateCaliber, tokenCaliber, cpuCaliber } from "../components/StatusStrip.jsx";
+import { Table } from "../components/ui/table";
 
 const ERRORS = [
   ["401", "INVALID_KEY / UNRESOLVED_KEY", "键形状错 / 键无法解析到账号"],
@@ -134,7 +135,7 @@ export function DocsView() {
       <section>
         <h2 className="font-semibold mb-2">错误码</h2>
         <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse">
+          <Table unstyled className="w-full text-xs border-collapse">
             <thead>
               <tr className="text-left border-b border-slate-300 dark:border-slate-700">
                 <th className="py-2 pr-4">HTTP</th><th className="pr-4">code</th><th>含义</th>
@@ -149,7 +150,7 @@ export function DocsView() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </Table>
         </div>
       </section>
     </div>
