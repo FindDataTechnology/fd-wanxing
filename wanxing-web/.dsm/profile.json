@@ -4,7 +4,9 @@
   },
   "gates": {
     "typecheck": null,
-    "lint": null
+    "lint": null,
+    "cssBuild": "node .dsm/measure/build.mjs"
   },
-  "nativeImport": "relative"
+  "nativeImport": "relative",
+  "css": ".dsm/.cache/measure.css"
 }

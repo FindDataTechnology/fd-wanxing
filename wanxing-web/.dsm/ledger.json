@@ -36,7 +36,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/components/AskCard.jsx": {
@@ -75,7 +75,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/components/BundleDeployDialog.jsx": {
@@ -118,7 +118,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/components/Drawer.jsx": {
@@ -145,7 +145,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/components/ui/button.jsx": {
@@ -173,7 +173,7 @@
         }
       ],
       "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.692Z"
+      "updatedAt": "2026-12-23T10:56:07.524Z"
     },
     "src/components/ui/input.jsx": {
       "status": "planned",
@@ -192,7 +192,7 @@
         }
       ],
       "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.693Z"
+      "updatedAt": "2026-12-23T10:56:07.529Z"
     },
     "src/components/ui/select.jsx": {
       "status": "planned",
@@ -211,7 +211,7 @@
         }
       ],
       "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.694Z"
+      "updatedAt": "2026-12-23T10:56:07.530Z"
     },
     "src/components/ui/textarea.jsx": {
       "status": "planned",
@@ -230,7 +230,7 @@
         }
       ],
       "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.695Z"
+      "updatedAt": "2026-12-23T10:56:07.532Z"
     },
     "src/views/AgentDetailView.jsx": {
       "status": "verified",
@@ -268,7 +268,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/BundleView.jsx": {
@@ -295,7 +295,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/CatalogView.jsx": {
@@ -354,7 +354,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/ChatView.jsx": {
@@ -413,7 +413,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/CollectionsView.jsx": {
@@ -524,7 +524,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/ConsoleView.jsx": {
@@ -563,27 +563,36 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/DocsView.jsx": {
-      "status": "planned",
-      "attempts": 0,
-      "actions": [],
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 137 行 → <Table unstyled>",
+          "to": "Table"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
         "controls": 1,
         "lines": 158
       },
-      "keeps": [
-        {
-          "at": "table（第 137 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        }
-      ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.724Z"
+      "keeps": [],
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T10:56:50.275Z",
+      "beforeHash": "51d9a5f2e0fb1f81",
+      "afterHash": "50b0eb57963f7e27",
+      "edits": 4,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T10:56:53.058Z"
+      }
     },
     "src/views/EmbedView.jsx": {
       "status": "verified",
@@ -641,27 +650,36 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/IntroView.jsx": {
-      "status": "planned",
-      "attempts": 0,
-      "actions": [],
+      "status": "verified",
+      "attempts": 1,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 122 行 → <Table unstyled>",
+          "to": "Table"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
         "controls": 1,
         "lines": 201
       },
-      "keeps": [
-        {
-          "at": "table（第 122 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        }
-      ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.733Z"
+      "keeps": [],
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T10:56:50.285Z",
+      "beforeHash": "d1b01270fb59f46a",
+      "afterHash": "29908e2137f14447",
+      "edits": 4,
+      "gate": {
+        "lint": 0,
+        "tsc": 0,
+        "at": "2026-12-23T10:56:53.058Z"
+      }
     },
     "src/views/console/DeployWizard.jsx": {
       "status": "verified",
@@ -688,7 +706,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       },
       "repair": {
         "at": "2026-12-23T10:27:03.309Z",
@@ -724,40 +742,35 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/console/FleetView.jsx": {
       "status": "verified",
-      "attempts": 2,
+      "attempts": 3,
       "actions": [
         {
           "kind": "tag-to-atom",
-          "at": "<input>第 839 行 → <DsInput unstyled>",
-          "to": "DsInput"
+          "at": "<table>第 773 行 → <Table unstyled>",
+          "to": "Table"
         }
       ],
       "blockers": [],
       "lane": "native",
       "inventory": {
-        "controls": 2,
+        "controls": 1,
         "lines": 932
       },
-      "keeps": [
-        {
-          "at": "table（第 772 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        }
-      ],
+      "keeps": [],
       "bareDebt": 1,
-      "updatedAt": "2026-12-23T10:12:57.630Z",
-      "beforeHash": "ee9621b0e9aff2ae",
-      "afterHash": "147024b40bd231b6",
-      "edits": 2,
+      "updatedAt": "2026-12-23T10:56:50.302Z",
+      "beforeHash": "147024b40bd231b6",
+      "afterHash": "137cac93092abdf1",
+      "edits": 4,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       },
       "repair": {
         "at": "2026-12-23T10:27:03.354Z",
@@ -825,40 +838,35 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/views/console/OpsView.jsx": {
       "status": "verified",
-      "attempts": 2,
+      "attempts": 3,
       "actions": [
         {
           "kind": "tag-to-atom",
-          "at": "<input>第 899 行 → <DsInput unstyled>",
-          "to": "DsInput"
+          "at": "<table>第 697 行 → <Table unstyled>",
+          "to": "Table"
         }
       ],
       "blockers": [],
       "lane": "native",
       "inventory": {
-        "controls": 2,
+        "controls": 1,
         "lines": 922
       },
-      "keeps": [
-        {
-          "at": "table（第 696 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        }
-      ],
+      "keeps": [],
       "bareDebt": 1,
-      "updatedAt": "2026-12-23T10:12:57.639Z",
-      "beforeHash": "46661133d3063b96",
-      "afterHash": "4ee93d5e13e2f1c9",
-      "edits": 2,
+      "updatedAt": "2026-12-23T10:56:50.316Z",
+      "beforeHash": "4ee93d5e13e2f1c9",
+      "afterHash": "d27e8a70b2f9f9bb",
+      "edits": 4,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       },
       "repair": {
         "at": "2026-12-23T10:27:03.391Z",
@@ -868,49 +876,160 @@
     },
     "src/views/console/StatsView.jsx": {
       "status": "verified",
-      "attempts": 1,
-      "actions": [],
+      "attempts": 2,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 320 行 → <Table unstyled>",
+          "to": "Table"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 495 行 → <Table unstyled>",
+          "to": "Table"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 530 行 → <Table unstyled>",
+          "to": "Table"
+        },
+        {
+          "kind": "tag-to-atom",
+          "at": "<table>第 559 行 → <Table unstyled>",
+          "to": "Table"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
         "controls": 4,
         "lines": 599
       },
-      "keeps": [
-        {
-          "at": "table（第 320 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        },
-        {
-          "at": "table（第 495 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        },
-        {
-          "at": "table（第 530 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        },
-        {
-          "at": "table（第 559 行）",
-          "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        }
-      ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.768Z",
-      "beforeHash": "a6085ab54800dfe7",
-      "afterHash": "4b196b7aadef0ffa",
-      "edits": 24,
+      "keeps": [],
+      "bareDebt": 4,
+      "updatedAt": "2026-12-23T10:56:50.322Z",
+      "beforeHash": "4b196b7aadef0ffa",
+      "afterHash": "122a54e038e222a2",
+      "edits": 13,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T10:31:57.690Z"
+        "at": "2026-12-23T10:56:53.058Z"
       }
     },
     "src/components/ui/checkbox.jsx": {
-      "status": "new",
+      "status": "planned",
       "attempts": 0,
       "actions": [],
       "blockers": [],
-      "lane": "native"
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 41
+      },
+      "keeps": [
+        {
+          "at": "input（第 20 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.525Z"
+    },
+    "src/components/ui/color-input.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 21
+      },
+      "keeps": [
+        {
+          "at": "input（第 7 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.527Z"
+    },
+    "src/components/ui/file-input.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 22
+      },
+      "keeps": [
+        {
+          "at": "input（第 7 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.528Z"
+    },
+    "src/components/ui/radio.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 21
+      },
+      "keeps": [
+        {
+          "at": "input（第 7 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.529Z"
+    },
+    "src/components/ui/range.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 21
+      },
+      "keeps": [
+        {
+          "at": "input（第 7 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.530Z"
+    },
+    "src/components/ui/table.jsx": {
+      "status": "planned",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native",
+      "inventory": {
+        "controls": 1,
+        "lines": 11
+      },
+      "keeps": [
+        {
+          "at": "table（第 6 行）",
+          "reason": "原子件本体：原生标签是它的实现，不该被换掉"
+        }
+      ],
+      "bareDebt": 0,
+      "updatedAt": "2026-12-23T10:56:07.531Z"
     }
   },
   "rounds": [
@@ -1007,6 +1126,24 @@
       "at": "2026-12-23T10:31:57.690Z",
       "command": "verify",
       "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T10:56:07.608Z",
+      "command": "plan --lane native",
+      "files": 5,
+      "mappable": 5
+    },
+    {
+      "at": "2026-12-23T10:56:50.330Z",
+      "command": "migrate --lane native",
+      "files": 5
+    },
+    {
+      "at": "2026-12-23T10:56:53.058Z",
+      "command": "verify",
+      "files": 19,
       "lint": true,
       "newErrors": 0
     }

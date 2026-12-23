@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>萬星副驾 · 一行接入示例页</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f8fafc; color: #334155; }
+  header { padding: 16px 24px; border-bottom: 1px solid #e2e8f0; background: #fff; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  p.sub { margin: 0 0 20px; color: #64748b; font-size: 13px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin-bottom: 16px; }
+  code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 12px; line-height: 1.6; }
+  .log { font-family: ui-monospace, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; background: #0f172a; color: #a5f3fc; padding: 12px; border-radius: 8px; white-space: pre-wrap; }
+  .row { margin: 8px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  input { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; width: 320px; }
+  button { padding: 6px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; font-size: 13px; }
+  button.primary { background: #0f172a; color: #fff; border-color: #0f172a; }
+  .ok { color: #059669; }
+  .warn { color: #b45309; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+  th { color: #64748b; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>萬星副驾 · 一行接入示例页</h1>
+  <p class="sub">本页就是接入方：一个 <code>&lt;script&gt;</code> 标签挂载这副驾，宿主不写任何 postMessage 协议。<b>本页已挂在 <code>/host-demo.html?line=&lt;线id&gt;</code></b>——换 <code>line</code> 参数即可试不同线。</p>
+</header>
+<main>
+  <div class="card">
+    <h2>1. 最小接入：一个标签</h2>
+    <pre>&lt;script src="https://wanxing.finddatatech.cloud/copilot.js"
+        data-line="lex" async&gt;&lt;/script&gt;</pre>
+    <p class="sub" style="margin:8px 0 0">必须是经典脚本（不要加 <code>type="module"</code>）；<code>data-accent="#rrggbb"</code> 可覆盖线配色，<code>data-open="1"</code> 可让 widget 初始展开（缺省收起，只剩右下角圆钮）。</p>
+  </div>
+
+  <div class="card">
+    <h2>2. 可选钩子：宿主身份 / 页面上下文 / 页面动作</h2>
+    <pre>window.WanxingCopilot = window.WanxingCopilot || {};
+WanxingCopilot.identify = () => ({ token });          // 每回合调用，可返回 null
+WanxingCopilot.context  = () => ({ page, entity });   // 就绪时 + hashchange/popstate 时调用
+WanxingCopilot.intents  = { navigate: (arg) => router.push(arg) };
+WanxingCopilot.pushContext = () => {};                // SPA 用 pushState 跳转后手动调一次
+WanxingCopilot.onEvent = (type, detail) => {};        // 可选：观察协议，不用自己实现</pre>
+    <table>
+      <tr><th>钩子</th><th>不提供时</th></tr>
+      <tr><td><code>identify</code></td><td>widget 用自身梯队：匿名（线已开）或登录升级（会点名登录到哪个平台）</td></tr>
+      <tr><td><code>context</code></td><td>不推页面上下文，agent 只看到用户输入</td></tr>
+      <tr><td><code>intents</code></td><td>agent 的页面动作提议只渲染成普通问询卡，不会出现可执行按钮</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>3. 本页的活体演示</h2>
+    <div class="row">
+      <span>线 id：</span><input id="line" placeholder="lex" />
+      <button id="reload" class="primary">按该线重新挂载</button>
+      <span id="status" class="ok"></span>
+    </div>
+    <div class="row"><span id="resolved" class="warn"></span></div>
+    <div class="log" id="log">（等待 loader 解析绑定…）</div>
+  </div>
+
+  <div class="card">
+    <h2>4. 为什么可能「什么都没出现」</h2>
+    <table>
+      <tr><th>解析状态</th><th>loader 行为</th></tr>
+      <tr><td><code>unbound</code> / <code>unknown</code></td><td>不注入；页面 console 记一条原因（该线没绑副驾，或线 id 不合法）</td></tr>
+      <tr><td><code>closed</code></td><td>不注入；原因可能是 <code>agent_paused</code> / <code>agent_missing</code> / <code>agent_private</code> / <code>chat_not_open</code></td></tr>
+      <tr><td><code>ready</code></td><td>注入 widget；<code>anonymous: login_required</code> 时访客会看到登录升级（文案点名平台）</td></tr>
+    </table>
+    <p class="sub" style="margin:8px 0 0">静默死卡比没有入口更糟：配置缺失该在控制台看见，不该由访客承担。</p>
+  </div>
+
+  <div class="card">
+    <h2>5. loader 不可用时（兜底）</h2>
+    <p class="sub" style="margin:0 0 8px">直连 widget 地址仍然可用——它就是 loader 注入的那个 iframe，行为完全一致，只是宿主得自己写协议。</p>
+    <pre>&lt;iframe src="https://wanxing.finddatatech.cloud/#/embed/&lt;agentSlug&gt;?open=1"
+        style="position:fixed;bottom:0;right:0;width:420px;height:640px;border:0;
+               background:transparent;z-index:2147483000"&gt;&lt;/iframe&gt;</pre>
+  </div>
+</main>
+
+<script>
+  // ── The host side of this demo: three optional hooks, no protocol code ────
+  var log = document.getElementById("log");
+  var lines = [];
+  function show(msg) {
+    lines.push(new Date().toLocaleTimeString() + "  " + msg);
+    if (lines.length > 200) lines = lines.slice(-200);
+    log.textContent = lines.join("\n");
+    log.scrollTop = log.scrollHeight;
+    console.log("[host-demo]", msg);
+  }
+  function note(s, cls) { var el = document.getElementById("status"); el.textContent = s; el.className = cls || "ok"; }
+
+  var params = new URLSearchParams(location.search);
+  var lineInput = document.getElementById("line");
+  lineInput.value = params.get("line") || "lex";
+
+  window.WanxingCopilot = {
+    // This page has no tenant identity to relay — returning null is the honest
+    // answer, and the widget falls back to its own tier.
+    identify: function () { return null; },
+    context: function () {
+      return { line: "萬星宿主示例页", page: "host-demo.html", entity: "Copilot loader" };
+    },
+    intents: {
+      navigate: function (arg) {
+        var to = String(arg || "");
+        if (!/^\/[A-Za-z0-9/_-]{0,120}$/.test(to)) throw new Error("navigate 只接受站内相对路径");
+        location.hash = to;
+        return { message: "已导航到 " + to };
+      },
+      refresh: function () { setTimeout(function () { location.reload(); }, 120); return { message: "刷新中" }; },
+    },
+    onEvent: function (type, detail) {
+      if (type === "identity") return show("→ wx-copilot-identity { token: " + detail.token + " }");
+      if (type === "intent") return show("← wx-copilot-intent { verb: " + detail.verb + ", arg: " + detail.arg + " }");
+      if (type === "identity-request") return show("← wx-copilot-identity-request");
+      show("← " + type);
+    },
+  };
+
+  function mount(line) {
+    // A fresh resolution per mount: remove the previous widget if any.
+    var old = document.querySelector("iframe[data-wanxing-copilot]");
+    if (old) old.remove();
+    window.WanxingCopilot.__loaderMounted = false;
+    lines = [];
+    log.textContent = "（解析绑定中…）";
+
+    fetch(location.origin + "/api/wanxing/v1/lines/" + encodeURIComponent(line) + "/copilot")
+      .then(function (r) { return r.json(); })
+      .then(function (doc) {
+        var el = document.getElementById("resolved");
+        if (doc.state === "ready") {
+          el.textContent = "解析：ready · agent " + doc.agent.slug + " · anonymous=" + doc.anonymous;
+          el.className = "ok";
+        } else {
+          el.textContent = "解析：" + doc.state + (doc.reason ? " · " + doc.reason : "") + " —— loader 不会注入任何东西";
+          el.className = "warn";
+        }
+      })
+      .catch(function () {
+        document.getElementById("resolved").textContent = "解析请求失败（网络/CORS）";
+      });
+
+    var s = document.createElement("script");
+    s.src = location.origin + "/copilot.js";
+    s.async = true;
+    s.setAttribute("data-line", line);
+    s.setAttribute("data-open", "1");
+    s.onload = function () { show("loader 已加载（data-line=" + line + "）"); };
+    document.head.appendChild(s);
+    history.replaceState(null, "", "?line=" + encodeURIComponent(line));
+    note("已挂载 " + line);
+  }
+
+  document.getElementById("reload").addEventListener("click", function () {
+    mount(document.getElementById("line").value.trim() || "lex");
+  });
+
+  mount(lineInput.value);
+</script>
+</body>
+</html>
