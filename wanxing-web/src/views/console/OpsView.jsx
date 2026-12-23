@@ -8,8 +8,9 @@ import { useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
 import { fmtAgo, fmtMs, planRequestBadge, fmtSpan, healthCauseLabel } from "./shared.jsx";
 import { SkeletonLines, SkeletonCards } from "../../components/Skeleton.jsx";
-import { Button } from "../../components/ui/button";
-import { Input } from "../../components/ui/input";
+import { Button } from "../../components/ui/button"
+import { Input } from "../../components/ui/input";;
+import { Checkbox } from "../../components/ui/checkbox";
 
 const fmtWhen = (ms) => (ms ? new Date(Number(ms)).toLocaleString("zh-CN", { hour12: false }) : "");
 
@@ -896,8 +897,7 @@ export function OpsView() {
               className="w-32 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
             />
             <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-              <input
-                type="checkbox"
+              <Checkbox unstyled
                 checked={lineDraft.anonymous}
                 onChange={(e) => setLineDraft({ ...lineDraft, anonymous: e.target.checked })}
                 data-testid="line-anon-intent"

@@ -36,7 +36,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.345Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/components/AskCard.jsx": {
@@ -75,7 +75,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/components/BundleDeployDialog.jsx": {
@@ -118,7 +118,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/components/Drawer.jsx": {
@@ -145,7 +145,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/components/ui/button.jsx": {
@@ -268,7 +268,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/BundleView.jsx": {
@@ -295,7 +295,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/CatalogView.jsx": {
@@ -354,7 +354,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/ChatView.jsx": {
@@ -413,7 +413,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/CollectionsView.jsx": {
@@ -524,7 +524,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/ConsoleView.jsx": {
@@ -563,7 +563,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/DocsView.jsx": {
@@ -641,7 +641,7 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/IntroView.jsx": {
@@ -665,29 +665,35 @@
     },
     "src/views/console/DeployWizard.jsx": {
       "status": "verified",
-      "attempts": 1,
-      "actions": [],
+      "attempts": 2,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 464 行 → <DsInput unstyled>",
+          "to": "DsInput"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
         "controls": 1,
         "lines": 689
       },
-      "keeps": [
-        {
-          "at": "input type=\"checkbox\"（第 464 行）",
-          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
-        }
-      ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.743Z",
-      "beforeHash": "0acd5fe065ec9b55",
-      "afterHash": "1bdacef009338222",
-      "edits": 86,
+      "keeps": [],
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T10:12:57.614Z",
+      "beforeHash": "1bdacef009338222",
+      "afterHash": "ae63eb274b79a22a",
+      "edits": 2,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
+      },
+      "repair": {
+        "at": "2026-12-23T10:27:03.309Z",
+        "reason": "checkbox 契约落地后同一轮修错：原子件内含 type=checkbox，产出标签不再传 type（CheckboxProps 显式 Omit<\"type\">）",
+        "beforeHash": "1bdacef009338222"
       }
     },
     "src/views/console/DevicesView.jsx": {
@@ -718,13 +724,19 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/console/FleetView.jsx": {
       "status": "verified",
-      "attempts": 1,
-      "actions": [],
+      "attempts": 2,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 839 行 → <DsInput unstyled>",
+          "to": "DsInput"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
@@ -735,21 +747,22 @@
         {
           "at": "table（第 772 行）",
           "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        },
-        {
-          "at": "input type=\"checkbox\"（第 839 行）",
-          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
         }
       ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.756Z",
-      "beforeHash": "cf7958722fd15323",
-      "afterHash": "ee9621b0e9aff2ae",
-      "edits": 66,
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T10:12:57.630Z",
+      "beforeHash": "ee9621b0e9aff2ae",
+      "afterHash": "147024b40bd231b6",
+      "edits": 2,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
+      },
+      "repair": {
+        "at": "2026-12-23T10:27:03.354Z",
+        "reason": "checkbox 契约落地后同一轮修错：原子件内含 type=checkbox，产出标签不再传 type（CheckboxProps 显式 Omit<\"type\">）",
+        "beforeHash": "ee9621b0e9aff2ae"
       }
     },
     "src/views/console/MissionsView.jsx": {
@@ -812,13 +825,19 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
     },
     "src/views/console/OpsView.jsx": {
       "status": "verified",
-      "attempts": 1,
-      "actions": [],
+      "attempts": 2,
+      "actions": [
+        {
+          "kind": "tag-to-atom",
+          "at": "<input>第 899 行 → <DsInput unstyled>",
+          "to": "DsInput"
+        }
+      ],
       "blockers": [],
       "lane": "native",
       "inventory": {
@@ -829,21 +848,22 @@
         {
           "at": "table（第 696 行）",
           "reason": "页面里的 <table> 带着自己的表壳/列宽/斑马纹，本仓没有 Table 原子件；DataTable 只覆盖一部分。保留，等 Table 契约定了再迁。"
-        },
-        {
-          "at": "input type=\"checkbox\"（第 899 行）",
-          "reason": "语义是勾选，不是文本输入。本仓 ui/ 没有 Checkbox 原子件（只有 Switch），保留原生，随 Checkbox 契约补齐后再迁。"
         }
       ],
-      "bareDebt": 0,
-      "updatedAt": "2026-12-23T09:50:19.764Z",
-      "beforeHash": "f87bfaa17dc91357",
-      "afterHash": "46661133d3063b96",
-      "edits": 44,
+      "bareDebt": 1,
+      "updatedAt": "2026-12-23T10:12:57.639Z",
+      "beforeHash": "46661133d3063b96",
+      "afterHash": "4ee93d5e13e2f1c9",
+      "edits": 2,
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
+      },
+      "repair": {
+        "at": "2026-12-23T10:27:03.391Z",
+        "reason": "checkbox 契约落地后同一轮修错：原子件内含 type=checkbox，产出标签不再传 type（CheckboxProps 显式 Omit<\"type\">）",
+        "beforeHash": "46661133d3063b96"
       }
     },
     "src/views/console/StatsView.jsx": {
@@ -882,8 +902,15 @@
       "gate": {
         "lint": 0,
         "tsc": 0,
-        "at": "2026-12-23T09:58:56.346Z"
+        "at": "2026-12-23T10:31:57.690Z"
       }
+    },
+    "src/components/ui/checkbox.jsx": {
+      "status": "new",
+      "attempts": 0,
+      "actions": [],
+      "blockers": [],
+      "lane": "native"
     }
   },
   "rounds": [
@@ -934,6 +961,50 @@
     },
     {
       "at": "2026-12-23T09:58:56.346Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T10:12:57.654Z",
+      "command": "migrate --lane native",
+      "files": 3
+    },
+    {
+      "at": "2026-12-23T10:14:37.028Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T10:16:37.925Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T10:20:03.239Z",
+      "command": "verify",
+      "files": 17,
+      "lint": true,
+      "newErrors": 0
+    },
+    {
+      "at": "2026-12-23T10:26:34.838Z",
+      "command": "migrate --lane native",
+      "files": 0
+    },
+    {
+      "at": "2026-12-23T10:27:03.405Z",
+      "cmd": "audit --adopt --reason",
+      "adopted": 3,
+      "reason": "checkbox 契约落地后同一轮修错：原子件内含 type=checkbox，产出标签不再传 type（CheckboxProps 显式 Omit<\"type\">）"
+    },
+    {
+      "at": "2026-12-23T10:31:57.690Z",
       "command": "verify",
       "files": 17,
       "lint": true,

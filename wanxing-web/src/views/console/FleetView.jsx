@@ -16,7 +16,8 @@ import { Drawer } from "../../components/Drawer.jsx";
 import { useToast } from "../../components/Toast.jsx";
 import { channelLabel, sourceBadge, HealthBadge, healthCauseLabel } from "./shared.jsx";
 import { factOf, badgeFor } from "../../status-facts.js";
-import { Input } from "../../components/ui/input";
+import { Checkbox } from "../../components/ui/checkbox"
+import { Input } from "../../components/ui/input";;
 import { Textarea } from "../../components/ui/textarea";
 import { Button } from "../../components/ui/button";
 
@@ -836,8 +837,7 @@ export function FleetView({ focusSlug } = {}) {
             {panel === "embed" && embedS && (
               <div className="space-y-3" data-testid={`embed-panel-${embedS.slug}`}>
                 <label className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
+                  <Checkbox unstyled
                     checked={embedDraft.anonymous}
                     onChange={(e) => setEmbedDraft((d) => ({ ...d, anonymous: e.target.checked }))}
                     data-testid={`embed-anon-toggle-${embedS.slug}`}

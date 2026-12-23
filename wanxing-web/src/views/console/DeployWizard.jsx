@@ -4,9 +4,10 @@
 // billing step keeps everything entered.
 import { useEffect, useState } from "react";
 import { SkeletonLines } from "../../components/Skeleton.jsx";
-import { Textarea } from "../../components/ui/textarea";
+import { Textarea } from "../../components/ui/textarea"
+import { Input } from "../../components/ui/input";;
 import { Select } from "../../components/ui/select";
-import { Input } from "../../components/ui/input";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Button } from "../../components/ui/button";
 
 // ── Deployment wizard (add-deploy-wizard, M4①) ──────────────────────────────
@@ -461,8 +462,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
           <div className="space-y-1">
             {agents.map((a) => (
               <label key={a.id} className="flex gap-2 items-center text-xs">
-                <input
-                  type="checkbox"
+                <Checkbox unstyled
                   checked={picked.has(a.id)}
                   onChange={() => toggleAgent(a.id)}
                   data-testid={`wizard-agent-${a.id}`}
