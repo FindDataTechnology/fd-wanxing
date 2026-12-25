@@ -17,6 +17,14 @@ _Avoid_: 警星后端、wanxing 模块（指 paas 内某个目录时另说）
 萬星平面访问不归其所有的能力（謙面 registry、packs 部署台账、sub2api 计费）的唯一合法形态：显式 HTTP 契约 + env 可重指，不做进程内耦合。守住它是 L3 对外交付的前提。
 _Avoid_: 依赖（泛指）、内部调用
 
+**被管对象（Managed Object）**:
+经契约登记进萬星平面的外部 AI 原生基础设施（runner 机群、词元/模型网关、registry、记忆、共享工作区、沙箱、抓取/数据作业）：一份 `{id, kind, display_name, owner, endpoints:{health, capacity?, usage?}}` 声明，上游提供只读健康/容量/用量端点。萬星只持有契约读数，不改归属与实现（ADR-0005）。
+_Avoid_: 纳管服务（指 agent 能力时另说）、资产、托管
+
+**契约纳管（Contract Management）**:
+把其他 AI 原生基础设施的线上运行纳入萬星同一个平面的方式：注册声明 + 只读探测（health 必选，capacity/usage 可选）+ 诚实状态词（healthy/unhealthy/unreachable/unknown/no_data）；不写对方、不夺产权。
+_Avoid_: 接管、托管、纳管服务目录
+
 **访客（Visitor）**:
 经登录身份（共享 IdP）使用对话车道的人类调用者。与持调用键的程序调用者相对：访客不持键、不直接结算。
 _Avoid_: 用户（泛指）、客户、游客（指匿名时另说——对话车道要求登录）

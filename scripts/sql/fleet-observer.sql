@@ -71,3 +71,23 @@ CREATE TABLE IF NOT EXISTS observer.storage_daily (
   deployer TEXT,
   PRIMARY KEY (day, agent)
 );
+
+-- Managed infra plane (契约纳管 v0): declarations outlive the 14-day raw-event
+-- window; readings hold the last probe snapshot only (never the object's data).
+CREATE TABLE IF NOT EXISTS observer.managed_infra_objects (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  endpoints_json TEXT NOT NULL,
+  registered_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS observer.managed_infra_readings (
+  id TEXT PRIMARY KEY,
+  probed_at BIGINT NOT NULL,
+  status TEXT NOT NULL,
+  status_reason TEXT,
+  readings_json TEXT NOT NULL
+);

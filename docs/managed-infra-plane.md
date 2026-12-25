@@ -1,0 +1,89 @@
+# 被管基础设施（Managed Infra Plane）一页纸
+
+萬星 v4「AI 原生云端基础设施」的第三条 outcome：负责 AI 的线上运行，并把其他 AI 原生基础设施
+（runner 机群、词元/模型网关、registry、记忆、共享工作区、沙箱、抓取/数据作业）的线上运行
+纳管到同一个平面。
+
+纪律：**契约纳管，不夺产权**（ADR-0005 借用契约不动）。被管对象仍归原主、实现不变；萬星只
+持有声明 + 只读 HTTP 契约读数（health / capacity / usage），不向对象写入、不存对象的业务数据
+也不存凭据。
+
+## 1. 声明
+
+`POST /api/fleet/v1/managed-infra` 提交一份声明（`contracts/managed-infra.v1.json`，`x-contract-rev: 1`）：
+
+```json
+{
+  "id": "agent-runner-fleet",
+  "kind": "runner-fleet",
+  "display_name": "agent-runner 机群",
+  "owner": "paas/agent-runner",
+  "endpoints": {
+    "health": "http://agent-runner.internal:4100/healthz",
+    "capacity": "http://agent-runner.internal:4100/capacity",
+    "usage": "http://agent-runner.internal:4100/usage"
+  }
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `id` | 是 | `^[a-z0-9][a-z0-9._-]{1,63}$`；稳定身份。同一 id 再 POST 即**重指向**（更新端点/元数据，id 不变） |
+| `kind` | 是 | `runner-fleet` / `model-gateway` / `registry` / `memory` / `shared-workspace` / `sandbox` / `crawl-data` / `other` |
+| `display_name` | 是 | 列表显示名，≤200 字 |
+| `owner` | 是 | 原主（归属不改写） |
+| `endpoints.health` | 是 | 只读健康端点（2xx JSON，`{"ok": true|false, "reason"?: "..."}`） |
+| `endpoints.capacity` | 否 | 容量读数（任意 JSON，原样保存不重算） |
+| `endpoints.usage` | 否 | 用量/成本读数（任意 JSON，原样保存不重算） |
+
+约束：端点必须是 http(s) URL，且不得内嵌凭据（`user:pass@` 会被 400 拒绝）；未知端点键（如
+`logs`）会被 400 拒绝，避免"声明了却从不探测"的假承诺。声明无效时 400 返回 `details`（缺什么、
+哪个字段不合格），**不产生半注册**。
+
+首批纳管顺序（蓝图默认口径）：`runner-fleet` → `model-gateway` → `memory` + `shared-workspace`
+→ `sandbox` → `crawl-data`。
+
+## 2. API（全部要求 fleet service credential：`Authorization: Bearer <FLEET_OBSERVER_TOKEN>`，匿名 401）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/fleet/v1/managed-infra` | 注册（201）或重指向（200）一个被管对象；不现场探测 |
+| `GET` | `/api/fleet/v1/managed-infra` | 快照：`{generated_at, ownership:"owner-kept", reads_only:true, objects:[...], summary:{total,healthy,unhealthy,unreachable,unknown,no_data}}`；`?refresh=1` 先现场探测全部对象 |
+| `GET` | `/api/fleet/v1/managed-infra/:id` | 单个对象；`?refresh=1` 现场探测该对象；未知 id 404 |
+| `POST` | `/api/fleet/v1/managed-infra/:id/probe` | 立即探测一次并落读数；未知 id 404 |
+
+每个对象都带 `ownership: "owner-kept"`、`reads_only: true`，`owner` 与声明一致。
+
+## 3. 状态词（对象级，互斥）
+
+| `status` | 判定 |
+|---|---|
+| `healthy` | health 端点 2xx + JSON 且 `ok === true` |
+| `unhealthy` | health 端点 2xx + JSON 且 `ok === false`（`status_reason` 取返回的 `reason`，缺省 `health reported ok=false`） |
+| `unreachable` | health 请求失败 / 超时 / 非 2xx / 非 JSON；`status_reason` 以 `health: ` 开头并带原因（如 `health: http_500`、`health: invalid_json`） |
+| `unknown` | health 返回了 JSON 但没有布尔 `ok`（不猜成健康） |
+| `no_data` | 尚未探测（`not_probed_yet`） |
+
+每个端点的读数三态：
+
+- `{ "state": "ok", "data": <端点返回体> }`
+- `{ "state": "unreachable", "reason": "http_500" | "invalid_json" | "fetch failed..." }`
+- `{ "state": "no_data", "reason": "not_probed_yet" | "endpoint_not_declared" }`
+
+没有读数就是 `no_data`，**绝不静默当成健康**；一次探测失败也不删对象，只记原因。
+
+## 4. 持久化
+
+- `managed_infra_objects`：声明（id/kind/display_name/owner/endpoints_json/registered_at/updated_at），**长期保留**——
+  不随原始事件 14 天清理消失（注册表不是事件流）。
+- `managed_infra_readings`：每个对象最近一次探测的快照（probed_at/status/status_reason/readings_json），覆盖写。
+- 两表同时落在 SQLite（`services/fleet-observer/store.js` 建表）与 PG（`scripts/sql/fleet-observer.sql`，
+  schema `observer`）。观测面重启后注册与读数仍在（`scripts/test-managed-infra.mjs` 有重启用例）。
+
+## 5. v0 边界 / 还没做的
+
+- 不做写操作、不代管对象：不改归属、不改实现、不复制对象业务数据（只读契约读数）。
+- 未接定时探测与看板：当前靠 `?refresh=1` 或 `POST .../probe` 触发。
+- 未做凭据下发：被管端点假定内网可达；URL 禁嵌凭据、凭据不落库。
+- 成本 / SLA 字段：暂由 capacity / usage 返回体自带，平面不改写不重算。
+- 尚未部署到生产 fleet-observer（部署走 fd-infra-deploy）；本轮只落仓库 + 本地测试。

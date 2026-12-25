@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://wanxing.finddatatech.cloud/contracts/managed-infra.v1.json",
+  "title": "Wanxing managed-infrastructure plane — declaration & reading contract",
+  "x-contract-rev": "1",
+  "x-ownership": "owner-kept",
+  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
+  "$defs": {
+    "httpUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://",
+      "description": "http(s) URL，不得内嵌凭据（user:pass@ 会被拒绝）；凭据不落库。"
+    },
+    "declaration": {
+      "type": "object",
+      "required": ["id", "kind", "display_name", "owner", "endpoints"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$",
+          "description": "稳定身份；同一 id 再 POST 即重指向端点（调用方看到的 id 不变）。"
+        },
+        "kind": {
+          "enum": [
+            "runner-fleet",
+            "model-gateway",
+            "registry",
+            "memory",
+            "shared-workspace",
+            "sandbox",
+            "crawl-data",
+            "other"
+          ]
+        },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "owner": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "对象归属（原主）；萬星只记录不改写。"
+        },
+        "endpoints": {
+          "type": "object",
+          "required": ["health"],
+          "additionalProperties": false,
+          "properties": {
+            "health": { "$ref": "#/$defs/httpUrl" },
+            "capacity": { "$ref": "#/$defs/httpUrl" },
+            "usage": { "$ref": "#/$defs/httpUrl" }
+          }
+        }
+      }
+    },
+    "healthPayload": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "reason": { "type": "string", "description": "ok=false 时可带的简短原因。" }
+      },
+      "description": "health 端点须返回 2xx JSON。没有布尔 ok 视为 unknown（不当作健康）；非 2xx/非 JSON/超时视为 unreachable。"
+    },
+    "reading": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["ok", "unreachable", "no_data"] },
+        "reason": { "type": "string" },
+        "data": {
+          "description": "state=ok 时的端点返回体，原样保存不重算（capacity/usage 形状由对象自定）。"
+        }
+      }
+    },
+    "objectView": {
+      "type": "object",
+      "required": [
+        "id", "kind", "display_name", "owner", "endpoints",
+        "ownership", "reads_only", "status", "readings"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string" },
+        "display_name": { "type": "string" },
+        "owner": { "type": "string" },
+        "endpoints": { "type": "object" },
+        "ownership": { "const": "owner-kept" },
+        "reads_only": { "const": true },
+        "registered_at": { "type": "integer" },
+        "updated_at": { "type": "integer" },
+        "probed_at": { "type": ["integer", "null"] },
+        "status": { "enum": ["healthy", "unhealthy", "unreachable", "unknown", "no_data"] },
+        "status_reason": { "type": ["string", "null"] },
+        "readings": {
+          "type": "object",
+          "required": ["health", "capacity", "usage"],
+          "properties": {
+            "health": { "$ref": "#/$defs/reading" },
+            "capacity": { "$ref": "#/$defs/reading" },
+            "usage": { "$ref": "#/$defs/reading" }
+          }
+        }
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "required": ["generated_at", "ownership", "reads_only", "objects", "summary"],
+      "properties": {
+        "generated_at": { "type": "integer" },
+        "ownership": { "const": "owner-kept" },
+        "reads_only": { "const": true },
+        "objects": { "type": "array", "items": { "$ref": "#/$defs/objectView" } },
+        "summary": {
+          "type": "object",
+          "required": ["total", "healthy", "unhealthy", "unreachable", "unknown", "no_data"],
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "healthy": { "type": "integer", "minimum": 0 },
+            "unhealthy": { "type": "integer", "minimum": 0 },
+            "unreachable": { "type": "integer", "minimum": 0 },
+            "unknown": { "type": "integer", "minimum": 0 },
+            "no_data": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

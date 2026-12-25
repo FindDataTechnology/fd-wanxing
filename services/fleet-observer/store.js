@@ -303,6 +303,26 @@ export function createEventStore({ file, pgUri } = {}) {
   if (!db.prepare("PRAGMA table_info(storage_daily)").all().some((c) => c.name === "deployer")) {
     db.exec("ALTER TABLE storage_daily ADD COLUMN deployer TEXT");
   }
+  // Managed infra plane (契约纳管 v0): registered objects are declarations (not
+  // events — raw events prune at 14d, a registration must outlive that); the
+  // readings table holds only the LAST probe snapshot per object. Both are
+  // registry/readings, never the object's own data (ADR-0005: owner keeps it).
+  db.exec(`CREATE TABLE IF NOT EXISTS managed_infra_objects (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    endpoints_json TEXT NOT NULL,
+    registered_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS managed_infra_readings (
+    id TEXT PRIMARY KEY,
+    probed_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    status_reason TEXT,
+    readings_json TEXT NOT NULL
+  )`);
   } // !isPg: SQLite schema + migration guards
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
@@ -624,6 +644,72 @@ export function createEventStore({ file, pgUri } = {}) {
     rollupHarnessRows(hourKeys) {
       if (!hourKeys.length) return [];
       return db.prepare(`SELECT * FROM rollup_harness_hour WHERE hour IN (${hourKeys.map(() => "?").join(",")})`).all(...hourKeys);
+    },
+
+    // ── Managed infra plane (契约纳管 v0) ───────────────────────────────────
+    // A registered object is a declaration (owner stays with the owner); the
+    // readings table holds the last probe snapshot only. Neither table stores
+    // the managed object's own data or credentials.
+    managedInfraUpsert(decl, nowMs) {
+      const created = !db.prepare("SELECT id FROM managed_infra_objects WHERE id = ?").get(decl.id);
+      const ts = Number(nowMs);
+      db.prepare(`INSERT INTO managed_infra_objects
+        (id, kind, display_name, owner, endpoints_json, registered_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, display_name = excluded.display_name,
+          owner = excluded.owner, endpoints_json = excluded.endpoints_json, updated_at = excluded.updated_at`)
+        .run(decl.id, decl.kind, decl.display_name, decl.owner, JSON.stringify(decl.endpoints), ts, ts);
+      return { created, row: this.managedInfraGet(decl.id) };
+    },
+
+    managedInfraGet(id) {
+      const r = db.prepare("SELECT * FROM managed_infra_objects WHERE id = ?").get(id);
+      if (!r) return null;
+      return {
+        id: r.id, kind: r.kind, display_name: r.display_name, owner: r.owner,
+        endpoints: JSON.parse(r.endpoints_json || "{}"),
+        registered_at: Number(r.registered_at), updated_at: Number(r.updated_at),
+      };
+    },
+
+    managedInfraList() {
+      const rows = db.prepare("SELECT * FROM managed_infra_objects ORDER BY id").all();
+      return rows.map((r) => ({
+        id: r.id, kind: r.kind, display_name: r.display_name, owner: r.owner,
+        endpoints: JSON.parse(r.endpoints_json || "{}"),
+        registered_at: Number(r.registered_at), updated_at: Number(r.updated_at),
+      }));
+    },
+
+    managedInfraSaveReading(id, probedAt, status, statusReason, readings) {
+      db.prepare(`INSERT INTO managed_infra_readings (id, probed_at, status, status_reason, readings_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET probed_at = excluded.probed_at, status = excluded.status,
+          status_reason = excluded.status_reason, readings_json = excluded.readings_json`)
+        .run(id, Number(probedAt), status, statusReason ?? null, JSON.stringify(readings ?? {}));
+    },
+
+    managedInfraGetReading(id) {
+      const r = db.prepare("SELECT * FROM managed_infra_readings WHERE id = ?").get(id);
+      if (!r) return null;
+      return {
+        probed_at: Number(r.probed_at), status: r.status,
+        status_reason: r.status_reason ?? null,
+        readings: JSON.parse(r.readings_json || "{}"),
+      };
+    },
+
+    managedInfraReadings() {
+      const rows = db.prepare("SELECT * FROM managed_infra_readings").all();
+      const out = new Map();
+      for (const r of rows) {
+        out.set(r.id, {
+          probed_at: Number(r.probed_at), status: r.status,
+          status_reason: r.status_reason ?? null,
+          readings: JSON.parse(r.readings_json || "{}"),
+        });
+      }
+      return out;
     },
 
     // ── Board helpers ───────────────────────────────────────────────────────

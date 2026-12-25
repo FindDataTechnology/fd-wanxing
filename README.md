@@ -14,6 +14,7 @@ The **standalone Constellation-line product** among FindData's five lines (Yizuo
 |---|---|
 | wanxing facade (A2A facade + boundary settlement) | `services/wanxing-facade/` (19 modules, a standalone deploy unit, live `sha-8692179`) |
 | fleet observation (event spine + rollup + observation API) | `services/fleet-observer/` |
+| managed infra plane (契约纳管 v0: register + read-only health/capacity/usage probes) | `services/fleet-observer/managed-infra.js` · `/api/fleet/v1/managed-infra` · [docs](docs/managed-infra-plane.md) |
 | stats-collector (local harness consumption collector) | `services/stats-collector/` (runs on the user's machine, no server deployment — by design) |
 | wanxing-web (public catalogue + deployer console + docs facade) | `wanxing-web/` (wanxing.finddatatech.cloud, Leichi → Caddy → NodePort 31880) |
 | agent-runner (multi-tenant runtime) | **paas borrowed boundary** (2026-11-06 ruling: formally a borrowed contract, not migrated in; see [ADR-0005](docs/adr/0005-agent-runner-is-a-borrowed-contract.md)) |
@@ -30,6 +31,7 @@ Capabilities this repo **borrows** (Wanxing depends on others):
 - **Facet packs surface (deployer self-serve)**: `FACET_BASE_URL` / `FACET_INTERNAL_TOKEN`, called with forwarded identity
 - **Shared workspace service** (multi-agent shared disk + claim leases; paas `shared-agent-workspace` capability, HTTP service `fd-workspace-service`): `WORKSPACE_SERVICE_URL` / `WORKSPACE_SERVICE_TOKEN`; missing means an explicit degraded no-claim; never access its directory/database directly
 - **Copilot skills**: the formal source is two external repos — source text in `finddata-skills` (Gitee); the registry entry is only a projection; see [ADR-0006](docs/adr/0006-copilot-skills-source-of-truth.md)
+- **Managed AI-native infrastructure** (runner fleet, model gateway, memory, shared workspace, sandbox, crawl/data jobs): read-only contract endpoints (health required; capacity/usage optional) registered via `POST /api/fleet/v1/managed-infra`; **owner-kept** — ownership and implementation never move to Wanxing (see [docs/managed-infra-plane.md](docs/managed-infra-plane.md))
 
 Public read surfaces this repo **lends** (others depend on Wanxing — changing shape requires a contract revision bump):
 

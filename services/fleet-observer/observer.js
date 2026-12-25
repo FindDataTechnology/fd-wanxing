@@ -15,6 +15,7 @@ import { createBookkeeper } from "./bookkeeper.js";
 import { createStatsStore, packOfAgent } from "./stats-store.js";
 import { deriveFleetHealth, parseRhythmMs } from "./health.js";
 import { ulid } from "./ulid.js";
+import { createManagedInfraPlane } from "./managed-infra.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
 
@@ -102,6 +103,10 @@ export function createObserver({
   stats = null,
   sub2api = null,
   collectorToken = "",
+  // Managed infra plane (契约纳管 v0): per-endpoint probe timeout; a hung
+  // managed object must fail as `unreachable` with a reason, not stall a
+  // snapshot forever.
+  managedInfraProbeTimeoutMs = 5000,
 }) {
   const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -112,6 +117,16 @@ export function createObserver({
     try { statsStore.provisionCollectorToken(collectorToken, "env-provisioned"); } catch { /* already present */ }
   }
   let statsGaps = 0;
+  // Managed infra plane (契约纳管 v0): registered external AI-native infra +
+  // read-only contract probes (health/capacity/usage). Ownership stays with
+  // the object's owner (ADR-0005); this is a registry of readings, not data.
+  const managedInfra = createManagedInfraPlane({
+    store,
+    fetchImpl: fetchImpl ?? undefined,
+    now,
+    probeTimeoutMs: managedInfraProbeTimeoutMs,
+    log: say,
+  });
   const requireToken = (req, res) => {
     if (!ingestToken || req.headers.authorization !== `Bearer ${ingestToken}`) {
       res.status(401).json({ error: "fleet service credential required" });
@@ -1115,6 +1130,54 @@ export function createObserver({
     res.json({ agent: req.params.slug, events: store.timeline(req.params.slug, { since, limit }) });
   });
 
+  // ── Managed infra plane (契约纳管 v0) ──────────────────────────────────────
+  // Registering an external AI-native infra object is a contract declaration
+  // (id/kind/display_name/owner/endpoints); Wanxing then reads health /
+  // capacity / usage over HTTP and keeps the last reading. It never writes to
+  // the object and never changes who owns it. Re-posting the same id re-points
+  // its endpoints — callers keep addressing the same id.
+  const managedRefresh = (req) => req.query.refresh === "1" || req.query.refresh === "true";
+
+  app.post("/api/fleet/v1/managed-infra", (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = managedInfra.register(req.body);
+    if (!result.ok) {
+      return res.status(400).json({ error: "invalid managed-infra declaration", details: result.errors });
+    }
+    res.status(result.created ? 201 : 200).json(result.object);
+  });
+
+  app.get("/api/fleet/v1/managed-infra", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      res.json(await managedInfra.snapshot({ refresh: managedRefresh(req) }));
+    } catch (e) {
+      res.status(500).json({ error: `managed-infra snapshot failed: ${e?.message ?? e}` });
+    }
+  });
+
+  app.get("/api/fleet/v1/managed-infra/:id", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const obj = await managedInfra.get(req.params.id, { refresh: managedRefresh(req) });
+      if (!obj) return res.status(404).json({ error: "unknown managed-infra object" });
+      res.json(obj);
+    } catch (e) {
+      res.status(500).json({ error: `managed-infra probe failed: ${e?.message ?? e}` });
+    }
+  });
+
+  app.post("/api/fleet/v1/managed-infra/:id/probe", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const obj = await managedInfra.probe(req.params.id);
+      if (!obj) return res.status(404).json({ error: "unknown managed-infra object" });
+      res.json(obj);
+    } catch (e) {
+      res.status(500).json({ error: `managed-infra probe failed: ${e?.message ?? e}` });
+    }
+  });
+
   app.get("/healthz", (_req, res) => res.json({ ok: true, retention: retentionSnapshot() }));
 
   return {
@@ -1132,6 +1195,7 @@ export function createObserver({
     runnerLiveness,
     collectorLiveness,
     leaseSnapshot,
+    managedInfra,
     // The maintenance beat, for tests: timer-owned in production, hand-driven
     // in tests (a pass reachable only from a 60s interval is untestable).
     maintenancePass,
