@@ -317,6 +317,37 @@ export function registerConsoleRoutes(app, {
     // must never turn into upstream probes.
     app.get("/api/fleet/v1/managed-infra", fleetForward(() => "/api/fleet/v1/managed-infra"));
     app.get("/api/fleet/v1/managed-infra/:id", fleetForward((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}`));
+
+    // Runtime plane (AI 运行面 v1): reads under the console gate; lifecycle
+    // actions (pause/resume/retire) forward to the observer with the console
+    // identity recorded as the actor. The observer stays the single source of
+    // truth for state + audit events.
+    app.get("/api/fleet/v1/runtime/contract", fleetForward(() => "/api/fleet/v1/runtime/contract"));
+    app.get("/api/fleet/v1/workloads", fleetForward(() => "/api/fleet/v1/workloads"));
+    app.get("/api/fleet/v1/workloads/:id/events", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/events`));
+    app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
+    app.get("/api/fleet/v1/leases", fleetForward((req) => `/api/fleet/v1/leases${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/tenants/:tenant/quota", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`));
+
+    const workloadAction = (action) => async (req, res) => {
+      if (!(await gate(req, res))) return;
+      const actor = req.consoleIdentity?.email || "console";
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/${action}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-wanxing-actor": actor },
+          body: JSON.stringify({ reason: typeof req.body?.reason === "string" ? req.body.reason : null }),
+        });
+      } catch (e) {
+        return res.status(502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      return res.status(r.status).type(r.headers.get("content-type") || "application/json").send(body);
+    };
+    for (const action of ["pause", "resume", "retire"]) {
+      app.post(`/api/wanxing/v1/console/workloads/:id/${action}`, express.json({ limit: "4kb" }), workloadAction(action));
+    }
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────

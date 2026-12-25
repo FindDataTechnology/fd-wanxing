@@ -1119,6 +1119,173 @@
               }
             }
           }
+        },
+        "workloads": {
+          "type": "object",
+          "description": "AI 运行面 v1：统一 workload 视图概览（同 GET /api/fleet/v1/workloads）；读已存状态与计数，不触发探测。",
+          "required": [
+            "summary",
+            "leases",
+            "workloads"
+          ],
+          "properties": {
+            "generated_at": {
+              "type": "number"
+            },
+            "contract": {
+              "type": "string"
+            },
+            "deployment": {
+              "type": "object"
+            },
+            "summary": {
+              "type": "object",
+              "required": [
+                "total",
+                "online",
+                "paused",
+                "retired"
+              ],
+              "properties": {
+                "total": {
+                  "type": "number"
+                },
+                "online": {
+                  "type": "number"
+                },
+                "paused": {
+                  "type": "number"
+                },
+                "retired": {
+                  "type": "number"
+                },
+                "health": {
+                  "type": "object"
+                },
+                "calls_total": {
+                  "type": "number"
+                },
+                "calls_ok": {
+                  "type": "number"
+                },
+                "calls_failed": {
+                  "type": "number"
+                }
+              }
+            },
+            "leases": {
+              "type": "object",
+              "required": [
+                "active",
+                "released",
+                "expired",
+                "leaked_active",
+                "total"
+              ]
+            },
+            "quotas": {
+              "type": "array"
+            },
+            "workloads": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "display_name",
+                  "kind",
+                  "owner",
+                  "tenant",
+                  "entry",
+                  "status",
+                  "health",
+                  "last_call_at",
+                  "usage",
+                  "cost",
+                  "sla_window",
+                  "quota"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string"
+                  },
+                  "tenant": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "online",
+                      "paused",
+                      "retired"
+                    ]
+                  },
+                  "health": {
+                    "type": "object",
+                    "required": [
+                      "status",
+                      "reason",
+                      "probed_at"
+                    ]
+                  },
+                  "last_call_at": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "usage": {
+                    "type": "object",
+                    "required": [
+                      "calls_total",
+                      "calls_ok",
+                      "calls_failed",
+                      "calls_pending"
+                    ]
+                  },
+                  "cost": {
+                    "type": "object",
+                    "required": [
+                      "currency",
+                      "usd",
+                      "unit_price_usd",
+                      "priced",
+                      "basis"
+                    ]
+                  },
+                  "sla_window": {
+                    "type": "object",
+                    "required": [
+                      "window_hours",
+                      "calls",
+                      "ok",
+                      "failed",
+                      "availability",
+                      "target"
+                    ]
+                  },
+                  "quota": {
+                    "type": "object",
+                    "required": [
+                      "max_concurrent_leases",
+                      "max_calls_per_minute",
+                      "active_leases",
+                      "calls_last_minute"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

@@ -93,6 +93,9 @@ export function OpsView() {
   const [lineBusy, setLineBusy] = useState(false);
   const [unbindArm, setUnbindArm] = useState(null); // line awaiting the second click
   const [lineDraft, setLineDraft] = useState({ line: "", agentSlug: "", accent: "", anonymous: false });
+  // Runtime plane (AI 运行面 v1): lifecycle actions from the ops panel.
+  const [workloadBusy, setWorkloadBusy] = useState(null); // `${id}:${action}`
+  const [workloadErr, setWorkloadErr] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -229,6 +232,26 @@ export function OpsView() {
     }
   };
 
+  const runWorkloadAction = async (id, action) => {
+    setWorkloadBusy(`${id}:${action}`);
+    setWorkloadErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      const b = await authFetch("/api/fleet/v1/board");
+      if (b.ok) setBoard(await b.json());
+    } catch (err) {
+      setWorkloadErr(String(err?.message || err));
+    } finally {
+      setWorkloadBusy(null);
+    }
+  };
+
   useEffect(() => {
     loadPlans();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -353,6 +376,14 @@ export function OpsView() {
       : s === "unhealthy" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
         : s === "unreachable" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
           : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
+  // AI 运行面 (AI 运行面 v1): board.workloads rides the board snapshot (no
+  // probes on read). Unknown metrics stay「暂无数据」— never a fabricated 100%.
+  const runtimePlane = board?.workloads ?? null;
+  const WORKLOAD_STATUS_LABEL = { online: "在线", paused: "已暂停", retired: "已退役" };
+  const WORKLOAD_STATUS_CLS = (s) =>
+    s === "online" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+      : s === "paused" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
   // 短期执行 (add-fleet-cell-views): cell 遥测段——board.cells 缺席=observer 未升级。
   const cells = Object.entries(board?.cells ?? {});
   const st = board?.shortterm ?? null;
@@ -527,6 +558,90 @@ export function OpsView() {
             </div>
           </div>
         ))}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="runtime-workloads-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            AI 运行面 · workloads <span className="text-xs font-normal text-slate-400">（一次声明即上线 · 租约/配额 · 生命周期动作）</span>
+          </div>
+          {runtimePlane?.summary && (
+            <div className="text-xs text-slate-500">
+              共 <b>{runtimePlane.summary.total ?? 0}</b> 个 · 在线 <b>{runtimePlane.summary.online ?? 0}</b>
+              · 暂停 <b>{runtimePlane.summary.paused ?? 0}</b> · 退役 <b>{runtimePlane.summary.retired ?? 0}</b>
+              {runtimePlane.leases && (
+                <span>
+                  {" "}· 租约 活跃 <b>{runtimePlane.leases.active ?? 0}</b>
+                  / 已回收 <b>{runtimePlane.leases.expired ?? 0}</b>
+                  / 泄漏 <b>{runtimePlane.leases.leaked_active ?? 0}</b>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+        {board?.workloads === undefined && (
+          <div className="text-slate-500">此段不可用（observer 未升级到携带 workloads）——升级 observer 后自动出现。</div>
+        )}
+        {runtimePlane && (runtimePlane.workloads ?? []).length === 0 && (
+          <div className="text-slate-500">尚无 workload 声明——向观测面 POST /api/fleet/v1/workloads 声明后按统一字段显示状态、最近调用、用量、成本与 SLA 窗口。</div>
+        )}
+        {workloadErr && <div className="text-xs text-rose-600 dark:text-rose-400">动作失败：{workloadErr}</div>}
+        {(runtimePlane?.workloads ?? []).map((w) => {
+          const busy = (a) => workloadBusy === `${w.id}:${a}`;
+          const availability = w.sla_window?.availability;
+          return (
+            <div key={w.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-1.5 rounded text-xs ${WORKLOAD_STATUS_CLS(w.status)}`}>{WORKLOAD_STATUS_LABEL[w.status] ?? w.status}</span>
+                <span className={`px-1.5 rounded text-xs ${managedStatusCls(w.health?.status)}`}>{MANAGED_STATUS_LABEL[w.health?.status] ?? w.health?.status}</span>
+                <span className="font-medium">{w.display_name}</span>
+                <span className="text-xs text-slate-400 font-mono">{w.id}</span>
+                <span className="text-xs text-slate-500">{w.kind}</span>
+                <span className="text-xs text-slate-400">归属 {w.owner} · 租户 {w.tenant}</span>
+                <span className="ml-auto flex gap-1">
+                  {w.status === "online" && (
+                    <button
+                      type="button"
+                      disabled={Boolean(workloadBusy)}
+                      onClick={() => runWorkloadAction(w.id, "pause")}
+                      className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-50"
+                    >{busy("pause") ? "暂停中…" : "暂停"}</button>
+                  )}
+                  {w.status === "paused" && (
+                    <button
+                      type="button"
+                      disabled={Boolean(workloadBusy)}
+                      onClick={() => runWorkloadAction(w.id, "resume")}
+                      className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-50"
+                    >{busy("resume") ? "恢复中…" : "恢复"}</button>
+                  )}
+                  {w.status !== "retired" && (
+                    <button
+                      type="button"
+                      disabled={Boolean(workloadBusy)}
+                      onClick={() => runWorkloadAction(w.id, "retire")}
+                      className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                    >{busy("retire") ? "退役中…" : "退役"}</button>
+                  )}
+                </span>
+              </div>
+              <div className="text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+                <span>最近调用：<b>{w.last_call_at ? `${fmtAgo(Date.now() - Number(w.last_call_at))}前` : "暂无数据"}</b></span>
+                <span>用量：<b>{w.usage?.calls_total ?? 0}</b> 次（成功 {w.usage?.calls_ok ?? 0} / 失败 {w.usage?.calls_failed ?? 0}）</span>
+                <span>成本：<b>{w.cost?.usd != null ? `$${w.cost.usd}` : "暂无数据"}</b></span>
+                <span>
+                  SLA 可用率：<b>{availability != null ? `${(Number(availability) * 100).toFixed(1)}%` : "暂无数据"}</b>
+                  （近 {w.sla_window?.window_hours ?? 24}h · {w.sla_window?.calls ?? 0} 次{w.sla_window?.target != null ? ` · 目标 ${Number(w.sla_window.target) * 100}%` : ""}）
+                </span>
+                <span>租约：<b>{w.quota?.active_leases ?? 0}</b>/{w.quota?.max_concurrent_leases ?? "-"} 并发 · 配额 {w.quota?.max_calls_per_minute ?? "-"}/min（近 1 分钟 {w.quota?.calls_last_minute ?? 0}）</span>
+              </div>
+              <div className="text-xs text-slate-400 font-mono truncate" title={w.entry?.stable_path}>
+                稳定入口：{w.entry?.stable_path}
+                {w.health?.reason ? ` · 健康原因：${w.health.reason}` : ""}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="cells-panel">

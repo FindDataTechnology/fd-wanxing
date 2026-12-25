@@ -17,6 +17,16 @@ const observer = createObserver({
   rollupIntervalMs: num(process.env.FLEET_ROLLUP_SECS, 60) * 1000,
   retentionMs: num(process.env.FLEET_RETENTION_DAYS, 14) * 24 * 3600_000,
   managedInfraIntervalMs: num(process.env.FLEET_MANAGED_INFRA_PROBE_SECS, 300) * 1000,
+  // Runtime plane (AI 运行面 v1): deployment mode/capabilities + lease/quota
+  // knobs. Defaults keep public-cloud with every capability on; a private
+  // deployment can disable a capability explicitly (501, never fake success).
+  deploymentMode: process.env.WANXING_DEPLOYMENT_MODE || "public-cloud",
+  disabledCapabilities: process.env.WANXING_DISABLED_CAPABILITIES || process.env.FLEET_DISABLED_CAPABILITIES || "",
+  defaultTenantMaxConcurrent: num(process.env.FLEET_TENANT_MAX_CONCURRENT, 8),
+  defaultTenantMaxCallsPerMinute: num(process.env.FLEET_TENANT_MAX_RPM, 240),
+  leaseDefaultTtlMs: num(process.env.FLEET_LEASE_TTL_MS, 15000),
+  leaseSweepIntervalMs: num(process.env.FLEET_LEASE_SWEEP_SECS, 5) * 1000,
+  workloadHealthIntervalMs: num(process.env.FLEET_WORKLOAD_HEALTH_SECS, 60) * 1000,
   log: (m) => console.log(`[fleet-observer] ${m}`),
   // Stats plane (add-stats-plane-v1): collector token env-provision (hash at
   // boot), sub2api read-only pull credentials.

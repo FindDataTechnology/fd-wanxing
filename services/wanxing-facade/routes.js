@@ -242,12 +242,13 @@ export function registerWanxingRoutes(app, {
     observerFetch: (() => {
       const observerUrl = () => resolveBase("facade", "observer", env).value ?? "";
       const observerToken = () => resolve("facade", "observer", env).token ?? "";
-      return async (p) => {
+      return async (p, init = {}) => {
         const base = observerUrl();
         const tok = observerToken();
         if (!base || !tok) throw Object.assign(new Error("observer url/token not configured"), { status: 503 });
         return (fetchImpl ?? fetch)(`${base}${p}`, {
-          headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+          ...init,
+          headers: { ...(init.headers ?? {}), ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
         });
       };
     })(),

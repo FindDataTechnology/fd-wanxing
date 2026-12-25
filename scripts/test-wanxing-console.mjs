@@ -43,9 +43,13 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
     };
     const entry = { name: "S", visibility: "public", metadata: {}, ...(disabledEntry ? { is_enabled: false } : {}) };
     const obsUrls = [];
+    const obsCalls = [];
     const fetchImpl = async (url, init = {}) => {
       if (url.startsWith("http://127.0.0.1:")) return fetch(url, init);
-      if (url.startsWith("https://obs.internal")) obsUrls.push(url);
+      if (url.startsWith("https://obs.internal")) {
+        obsUrls.push(url);
+        obsCalls.push({ url, method: init.method || "GET", body: init.body ?? null, headers: init.headers || {} });
+      }
       if (registryFails && url.startsWith("https://reg.internal")) return new Response("{}", { status: 503 });
       if (url.startsWith("https://reg.internal/api/agents/packs/Pk1")) {
         if (init.method === "PUT") registryWrites.push(JSON.parse(init.body));
@@ -63,6 +67,28 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           reads_only: true,
           objects: [{ id: "agent-runner-fleet", kind: "runner-fleet", display_name: "agent-runner 机群", owner: "paas/agent-runner", status: "healthy" }],
           summary: { total: 1, healthy: 1, unhealthy: 0, unreachable: 0, unknown: 0, no_data: 0 },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads") && (init.method || "GET") === "GET") {
+        if (url.endsWith("/events")) {
+          return new Response(JSON.stringify({ workload_id: "wx-demo", events: [] }), { headers: { "Content-Type": "application/json" } });
+        }
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          contract: "wanxing-runtime.v1",
+          summary: { total: 1, online: 1, paused: 0, retired: 0 },
+          leases: { active: 0, released: 0, expired: 0, leaked_active: 0, total: 0 },
+          workloads: [{ id: "wx-demo", display_name: "Demo", kind: "agent-service", owner: "platform", tenant: "platform", status: "online" }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
+        const action = url.split("/").pop();
+        return new Response(JSON.stringify({ id: "wx-demo", status: action === "pause" ? "paused" : action === "resume" ? "online" : "retired", events: [] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/leases")) {
+        return new Response(JSON.stringify({
+          generated_at: 1, contract: "wanxing-runtime.v1",
+          summary: { active: 1, released: 2, expired: 1, leaked_active: 0, total: 4 }, leases: [],
         }), { headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
@@ -95,7 +121,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       },
     });
     const srv = http.createServer(app).listen(0);
-    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv, logs, obsUrls }));
+    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv, logs, obsUrls, obsCalls }));
   }));
 }
 
@@ -824,6 +850,47 @@ test("managed infra: console forwards the read-only list under the gate; refresh
     const one = await fetch(`${base}/api/fleet/v1/managed-infra/agent-runner-fleet`, { headers: H });
     assert.equal(one.status, 200);
     assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/managed-infra/agent-runner-fleet");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane (AI 运行面 v1): console-gated reads + lifecycle actions ────
+test("runtime plane: console forwards workload/lease reads under the gate and lifecycle actions with the console actor", async () => {
+  const { srv, base, packsSrv, obsUrls, obsCalls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/pause`, { method: "POST" })).status, 401);
+
+    const list = await fetch(`${base}/api/fleet/v1/workloads`, { headers: H });
+    assert.equal(list.status, 200);
+    assert.equal((await list.json()).workloads[0].id, "wx-demo");
+
+    const leases = await fetch(`${base}/api/fleet/v1/leases?status=active`, { headers: H });
+    assert.equal(leases.status, 200);
+    assert.equal((await leases.json()).summary.leaked_active, 0);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/leases?status=active");
+
+    const paused = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/pause`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: JSON.stringify({ reason: "maint" }),
+    });
+    assert.equal(paused.status, 200);
+    assert.equal((await paused.json()).status, "paused");
+    const call = obsCalls.at(-1);
+    assert.equal(call.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/pause");
+    assert.equal(call.method, "POST");
+    assert.equal(call.headers["x-wanxing-actor"], "console");
+    assert.equal(call.headers.Authorization, `Bearer ${TOKEN}`, "observer service credential is swapped in by the facade");
+    assert.deepEqual(JSON.parse(call.body), { reason: "maint" });
+
+    const retired = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/retire`, { method: "POST", headers: H });
+    assert.equal(retired.status, 200);
+    assert.equal((await retired.json()).status, "retired");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

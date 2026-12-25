@@ -1,0 +1,72 @@
+{
+  "contract": "wanxing-runtime.v1",
+  "description": "AI 运行面：任何 AI 能力一次声明即上线运行；一个平面看清并管住所有线上运行；租约与配额公平；公有云与私有化同形交付。",
+  "endpoints": {
+    "contract": "GET /api/fleet/v1/runtime/contract",
+    "declare": "POST /api/fleet/v1/workloads",
+    "list": "GET /api/fleet/v1/workloads",
+    "detail": "GET /api/fleet/v1/workloads/:id",
+    "events": "GET /api/fleet/v1/workloads/:id/events",
+    "probe": "POST /api/fleet/v1/workloads/:id/probe",
+    "entry": "ANY /api/fleet/v1/workloads/:id/entry[/subpath]",
+    "pause": "POST /api/fleet/v1/workloads/:id/pause",
+    "resume": "POST /api/fleet/v1/workloads/:id/resume",
+    "retire": "POST /api/fleet/v1/workloads/:id/retire",
+    "leases_list": "GET /api/fleet/v1/leases",
+    "lease_acquire": "POST /api/fleet/v1/leases",
+    "lease_heartbeat": "POST /api/fleet/v1/leases/:id/heartbeat",
+    "lease_release": "POST /api/fleet/v1/leases/:id/release",
+    "quota_get": "GET /api/fleet/v1/tenants/:tenant/quota",
+    "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota"
+  },
+  "declaration": {
+    "required": ["id", "kind", "display_name", "owner", "entry_url"],
+    "optional": ["tenant", "requirements", "sla_target", "unit_price_usd"],
+    "kinds": ["agent-service", "model-endpoint", "mcp-tool", "sandbox", "data-job", "other"],
+    "requirements": {
+      "health_url": "http(s) URL or absolute path; omitted => health no_data (never assumed healthy)",
+      "replicas": "integer 1..10000 (default 1)",
+      "concurrency": "integer 1..100000 (default 16)",
+      "timeout_ms": "integer 100..120000 (default 15000)",
+      "credentials": "array of env/credential names; a missing one rejects the whole declaration (400), nothing is stored"
+    }
+  },
+  "workload_view": {
+    "fields": [
+      "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
+      "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
+      "sla_target", "unit_price_usd", "created_at", "updated_at", "status_changed_at"
+    ],
+    "status": ["online", "paused", "retired"],
+    "health": ["healthy", "unhealthy", "unreachable", "unknown", "no_data"],
+    "honest_nulls": "sla_window.availability=null when no finished calls in the 24h window; cost.usd=null when unit price is undeclared or there are no calls. Renders as 暂无数据, never a fabricated 100% or $0."
+  },
+  "lease_view": {
+    "fields": ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
+    "status": ["active", "released", "expired"],
+    "rules": {
+      "heartbeat": "extends expires_at; an expired lease cannot be heartbeated back",
+      "sweep": "active leases past expires_at -> expired + reclaimed_at set; summary.leaked_active must be 0",
+      "every_entry_call": "stable entry acquires a lease, records one invocation and releases the lease on completion"
+    }
+  },
+  "tenant_quota": {
+    "fields": ["tenant", "max_concurrent_leases", "max_calls_per_minute", "updated_at", "updated_by", "source"],
+    "defaults": { "max_concurrent_leases": 8, "max_calls_per_minute": 240 },
+    "throttling": {
+      "TENANT_QUOTA_EXCEEDED": "429 + Retry-After: 1 when active leases reach max_concurrent_leases",
+      "TENANT_RATE_LIMITED": "429 + Retry-After: 1 when leases created in the last 60s reach max_calls_per_minute"
+    }
+  },
+  "deliverability": {
+    "deployment_modes": ["public-cloud", "private"],
+    "capabilities": ["workloads", "lifecycle_actions", "leases", "tenant_quotas", "entry_proxy"],
+    "missing_capability": "HTTP 501 { error: { code: 'CAPABILITY_NOT_AVAILABLE', capability, message: '此部署不具备 <capability> 能力' } } — never a fake success",
+    "same_contract": "GET /api/fleet/v1/workloads and /workloads/:id answer the same fields/status vocabulary in public-cloud and private deployments"
+  },
+  "error_codes": [
+    "INVALID_DECLARATION", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+    "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
+    "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE"
+  ]
+}

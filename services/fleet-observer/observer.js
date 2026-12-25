@@ -16,6 +16,7 @@ import { createStatsStore, packOfAgent } from "./stats-store.js";
 import { deriveFleetHealth, parseRhythmMs } from "./health.js";
 import { ulid } from "./ulid.js";
 import { createManagedInfraPlane } from "./managed-infra.js";
+import { createWorkloadPlane } from "./workload-plane.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
 
@@ -109,6 +110,18 @@ export function createObserver({
   // so the board never depends on someone opening a panel.
   managedInfraProbeTimeoutMs = 5000,
   managedInfraIntervalMs = 300_000,
+  // Runtime plane (AI 运行面 v1): workload declarations / lifecycle /
+  // leases+quotas / stable entry. Deployment mode + capability switches make
+  // public-cloud and private deployments answer the same contract while a
+  // missing capability is an explicit 501 (never a fake success).
+  deploymentMode = process.env.WANXING_DEPLOYMENT_MODE || "public-cloud",
+  disabledCapabilities = process.env.WANXING_DISABLED_CAPABILITIES || "",
+  defaultTenantMaxConcurrent = 8,
+  defaultTenantMaxCallsPerMinute = 240,
+  leaseDefaultTtlMs = 15000,
+  leaseSweepIntervalMs = 5000,
+  workloadHealthIntervalMs = 60_000,
+  workloadHealthTimeoutMs = 2500,
 }) {
   const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -127,6 +140,22 @@ export function createObserver({
     fetchImpl: fetchImpl ?? undefined,
     now,
     probeTimeoutMs: managedInfraProbeTimeoutMs,
+    log: say,
+  });
+  // Runtime plane (AI 运行面 v1): workload declarations + lifecycle actions +
+  // leases/tenant quotas + stable entry proxy, persisted in the same observer
+  // store (PG in production; SQLite fixture in tests).
+  const workloadPlane = createWorkloadPlane({
+    store,
+    fetchImpl: fetchImpl ?? undefined,
+    now,
+    env: process.env,
+    deploymentMode,
+    disabledCapabilities,
+    defaultMaxConcurrentLeases: defaultTenantMaxConcurrent,
+    defaultMaxCallsPerMinute: defaultTenantMaxCallsPerMinute,
+    leaseTtlMs: leaseDefaultTtlMs,
+    healthTimeoutMs: workloadHealthTimeoutMs,
     log: say,
   });
   const requireToken = (req, res) => {
@@ -742,6 +771,25 @@ export function createObserver({
     managedInfra.refreshAll().catch((e) => say(`managed-infra probe error: ${e?.message ?? e}`));
   }, 8_000);
   bootManagedInfraProbe.unref?.();
+  // Runtime plane timers: lease expiry sweeper (so a killed runner's lease is
+  // reclaimed without waiting for a read) and periodic workload health probes.
+  const leaseSweepTimer = setInterval(() => {
+    try {
+      const n = workloadPlane.sweepLeases();
+      if (n > 0) say(`runtime leases expired+reclaimed: ${n}`);
+    } catch (e) {
+      say(`lease sweep error: ${e?.message ?? e}`);
+    }
+  }, leaseSweepIntervalMs);
+  leaseSweepTimer.unref?.();
+  const workloadHealthTimer = setInterval(() => {
+    workloadPlane.refreshHealthAll().catch((e) => say(`workload health probe error: ${e?.message ?? e}`));
+  }, workloadHealthIntervalMs);
+  workloadHealthTimer.unref?.();
+  const bootWorkloadHealthProbe = setTimeout(() => {
+    workloadPlane.refreshHealthAll().catch((e) => say(`workload health probe error: ${e?.message ?? e}`));
+  }, 10_000);
+  bootWorkloadHealthProbe.unref?.();
   const sub2apiTimer = setInterval(() => { sub2apiPull().catch((e) => say(`sub2api pull error: ${e.message}`)); }, 3600_000);
   sub2apiTimer.unref?.();
   // Pull once at boot: an hourly-only schedule leaves the billed caliber empty
@@ -1103,6 +1151,9 @@ export function createObserver({
       // Managed infra plane (契约纳管 v0): last stored readings of the
       // external AI-native infra objects (never probes on a read).
       managed_infra: managedInfra.summary(),
+      // Runtime plane (AI 运行面 v1): workload/lease/usage/SLA summary for
+      // the board and the console panel (synchronous read, no probes).
+      workloads: workloadPlane.snapshot(),
     });
   });
 
@@ -1193,6 +1244,132 @@ export function createObserver({
     }
   });
 
+  // ── Runtime plane (AI 运行面 v1) ──────────────────────────────────────────
+  // Workload declarations → stable entry / lifecycle actions / leases+quotas /
+  // invocation metering. Same service credential as the rest of the observer
+  // API; capability switches let a deployment say "此部署不具备 X" explicitly.
+  const capabilityError = (name) => ({
+    error: { code: "CAPABILITY_NOT_AVAILABLE", capability: name, message: `此部署不具备 ${name} 能力` },
+  });
+  const capGate = (name) => (req, res, next) => {
+    if (workloadPlane.capabilityEnabled(name)) return next();
+    return res.status(501).json(capabilityError(name));
+  };
+  const actorFrom = (req) => {
+    const h = req.headers["x-wanxing-actor"];
+    if (typeof h === "string" && h.trim()) return h.trim();
+    if (req.body && typeof req.body.actor === "string" && req.body.actor.trim()) return req.body.actor.trim();
+    return "service";
+  };
+
+  app.get("/api/fleet/v1/runtime/contract", (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(workloadPlane.contract());
+  });
+
+  app.get("/api/fleet/v1/workloads", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(workloadPlane.snapshot());
+  });
+
+  app.post("/api/fleet/v1/workloads", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.declare(req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.workload);
+  });
+
+  // Stable entry: always addressed by workload id; re-declaring entry_url
+  // re-points upstream behind the same path. Every call acquires a lease,
+  // records an invocation and releases the lease on completion.
+  const entryHandler = (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!workloadPlane.capabilityEnabled("workloads")) return res.status(501).json(capabilityError("workloads"));
+    workloadPlane.handleEntry(req, res, req.params.id).catch((e) => {
+      if (!res.headersSent) res.status(502).json({ error: { code: "UPSTREAM_UNREACHABLE", message: String(e?.message ?? e) } });
+    });
+  };
+  app.all("/api/fleet/v1/workloads/:id/entry", entryHandler);
+  app.all("/api/fleet/v1/workloads/:id/entry/*", entryHandler);
+
+  app.get("/api/fleet/v1/workloads/:id/events", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const row = store.runtimeWorkloadGet(req.params.id);
+    if (!row) return res.status(404).json({ error: { code: "WORKLOAD_NOT_FOUND", message: `unknown workload: ${req.params.id}` } });
+    res.json({ workload_id: row.id, events: store.runtimeWorkloadEvents(row.id) });
+  });
+
+  app.get("/api/fleet/v1/workloads/:id", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const obj = workloadPlane.get(req.params.id);
+    if (!obj) return res.status(404).json({ error: { code: "WORKLOAD_NOT_FOUND", message: `unknown workload: ${req.params.id}` } });
+    res.json(obj);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/probe", capGate("workloads"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const obj = await workloadPlane.probeWorkload(req.params.id);
+      if (!obj) return res.status(404).json({ error: { code: "WORKLOAD_NOT_FOUND", message: `unknown workload: ${req.params.id}` } });
+      res.json(obj);
+    } catch (e) {
+      res.status(500).json({ error: { code: "PROBE_FAILED", message: String(e?.message ?? e) } });
+    }
+  });
+
+  for (const action of ["pause", "resume", "retire"]) {
+    app.post(`/api/fleet/v1/workloads/:id/${action}`, capGate("lifecycle_actions"), (req, res) => {
+      if (!requireToken(req, res)) return;
+      const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;
+      const result = workloadPlane.act(req.params.id, action, { actor: actorFrom(req), reason });
+      if (!result.ok) return res.status(result.status).json(result.error);
+      res.json(result.workload);
+    });
+  }
+
+  app.get("/api/fleet/v1/leases", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listLeases(req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/leases", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.acquireLease(req.body, { actor: actorFrom(req) });
+    if (!result.ok) {
+      if (result.headers) for (const [k, v] of Object.entries(result.headers)) res.set(k, v);
+      return res.status(result.status).json(result.error);
+    }
+    res.status(201).json(result.lease);
+  });
+
+  app.post("/api/fleet/v1/leases/:id/heartbeat", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.heartbeatLease(req.params.id, req.body ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.lease);
+  });
+
+  app.post("/api/fleet/v1/leases/:id/release", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.releaseLease(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.lease);
+  });
+
+  app.get("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(workloadPlane.getQuota(req.params.tenant));
+  });
+
+  app.put("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setQuota(req.params.tenant, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.quota);
+  });
+
   app.get("/healthz", (_req, res) => res.json({ ok: true, retention: retentionSnapshot() }));
 
   return {
@@ -1211,6 +1388,7 @@ export function createObserver({
     collectorLiveness,
     leaseSnapshot,
     managedInfra,
+    workloadPlane,
     // The maintenance beat, for tests: timer-owned in production, hand-driven
     // in tests (a pass reachable only from a 60s interval is untestable).
     maintenancePass,
@@ -1224,6 +1402,9 @@ export function createObserver({
       if (bootPull) clearTimeout(bootPull);
       if (managedInfraTimer) clearInterval(managedInfraTimer);
       if (bootManagedInfraProbe) clearTimeout(bootManagedInfraProbe);
+      if (leaseSweepTimer) clearInterval(leaseSweepTimer);
+      if (workloadHealthTimer) clearInterval(workloadHealthTimer);
+      if (bootWorkloadHealthProbe) clearTimeout(bootWorkloadHealthProbe);
       bookkeeper?.stop();
       store.close();
       statsStore.close();

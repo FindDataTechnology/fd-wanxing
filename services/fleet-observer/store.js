@@ -323,6 +323,74 @@ export function createEventStore({ file, pgUri } = {}) {
     status_reason TEXT,
     readings_json TEXT NOT NULL
   )`);
+  // Runtime plane (AI 运行面 v1): workload declarations outlive raw events.
+  // Leases/quotas/invocations are control-plane records; no business payload
+  // of a workload is stored here (only method/path/status/duration).
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workloads (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    tenant TEXT NOT NULL,
+    entry_url TEXT NOT NULL,
+    requirements_json TEXT NOT NULL,
+    sla_target REAL,
+    unit_price_usd REAL,
+    status TEXT NOT NULL DEFAULT 'online',
+    health_status TEXT NOT NULL DEFAULT 'no_data',
+    health_reason TEXT,
+    health_probed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    status_changed_at INTEGER NOT NULL
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_events (
+    id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    reason TEXT,
+    at INTEGER NOT NULL
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_events_wl ON runtime_workload_events(workload_id, at)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_tenant_quotas (
+    tenant TEXT PRIMARY KEY,
+    max_concurrent_leases INTEGER NOT NULL,
+    max_calls_per_minute INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_leases (
+    lease_id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    tenant TEXT NOT NULL,
+    holder TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    released_at INTEGER,
+    reclaimed_at INTEGER
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_tenant_status ON runtime_leases(tenant, status)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_wl_status ON runtime_leases(workload_id, status)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_expires ON runtime_leases(status, expires_at)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_invocations (
+    id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    tenant TEXT NOT NULL,
+    lease_id TEXT,
+    method TEXT NOT NULL DEFAULT '',
+    path TEXT NOT NULL DEFAULT '',
+    http_status INTEGER,
+    outcome TEXT NOT NULL DEFAULT 'pending',
+    error_code TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    duration_ms INTEGER
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON runtime_invocations(workload_id, started_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON runtime_invocations(tenant, started_at)`);
   } // !isPg: SQLite schema + migration guards
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
@@ -347,6 +415,38 @@ export function createEventStore({ file, pgUri } = {}) {
     ts: r.ts, ingested_at: r.ingested_at, trace_id: r.trace_id,
     payload: JSON.parse(r.payload || "{}"),
   });
+
+  const mapWorkload = (r) => r ? {
+    id: r.id,
+    display_name: r.display_name,
+    kind: r.kind,
+    owner: r.owner,
+    tenant: r.tenant,
+    entry_url: r.entry_url,
+    requirements: JSON.parse(r.requirements_json || "{}"),
+    sla_target: r.sla_target == null ? null : Number(r.sla_target),
+    unit_price_usd: r.unit_price_usd == null ? null : Number(r.unit_price_usd),
+    status: r.status,
+    health_status: r.health_status ?? "no_data",
+    health_reason: r.health_reason ?? null,
+    health_probed_at: r.health_probed_at == null ? null : Number(r.health_probed_at),
+    created_at: Number(r.created_at),
+    updated_at: Number(r.updated_at),
+    status_changed_at: Number(r.status_changed_at),
+  } : null;
+
+  const mapLease = (r) => r ? {
+    lease_id: r.lease_id,
+    workload_id: r.workload_id,
+    tenant: r.tenant,
+    holder: r.holder ?? "",
+    status: r.status,
+    created_at: Number(r.created_at),
+    heartbeat_at: Number(r.heartbeat_at),
+    expires_at: Number(r.expires_at),
+    released_at: r.released_at == null ? null : Number(r.released_at),
+    reclaimed_at: r.reclaimed_at == null ? null : Number(r.reclaimed_at),
+  } : null;
 
   // Shared hourly accumulation (rollupHour / rollupHourCommit —
   // wanxing-storage-longevity 1.1): with a progress pair, the bucket rows AND
@@ -708,6 +808,234 @@ export function createEventStore({ file, pgUri } = {}) {
           status_reason: r.status_reason ?? null,
           readings: JSON.parse(r.readings_json || "{}"),
         });
+      }
+      return out;
+    },
+
+    // ── Runtime plane (AI 运行面 v1) ────────────────────────────────────────
+    runtimeWorkloadUpsert(decl, nowMs) {
+      const existing = this.runtimeWorkloadGet(decl.id);
+      const ts = Number(nowMs);
+      if (existing) {
+        db.prepare(`UPDATE runtime_workloads SET
+          display_name = ?, kind = ?, owner = ?, tenant = ?, entry_url = ?, requirements_json = ?,
+          sla_target = ?, unit_price_usd = ?, updated_at = ?
+          WHERE id = ?`).run(
+          decl.display_name, decl.kind, decl.owner, decl.tenant, decl.entry_url,
+          JSON.stringify(decl.requirements), decl.sla_target ?? null, decl.unit_price_usd ?? null,
+          ts, decl.id,
+        );
+      } else {
+        db.prepare(`INSERT INTO runtime_workloads
+          (id, display_name, kind, owner, tenant, entry_url, requirements_json, sla_target, unit_price_usd,
+           status, health_status, health_reason, health_probed_at, created_at, updated_at, status_changed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', 'no_data', NULL, NULL, ?, ?, ?)`).run(
+          decl.id, decl.display_name, decl.kind, decl.owner, decl.tenant, decl.entry_url,
+          JSON.stringify(decl.requirements), decl.sla_target ?? null, decl.unit_price_usd ?? null,
+          ts, ts, ts,
+        );
+      }
+      return { created: !existing, row: this.runtimeWorkloadGet(decl.id) };
+    },
+
+    runtimeWorkloadGet(id) {
+      return mapWorkload(db.prepare("SELECT * FROM runtime_workloads WHERE id = ?").get(id));
+    },
+
+    runtimeWorkloadList() {
+      return db.prepare("SELECT * FROM runtime_workloads ORDER BY id").all().map(mapWorkload);
+    },
+
+    runtimeWorkloadSetStatus(id, status, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare("UPDATE runtime_workloads SET status = ?, status_changed_at = ?, updated_at = ? WHERE id = ?")
+        .run(status, ts, ts, id);
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadSetHealth(id, probedAt, status, reason) {
+      db.prepare("UPDATE runtime_workloads SET health_status = ?, health_reason = ?, health_probed_at = ? WHERE id = ?")
+        .run(status, reason ?? null, Number(probedAt), id);
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadEventAdd(ev) {
+      db.prepare(`INSERT INTO runtime_workload_events (id, workload_id, action, actor, reason, at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(ev.id, ev.workload_id, ev.action, ev.actor ?? "", ev.reason ?? null, Number(ev.at));
+    },
+
+    runtimeWorkloadEvents(workloadId, limit = 50) {
+      const n = Math.max(1, Math.min(Number(limit) || 50, 500));
+      return db.prepare("SELECT * FROM runtime_workload_events WHERE workload_id = ? ORDER BY at DESC, id DESC LIMIT ?")
+        .all(workloadId, n)
+        .map((r) => ({
+          id: r.id, workload_id: r.workload_id, action: r.action,
+          actor: r.actor ?? "", reason: r.reason ?? null, at: Number(r.at),
+        }));
+    },
+
+    runtimeTenantQuotaGet(tenant) {
+      const r = db.prepare("SELECT * FROM runtime_tenant_quotas WHERE tenant = ?").get(tenant);
+      if (!r) return null;
+      return {
+        tenant: r.tenant,
+        max_concurrent_leases: Number(r.max_concurrent_leases),
+        max_calls_per_minute: Number(r.max_calls_per_minute),
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      };
+    },
+
+    runtimeTenantQuotaSet(q, nowMs) {
+      db.prepare(`INSERT INTO runtime_tenant_quotas (tenant, max_concurrent_leases, max_calls_per_minute, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(tenant) DO UPDATE SET max_concurrent_leases = excluded.max_concurrent_leases,
+          max_calls_per_minute = excluded.max_calls_per_minute, updated_at = excluded.updated_at,
+          updated_by = excluded.updated_by`).run(
+        q.tenant, q.max_concurrent_leases, q.max_calls_per_minute, Number(nowMs), q.updated_by ?? "",
+      );
+      return this.runtimeTenantQuotaGet(q.tenant);
+    },
+
+    runtimeTenantQuotaList() {
+      return db.prepare("SELECT * FROM runtime_tenant_quotas ORDER BY tenant").all().map((r) => ({
+        tenant: r.tenant,
+        max_concurrent_leases: Number(r.max_concurrent_leases),
+        max_calls_per_minute: Number(r.max_calls_per_minute),
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      }));
+    },
+
+    runtimeLeaseAdd(lease) {
+      db.prepare(`INSERT INTO runtime_leases
+        (lease_id, workload_id, tenant, holder, status, created_at, heartbeat_at, expires_at, released_at, reclaimed_at)
+        VALUES (?, ?, ?, ?, 'active', ?, ?, ?, NULL, NULL)`).run(
+        lease.lease_id, lease.workload_id, lease.tenant, lease.holder ?? "",
+        Number(lease.created_at), Number(lease.heartbeat_at), Number(lease.expires_at),
+      );
+      return this.runtimeLeaseGet(lease.lease_id);
+    },
+
+    runtimeLeaseGet(leaseId) {
+      return mapLease(db.prepare("SELECT * FROM runtime_leases WHERE lease_id = ?").get(leaseId));
+    },
+
+    runtimeLeaseHeartbeat(leaseId, nowMs, expiresAt) {
+      db.prepare("UPDATE runtime_leases SET heartbeat_at = ?, expires_at = ? WHERE lease_id = ? AND status = 'active'")
+        .run(Number(nowMs), Number(expiresAt), leaseId);
+      return this.runtimeLeaseGet(leaseId);
+    },
+
+    runtimeLeaseRelease(leaseId, nowMs) {
+      db.prepare("UPDATE runtime_leases SET status = 'released', released_at = ? WHERE lease_id = ? AND status = 'active'")
+        .run(Number(nowMs), leaseId);
+      return this.runtimeLeaseGet(leaseId);
+    },
+
+    runtimeLeaseSweepExpired(nowMs) {
+      const ts = Number(nowMs);
+      const res = db.prepare(`UPDATE runtime_leases
+        SET status = 'expired', reclaimed_at = ?, released_at = COALESCE(released_at, ?)
+        WHERE status = 'active' AND expires_at <= ?`).run(ts, ts, ts);
+      return Number(res?.changes ?? 0);
+    },
+
+    runtimeLeaseExpireByWorkload(workloadId, nowMs) {
+      const ts = Number(nowMs);
+      const res = db.prepare(`UPDATE runtime_leases
+        SET status = 'expired', reclaimed_at = ?, released_at = COALESCE(released_at, ?)
+        WHERE workload_id = ? AND status = 'active'`).run(ts, ts, workloadId);
+      return Number(res?.changes ?? 0);
+    },
+
+    runtimeLeaseCountActive(tenant, nowMs) {
+      const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE tenant = ? AND status = 'active' AND expires_at > ?")
+        .get(tenant, Number(nowMs));
+      return Number(r?.n) || 0;
+    },
+
+    runtimeLeaseCountActiveByWorkload(workloadId, nowMs) {
+      const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE workload_id = ? AND status = 'active' AND expires_at > ?")
+        .get(workloadId, Number(nowMs));
+      return Number(r?.n) || 0;
+    },
+
+    runtimeLeaseCountRecentByTenant(tenant, sinceMs) {
+      const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE tenant = ? AND created_at >= ?")
+        .get(tenant, Number(sinceMs));
+      return Number(r?.n) || 0;
+    },
+
+    runtimeLeaseList({ status = null, workloadId = null, tenant = null, limit = 200 } = {}) {
+      const where = [];
+      const args = [];
+      if (status && status !== "all") { where.push("status = ?"); args.push(status); }
+      if (workloadId) { where.push("workload_id = ?"); args.push(workloadId); }
+      if (tenant) { where.push("tenant = ?"); args.push(tenant); }
+      const n = Math.max(1, Math.min(Number(limit) || 200, 1000));
+      const sql = `SELECT * FROM runtime_leases ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY created_at DESC, lease_id DESC LIMIT ?`;
+      return db.prepare(sql).all(...args, n).map(mapLease);
+    },
+
+    runtimeLeaseCounts(nowMs) {
+      const rows = db.prepare("SELECT status, COUNT(*) AS n FROM runtime_leases GROUP BY status").all();
+      const out = { active: 0, released: 0, expired: 0 };
+      for (const r of rows) out[r.status] = Number(r.n) || 0;
+      const leaked = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE status = 'active' AND expires_at <= ?")
+        .get(Number(nowMs));
+      out.leaked_active = Number(leaked?.n) || 0;
+      out.total = out.active + out.released + out.expired;
+      return out;
+    },
+
+    runtimeInvocationStart(inv) {
+      db.prepare(`INSERT INTO runtime_invocations
+        (id, workload_id, tenant, lease_id, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(
+        inv.id, inv.workload_id, inv.tenant, inv.lease_id ?? null,
+        inv.method ?? "", inv.path ?? "", Number(inv.started_at),
+      );
+    },
+
+    runtimeInvocationFinish(id, { endedAt, durationMs, httpStatus, outcome, errorCode }) {
+      db.prepare(`UPDATE runtime_invocations SET ended_at = ?, duration_ms = ?, http_status = ?, outcome = ?, error_code = ?
+        WHERE id = ?`).run(
+        Number(endedAt), Number(durationMs) || 0, httpStatus == null ? null : Number(httpStatus),
+        outcome, errorCode ?? null, id,
+      );
+    },
+
+    runtimeInvocationTotals() {
+      const rows = db.prepare(`SELECT workload_id,
+          COUNT(*) AS calls_total,
+          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS calls_ok,
+          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS calls_failed,
+          SUM(CASE WHEN outcome = 'pending' THEN 1 ELSE 0 END) AS calls_pending,
+          MAX(started_at) AS last_call_at
+        FROM runtime_invocations GROUP BY workload_id`).all();
+      const out = new Map();
+      for (const r of rows) {
+        out.set(r.workload_id, {
+          calls_total: Number(r.calls_total) || 0,
+          calls_ok: Number(r.calls_ok) || 0,
+          calls_failed: Number(r.calls_failed) || 0,
+          calls_pending: Number(r.calls_pending) || 0,
+          last_call_at: r.last_call_at == null ? null : Number(r.last_call_at),
+        });
+      }
+      return out;
+    },
+
+    runtimeInvocationWindow(sinceMs) {
+      const rows = db.prepare(`SELECT workload_id,
+          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
+          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed
+        FROM runtime_invocations WHERE started_at >= ? GROUP BY workload_id`).all(Number(sinceMs));
+      const out = new Map();
+      for (const r of rows) {
+        out.set(r.workload_id, { ok: Number(r.ok) || 0, failed: Number(r.failed) || 0 });
       }
       return out;
     },
