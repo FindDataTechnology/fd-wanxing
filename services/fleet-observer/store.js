@@ -380,6 +380,7 @@ export function createEventStore({ file, pgUri } = {}) {
     workload_id TEXT NOT NULL,
     tenant TEXT NOT NULL,
     lease_id TEXT,
+    caller TEXT NOT NULL DEFAULT '',
     method TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL DEFAULT '',
     http_status INTEGER,
@@ -391,6 +392,9 @@ export function createEventStore({ file, pgUri } = {}) {
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON runtime_invocations(workload_id, started_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON runtime_invocations(tenant, started_at)`);
+  if (!db.prepare("PRAGMA table_info(runtime_invocations)").all().some((c) => c.name === "caller")) {
+    db.exec("ALTER TABLE runtime_invocations ADD COLUMN caller TEXT NOT NULL DEFAULT ''");
+  }
   } // !isPg: SQLite schema + migration guards
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
@@ -602,6 +606,16 @@ export function createEventStore({ file, pgUri } = {}) {
     tx();
     return acc.size;
   };
+
+  function invocationWhere(workloadId, { outcome = null, tenant = null, since = null, until = null } = {}) {
+    const where = ["i.workload_id = ?"];
+    const args = [workloadId];
+    if (outcome) { where.push("i.outcome = ?"); args.push(outcome); }
+    if (tenant) { where.push("i.tenant = ?"); args.push(tenant); }
+    if (since != null) { where.push("i.started_at >= ?"); args.push(Number(since)); }
+    if (until != null) { where.push("i.started_at <= ?"); args.push(Number(until)); }
+    return { where, args };
+  }
 
   return {
     close() { db.close(); },
@@ -992,10 +1006,22 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeInvocationStart(inv) {
       db.prepare(`INSERT INTO runtime_invocations
-        (id, workload_id, tenant, lease_id, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
-        VALUES (?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(
-        inv.id, inv.workload_id, inv.tenant, inv.lease_id ?? null,
+        (id, workload_id, tenant, lease_id, caller, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(
+        inv.id, inv.workload_id, inv.tenant, inv.lease_id ?? null, inv.caller ?? "",
         inv.method ?? "", inv.path ?? "", Number(inv.started_at),
+      );
+    },
+
+    // Rejected entry attempts (auth / retired / paused / quota / capability):
+    // recorded as outcome='rejected' with no lease; never billed, never billed in calls_total.
+    runtimeInvocationReject(inv) {
+      db.prepare(`INSERT INTO runtime_invocations
+        (id, workload_id, tenant, lease_id, caller, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 'rejected', ?, ?, ?, 0)`).run(
+        inv.id, inv.workload_id, inv.tenant, inv.caller ?? "", inv.method ?? "", inv.path ?? "",
+        inv.http_status == null ? null : Number(inv.http_status), inv.error_code ?? null,
+        Number(inv.started_at), Number(inv.ended_at ?? inv.started_at),
       );
     },
 
@@ -1009,11 +1035,12 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeInvocationTotals() {
       const rows = db.prepare(`SELECT workload_id,
-          COUNT(*) AS calls_total,
+          COUNT(CASE WHEN outcome != 'rejected' THEN 1 END) AS calls_total,
           SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS calls_ok,
           SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS calls_failed,
           SUM(CASE WHEN outcome = 'pending' THEN 1 ELSE 0 END) AS calls_pending,
-          MAX(started_at) AS last_call_at
+          SUM(CASE WHEN outcome = 'rejected' THEN 1 ELSE 0 END) AS calls_rejected,
+          MAX(CASE WHEN outcome != 'rejected' THEN started_at END) AS last_call_at
         FROM runtime_invocations GROUP BY workload_id`).all();
       const out = new Map();
       for (const r of rows) {
@@ -1022,6 +1049,7 @@ export function createEventStore({ file, pgUri } = {}) {
           calls_ok: Number(r.calls_ok) || 0,
           calls_failed: Number(r.calls_failed) || 0,
           calls_pending: Number(r.calls_pending) || 0,
+          calls_rejected: Number(r.calls_rejected) || 0,
           last_call_at: r.last_call_at == null ? null : Number(r.last_call_at),
         });
       }
@@ -1040,11 +1068,8 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
-    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null } = {}) {
-      const where = ["i.workload_id = ?"];
-      const args = [workloadId];
-      if (outcome) { where.push("i.outcome = ?"); args.push(outcome); }
-      if (tenant) { where.push("i.tenant = ?"); args.push(tenant); }
+    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null, since = null, until = null } = {}) {
+      const { where, args } = invocationWhere(workloadId, { outcome, tenant, since, until });
       const n = Math.max(1, Math.min(Number(limit) || 50, 500));
       const rows = db.prepare(`SELECT i.*, l.holder AS holder
         FROM runtime_invocations i
@@ -1055,6 +1080,7 @@ export function createEventStore({ file, pgUri } = {}) {
         id: r.id,
         workload_id: r.workload_id,
         tenant: r.tenant,
+        caller: String(r.caller || "").trim() || r.holder || null,
         holder: r.holder ?? null,
         lease_id: r.lease_id ?? null,
         method: r.method ?? "",
@@ -1066,6 +1092,23 @@ export function createEventStore({ file, pgUri } = {}) {
         ended_at: r.ended_at == null ? null : Number(r.ended_at),
         duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
       }));
+    },
+
+    runtimeInvocationSummary(workloadId, { outcome = null, tenant = null, since = null, until = null } = {}) {
+      const { where, args } = invocationWhere(workloadId, { outcome, tenant, since, until });
+      const r = db.prepare(`SELECT COUNT(*) AS total,
+          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
+          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN outcome = 'pending' THEN 1 ELSE 0 END) AS pending,
+          SUM(CASE WHEN outcome = 'rejected' THEN 1 ELSE 0 END) AS rejected
+        FROM runtime_invocations i WHERE ${where.join(" AND ")}`).get(...args);
+      return {
+        total: Number(r?.total) || 0,
+        ok: Number(r?.ok) || 0,
+        failed: Number(r?.failed) || 0,
+        pending: Number(r?.pending) || 0,
+        rejected: Number(r?.rejected) || 0,
+      };
     },
 
     // ── Board helpers ───────────────────────────────────────────────────────

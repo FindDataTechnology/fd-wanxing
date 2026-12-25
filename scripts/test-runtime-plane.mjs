@@ -3,7 +3,7 @@
 //
 //   node --test scripts/test-runtime-plane.mjs
 //
-// Covers the four v4 runtime stories end-to-end against a real observer app:
+// Covers the four v4 runtime stories plus v2/v3 call-trace coverage end-to-end against a real observer app:
 //   us-wx-run-any-ai-workload : declare → online, stable entry, re-point,
 //                               restart-surviving state, 400 on missing fields
 //                               or credentials with no half-online row.
@@ -446,9 +446,11 @@ test("us-wx-deliverable: public cloud and private deployment answer the same con
     assert.deepEqual(cPub.error_codes, cPriv.error_codes);
     // The live contract advertises the v2 invocation trace fields + query error.
     assert.ok(cPub.fields.invocation.includes("holder"));
+    assert.ok(cPub.fields.invocation.includes("caller"));
     assert.ok(cPub.fields.invocation.includes("cost"));
-    assert.deepEqual(cPub.status.invocation, ["ok", "failed", "pending"]);
+    assert.deepEqual(cPub.status.invocation, ["ok", "failed", "pending", "rejected"]);
     assert.ok(cPub.error_codes.includes("INVALID_QUERY"));
+    assert.ok(cPub.error_codes.includes("AUTH_REQUIRED"));
 
     // The SAME declaration payload enters both deployments and answers the same shape.
     const declaration = decl("wx-portable", up.base, { kind: "model-endpoint", sla_target: 0.95, unit_price_usd: 0.002 });
@@ -532,12 +534,21 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.equal(t.contract, RUNTIME_CONTRACT);
     assert.equal(t.workload_id, "wx-trace");
     assert.deepEqual(t.pricing, { currency: "USD", unit_price_usd: 0.0025, priced: true, basis: "calls" });
-    assert.deepEqual(t.filters, { outcome: null, tenant: null });
+    assert.deepEqual(t.filters, { outcome: null, tenant: null, since: null, until: null });
     assert.equal(t.summary.shown, 2);
     assert.equal(t.summary.limit, 50);
+    assert.equal(t.summary.total, 2);
     assert.equal(t.summary.ok, 1);
     assert.equal(t.summary.failed, 1);
     assert.equal(t.summary.pending, 0);
+    assert.equal(t.summary.rejected, 0);
+    assert.equal(t.reconciliation.scope, "all");
+    assert.equal(t.reconciliation.usage_calls_total, 2);
+    assert.equal(t.reconciliation.usage_cost_usd, 0.005);
+    assert.equal(t.reconciliation.trace_accepted_calls, 2);
+    assert.equal(t.reconciliation.trace_rejected_calls, 0);
+    assert.equal(t.reconciliation.trace_cost_usd, 0.005);
+    assert.equal(t.reconciliation.matches_usage, true);
     assert.equal(t.invocations.length, 2);
     const [latest, earlier] = t.invocations;
     assert.equal(latest.outcome, "failed");
@@ -547,6 +558,7 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.ok(latest.path.endsWith("/wx-trace/entry/boom"));
     assert.equal(latest.tenant, "tenant-b");
     assert.equal(latest.holder, "runner-bad");
+    assert.equal(latest.caller, "runner-bad");
     assert.ok(latest.lease_id, "trace row links back to the invocation lease");
     assert.ok(Number.isInteger(latest.duration_ms) && latest.duration_ms >= 0);
     assert.ok(latest.started_at >= earlier.started_at);
@@ -559,15 +571,18 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.ok(earlier.path.endsWith("/wx-trace/entry/run?x=1"));
     assert.equal(earlier.tenant, "tenant-a");
     assert.equal(earlier.holder, "worker-7");
+    assert.equal(earlier.caller, "worker-7");
     assert.ok(Number.isInteger(earlier.duration_ms) && earlier.duration_ms >= 0);
     assert.equal(earlier.cost.usd, 0.0025);
 
     // Filters: outcome, tenant, limit, explicit all.
     const failedOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=failed")).json;
-    assert.deepEqual(failedOnly.filters, { outcome: "failed", tenant: null });
+    assert.deepEqual(failedOnly.filters, { outcome: "failed", tenant: null, since: null, until: null });
     assert.equal(failedOnly.invocations.length, 1);
     assert.equal(failedOnly.invocations[0].outcome, "failed");
-    assert.deepEqual(failedOnly.summary, { shown: 1, limit: 50, ok: 0, failed: 1, pending: 0 });
+    assert.deepEqual(failedOnly.summary, { shown: 1, limit: 50, total: 1, ok: 0, failed: 1, pending: 0, rejected: 0 });
+    assert.equal(failedOnly.reconciliation.scope, "filtered");
+    assert.equal(failedOnly.reconciliation.matches_usage, null);
     const tenantOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?tenant=tenant-a")).json;
     assert.equal(tenantOnly.invocations.length, 1);
     assert.equal(tenantOnly.invocations[0].holder, "worker-7");
@@ -575,11 +590,12 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     const limited = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?limit=1")).json;
     assert.equal(limited.summary.limit, 1);
     assert.equal(limited.summary.shown, 1);
+    assert.equal(limited.summary.total, 2);
     assert.equal(limited.invocations.length, 1);
     assert.equal(limited.invocations[0].outcome, "failed");
     const all = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=all")).json;
     assert.equal(all.invocations.length, 2);
-    assert.deepEqual(all.filters, { outcome: null, tenant: null });
+    assert.deepEqual(all.filters, { outcome: null, tenant: null, since: null, until: null });
 
     // Unpriced workload: rows exist, pricing and per-call cost stay null (never 0).
     const freeTrace = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-free/invocations")).json;
@@ -602,6 +618,183 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.equal((await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations", undefined, { token: null })).status, 401);
   } finally {
     await h.close();
+    await up.close();
+  }
+});
+
+test("runtime plane v3: rejected calls (auth/state/quota/capability) are traced, time-windowed and reconciled with usage", async () => {
+  const up = await upstream("V3");
+  const h = await harness();
+  try {
+    // Priced workload with one accepted call and every rejection class.
+    assert.equal((await call(h.base, "POST", "/api/fleet/v1/workloads", decl("wx-v3", up.base, { unit_price_usd: 0.004 }))).status, 201);
+
+    // 1) Auth rejection with an explicit caller hint (proxy-forwarded holder) and tenant header.
+    const anon1 = await call(h.base, "POST", "/api/fleet/v1/workloads/wx-v3/entry/run", { q: 1 }, {
+      token: null, headers: { "x-wanxing-holder": "anon-runner", "x-wanxing-tenant": "tenant-x" },
+    });
+    assert.equal(anon1.status, 401);
+    assert.equal(anon1.json.error.code, "AUTH_REQUIRED");
+    // 2) Auth rejection without any caller hint → caller/tenant recorded as unauthenticated.
+    const anon2 = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/entry/run", undefined, { token: null });
+    assert.equal(anon2.status, 401);
+    h.clock.advance(1000);
+
+    // 3) Accepted call.
+    const okCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/entry/run", undefined, {
+      headers: { "x-wanxing-holder": "worker-1", "x-wanxing-tenant": "tenant-a" },
+    });
+    assert.equal(okCall.status, 200);
+    const afterAccepted = h.clock.now();
+    h.clock.advance(1000);
+
+    // 4) Paused → 503 WORKLOAD_PAUSED.
+    assert.equal((await call(h.base, "POST", "/api/fleet/v1/workloads/wx-v3/pause")).status, 200);
+    const pausedCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/entry/run", undefined, {
+      headers: { "x-wanxing-holder": "paused-runner", "x-wanxing-tenant": "tenant-a" },
+    });
+    assert.equal(pausedCall.status, 503);
+    assert.equal(pausedCall.json.error.code, "WORKLOAD_PAUSED");
+    assert.equal((await call(h.base, "POST", "/api/fleet/v1/workloads/wx-v3/resume")).status, 200);
+
+    // 5) Tenant concurrency quota exhausted → 429 TENANT_QUOTA_EXCEEDED.
+    assert.equal((await call(h.base, "PUT", "/api/fleet/v1/tenants/tenant-a/quota", { max_concurrent_leases: 1, max_calls_per_minute: 100 })).status, 200);
+    const hog = await call(h.base, "POST", "/api/fleet/v1/leases", { workload_id: "wx-v3", tenant: "tenant-a", holder: "lease-hog", ttl_ms: 5000 });
+    assert.equal(hog.status, 201);
+    const quotaCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/entry/run", undefined, {
+      headers: { "x-wanxing-holder": "quota-runner", "x-wanxing-tenant": "tenant-a" },
+    });
+    assert.equal(quotaCall.status, 429);
+    assert.equal(quotaCall.json.error.code, "TENANT_QUOTA_EXCEEDED");
+    assert.equal((await call(h.base, "POST", `/api/fleet/v1/leases/${hog.json.lease_id}/release`)).status, 200);
+
+    // 6) Retired → 410 WORKLOAD_RETIRED.
+    assert.equal((await call(h.base, "POST", "/api/fleet/v1/workloads/wx-v3/retire")).status, 200);
+    const retiredCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/entry/run", undefined, {
+      headers: { "x-wanxing-holder": "retired-runner", "x-wanxing-tenant": "tenant-a" },
+    });
+    assert.equal(retiredCall.status, 410);
+    assert.equal(retiredCall.json.error.code, "WORKLOAD_RETIRED");
+
+    // Full trace: 1 accepted + 5 rejected; rejected rows carry no lease, zero latency, null cost.
+    const trace = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/invocations");
+    assert.equal(trace.status, 200);
+    const t = trace.json;
+    assert.equal(t.summary.shown, 6);
+    assert.equal(t.summary.total, 6);
+    assert.equal(t.summary.ok, 1);
+    assert.equal(t.summary.failed, 0);
+    assert.equal(t.summary.pending, 0);
+    assert.equal(t.summary.rejected, 5);
+    assert.equal(t.invocations.length, 6);
+    const byError = Object.fromEntries(t.invocations.map((i) => [i.id, i]));
+    const authRows = t.invocations.filter((i) => i.error_code === "AUTH_REQUIRED").sort((a, b) => a.started_at - b.started_at);
+    assert.equal(authRows.length, 2);
+    const anonWithHint = authRows.find((i) => i.tenant === "tenant-x");
+    assert.equal(anonWithHint.outcome, "rejected");
+    assert.equal(anonWithHint.http_status, 401);
+    assert.equal(anonWithHint.caller, "anon-runner");
+    assert.equal(anonWithHint.holder, null);
+    assert.equal(anonWithHint.lease_id, null);
+    assert.equal(anonWithHint.duration_ms, 0);
+    assert.equal(anonWithHint.cost.usd, null);
+    assert.equal(anonWithHint.cost.priced, true);
+    const anonBare = authRows.find((i) => i.tenant === "unauthenticated");
+    assert.ok(anonBare, "auth rejection without headers is recorded as unauthenticated");
+    assert.equal(anonBare.caller, "unauthenticated");
+    const okRow = t.invocations.find((i) => i.outcome === "ok");
+    assert.equal(okRow.caller, "worker-1");
+    assert.equal(okRow.holder, "worker-1");
+    assert.equal(okRow.cost.usd, 0.004);
+    assert.ok(okRow.lease_id);
+    const pausedRow = t.invocations.find((i) => i.error_code === "WORKLOAD_PAUSED");
+    assert.equal(pausedRow.outcome, "rejected");
+    assert.equal(pausedRow.http_status, 503);
+    assert.equal(pausedRow.caller, "paused-runner");
+    assert.equal(pausedRow.cost.usd, null);
+    const quotaRow = t.invocations.find((i) => i.error_code === "TENANT_QUOTA_EXCEEDED");
+    assert.equal(quotaRow.outcome, "rejected");
+    assert.equal(quotaRow.http_status, 429);
+    assert.equal(quotaRow.caller, "quota-runner");
+    assert.equal(quotaRow.lease_id, null);
+    const retiredRow = t.invocations.find((i) => i.error_code === "WORKLOAD_RETIRED");
+    assert.equal(retiredRow.outcome, "rejected");
+    assert.equal(retiredRow.http_status, 410);
+    assert.equal(retiredRow.caller, "retired-runner");
+    assert.equal(byError[retiredRow.id].outcome, "rejected");
+
+    // Usage/cost exclude rejected calls → reconciliation matches all accepted calls.
+    const view = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3")).json;
+    assert.equal(view.usage.calls_total, 1);
+    assert.equal(view.usage.calls_ok, 1);
+    assert.equal(view.usage.calls_rejected, 5);
+    assert.equal(view.cost.usd, 0.004);
+    assert.equal(view.last_call_at, afterAccepted);
+    assert.deepEqual(t.reconciliation, {
+      scope: "all", usage_calls_total: 1, usage_cost_usd: 0.004,
+      trace_accepted_calls: 1, trace_rejected_calls: 5, trace_cost_usd: 0.004, matches_usage: true,
+    });
+
+    // Outcome filter + summary counts describe the whole matched set, not just shown rows.
+    const rejectedOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/invocations?outcome=rejected")).json;
+    assert.equal(rejectedOnly.invocations.length, 5);
+    assert.equal(rejectedOnly.summary.rejected, 5);
+    assert.equal(rejectedOnly.summary.ok, 0);
+    assert.equal(rejectedOnly.summary.total, 5);
+    assert.equal(rejectedOnly.reconciliation.scope, "filtered");
+    assert.equal(rejectedOnly.reconciliation.matches_usage, null);
+    assert.equal(rejectedOnly.reconciliation.trace_rejected_calls, 5);
+    const rejectedLimited = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/invocations?outcome=rejected&limit=2")).json;
+    assert.equal(rejectedLimited.summary.shown, 2);
+    assert.equal(rejectedLimited.summary.total, 5);
+    assert.equal(rejectedLimited.summary.rejected, 5);
+
+    // Time window: since / until accept epoch ms and ISO-8601; earlier rejections fall outside.
+    const sinceMid = (await call(h.base, "GET", `/api/fleet/v1/workloads/wx-v3/invocations?since=${afterAccepted}`)).json;
+    assert.equal(sinceMid.summary.total, 4);
+    assert.deepEqual(sinceMid.filters, { outcome: null, tenant: null, since: afterAccepted, until: null });
+    assert.equal(sinceMid.invocations.every((i) => i.started_at >= afterAccepted), true);
+    const untilIso = encodeURIComponent(new Date(afterAccepted).toISOString());
+    const untilMid = (await call(h.base, "GET", `/api/fleet/v1/workloads/wx-v3/invocations?until=${untilIso}`)).json;
+    assert.equal(untilMid.summary.total, 3);
+    assert.equal(untilMid.invocations.every((i) => i.started_at <= afterAccepted), true);
+    const window = (await call(h.base, "GET", `/api/fleet/v1/workloads/wx-v3/invocations?since=${afterAccepted}&until=${afterAccepted}&outcome=ok`)).json;
+    assert.equal(window.summary.total, 1);
+    assert.equal(window.invocations[0].caller, "worker-1");
+
+    // Invalid time windows are explicit 400s.
+    const badSince = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/invocations?since=not-a-time");
+    assert.equal(badSince.status, 400);
+    assert.equal(badSince.json.error.code, "INVALID_QUERY");
+    const inverted = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-v3/invocations?since=2000&until=1000");
+    assert.equal(inverted.status, 400);
+    assert.equal(inverted.json.error.code, "INVALID_QUERY");
+
+    // Unknown workload stays 404 and is not recorded.
+    assert.equal((await call(h.base, "GET", "/api/fleet/v1/workloads/nope/invocations")).status, 404);
+    assert.equal((await call(h.base, "GET", "/api/fleet/v1/workloads/nope/entry/run", undefined, { token: null })).status, 401);
+    assert.equal((await call(h.base, "GET", "/api/fleet/v1/workloads/nope/invocations")).status, 404);
+  } finally {
+    await h.close();
+  }
+
+  // Missing capability (entry_proxy disabled) is also recorded as rejected.
+  const cap = await harness({ extra: { disabledCapabilities: "entry_proxy" } });
+  try {
+    assert.equal((await call(cap.base, "POST", "/api/fleet/v1/workloads", decl("wx-v3-cap", up.base))).status, 201);
+    const r = await call(cap.base, "GET", "/api/fleet/v1/workloads/wx-v3-cap/entry/run", undefined, { headers: { "x-wanxing-holder": "cap-runner" } });
+    assert.equal(r.status, 501);
+    assert.equal(r.json.error.code, "CAPABILITY_NOT_AVAILABLE");
+    const tr = (await call(cap.base, "GET", "/api/fleet/v1/workloads/wx-v3-cap/invocations")).json;
+    assert.equal(tr.summary.rejected, 1);
+    assert.equal(tr.summary.ok, 0);
+    assert.equal(tr.invocations[0].error_code, "CAPABILITY_NOT_AVAILABLE");
+    assert.equal(tr.invocations[0].caller, "cap-runner");
+    assert.equal(tr.invocations[0].cost.usd, null);
+    assert.equal(tr.reconciliation.usage_calls_total, 0);
+    assert.equal(tr.reconciliation.matches_usage, true);
+  } finally {
+    await cap.close();
     await up.close();
   }
 });

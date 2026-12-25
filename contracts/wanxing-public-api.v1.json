@@ -1144,7 +1144,8 @@
                 "total",
                 "online",
                 "paused",
-                "retired"
+                "retired",
+                "calls_rejected"
               ],
               "properties": {
                 "total": {
@@ -1169,6 +1170,9 @@
                   "type": "number"
                 },
                 "calls_failed": {
+                  "type": "number"
+                },
+                "calls_rejected": {
                   "type": "number"
                 }
               }
@@ -1249,7 +1253,8 @@
                       "calls_total",
                       "calls_ok",
                       "calls_failed",
-                      "calls_pending"
+                      "calls_pending",
+                      "calls_rejected"
                     ]
                   },
                   "cost": {

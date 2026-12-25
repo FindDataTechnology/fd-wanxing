@@ -48,7 +48,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `status` | `online | paused | retired` |
 | `health` | `{status, reason, probed_at}`；`healthy | unhealthy | unreachable | unknown | no_data`（health 端点须返回 JSON `{ok: boolean}`，否则不猜健康） |
 | `last_call_at` | 最近调用时间（从未调用 = `null`，界面显示「暂无数据」） |
-| `usage` | `{calls_total, calls_ok, calls_failed, calls_pending}` |
+| `usage` | `{calls_total, calls_ok, calls_failed, calls_pending, calls_rejected}`（`calls_total` 只计已受理调用，`calls_rejected` 为被拒调用数，不参与成本） |
 | `cost` | `{currency:"USD", usd, unit_price_usd, priced, basis:"calls"}`；未声明单价或无调用时 `usd=null`（暂无数据） |
 | `sla_window` | `{window_hours:24, calls, ok, failed, availability, target}`；窗口内无完成调用时 `availability=null`（暂无数据，不编造 100%） |
 | `quota` | 当前租户配额与 `active_leases` / `calls_last_minute` |
@@ -64,13 +64,15 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ### 2.1 调用轨迹（who / when / status / latency / cost）
 
-`GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=`（observer service credential；控制台经 console gate 走同一路径）
+`GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until=`（observer service credential；控制台经 console gate 走同一路径）
 
-- query：`limit`（1..500，默认 50）、`outcome=ok|failed|pending|all`（其他值 → `400 INVALID_QUERY`）、`tenant`（精确过滤）。未知 workload → `404 WORKLOAD_NOT_FOUND`。
-- 返回 `{generated_at, contract, workload_id, filters, pricing, summary:{shown,limit,ok,failed,pending}, invocations:[...]}`；按 `started_at DESC, id DESC` 排序。
-- 每行：`id / workload_id / tenant / holder（由 lease 关联，无租约则 null）/ lease_id / method / path / http_status / outcome / error_code / started_at / ended_at / duration_ms / cost`。
-- 成本口径与总成本一致：仅非 `pending` 且 workload 已声明 `unit_price_usd` 时 `cost.usd = round6(unit_price_usd)`；未定价或进行中一律 `null`（界面「暂无数据」，不编造 0 元）。
-- `OpsView` 每个 workload 行有「查看调用轨迹」按钮，展开最近调用表格（时间、方法/路径、租户/holder、结果/错误码、耗时、成本）。
+- query：`limit`（1..500，默认 50）、`outcome=ok|failed|pending|rejected|all`（其他值 → `400 INVALID_QUERY`）、`tenant`（精确过滤）、`since` / `until`（epoch 毫秒或 ISO-8601，按 `started_at` 闭区间过滤；格式非法或 `since > until` → `400 INVALID_QUERY`）。未知 workload → `404 WORKLOAD_NOT_FOUND`。
+- 返回 `{generated_at, contract, workload_id, filters:{outcome,tenant,since,until}, pricing, summary:{shown,limit,total,ok,failed,pending,rejected}, reconciliation:{...}, invocations:[...]}`；按 `started_at DESC, id DESC` 排序。`summary` 的计数是对**全部匹配记录**的统计（`shown` 是本次返回条数，`total` 是匹配总数）。
+- 每行：`id / workload_id / tenant / caller / holder（由 lease 关联，无租约则 null）/ lease_id / method / path / http_status / outcome / error_code / started_at / ended_at / duration_ms / cost`。
+- 拒绝调用也入轨迹：入口鉴权失败（`401 AUTH_REQUIRED`）、workload 已退役（`410 WORKLOAD_RETIRED`）、已暂停（`503 WORKLOAD_PAUSED`）、租户并发/速率配额拒绝（`429 TENANT_QUOTA_EXCEEDED` / `TENANT_RATE_LIMITED`）与能力缺失（`501 CAPABILITY_NOT_AVAILABLE`）记为 `outcome=rejected`：无租约（`lease_id=null`）、`duration_ms=0`、`cost.usd=null`，**不计入** `usage.calls_total`、不产生成本；`caller` 取请求头 `x-wanxing-holder`（未带且为鉴权失败时记 `unauthenticated`，其余记 `entry-invocation`）。`caller` 在入口受理时一并写入，`holder` 仍由租约关联。
+- 成本口径与总成本一致：仅已受理的非 `pending` 调用（不含 `rejected`）且 workload 已声明 `unit_price_usd` 时 `cost.usd = round6(unit_price_usd)`；未定价、进行中或已拒绝一律 `null`（界面「暂无数据」/「不计量」，不编造 0 元）。
+- 对账：`reconciliation.scope` 为 `all`（无筛选）时 `matches_usage = (trace_accepted_calls === usage_calls_total && trace_cost_usd === usage_cost_usd)`，其中 `trace_accepted_calls = ok+failed+pending`、`usage_calls_total` 为 workload `usage.calls_total`（不含 rejected）；带任一筛选时为 `filtered`，`matches_usage=null`，界面提示「筛选子集（对账按全部）」。
+- `OpsView` 每个 workload 行有「查看调用轨迹」按钮，展开最近调用表格（时间、方法/路径、租户/caller、结果/错误码、耗时、成本/不计量），并提供「近1小时 / 近24小时 / 全部」时间窗切换、拒绝数与对账结果提示。
 
 ### 2.2 控制台自助声明 / 更新 workload
 

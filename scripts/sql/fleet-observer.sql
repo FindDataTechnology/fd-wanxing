@@ -153,6 +153,7 @@ CREATE TABLE IF NOT EXISTS observer.runtime_invocations (
   workload_id TEXT NOT NULL,
   tenant TEXT NOT NULL,
   lease_id TEXT,
+  caller TEXT NOT NULL DEFAULT '',
   method TEXT NOT NULL DEFAULT '',
   path TEXT NOT NULL DEFAULT '',
   http_status BIGINT,
@@ -164,3 +165,5 @@ CREATE TABLE IF NOT EXISTS observer.runtime_invocations (
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON observer.runtime_invocations(workload_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON observer.runtime_invocations(tenant, started_at);
+-- v3 call trace: caller identity is also recorded for rejected entry calls (no lease).
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller TEXT NOT NULL DEFAULT '';

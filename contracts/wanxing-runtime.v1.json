@@ -18,9 +18,9 @@
     "lease_release": "POST /api/fleet/v1/leases/:id/release",
     "quota_get": "GET /api/fleet/v1/tenants/:tenant/quota",
     "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota",
-    "invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=",
+    "invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until=",
     "console_declare": "POST /api/wanxing/v1/console/workloads",
-    "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant= (console gate)"
+    "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until= (console gate)"
   },
   "declaration": {
     "required": ["id", "kind", "display_name", "owner", "entry_url"],
@@ -58,7 +58,8 @@
     "defaults": { "max_concurrent_leases": 8, "max_calls_per_minute": 240 },
     "throttling": {
       "TENANT_QUOTA_EXCEEDED": "429 + Retry-After: 1 when active leases reach max_concurrent_leases",
-      "TENANT_RATE_LIMITED": "429 + Retry-After: 1 when leases created in the last 60s reach max_calls_per_minute"
+      "TENANT_RATE_LIMITED": "429 + Retry-After: 1 when leases created in the last 60s reach max_calls_per_minute",
+      "rejected_trace": "Rejected entry attempts (AUTH_REQUIRED, WORKLOAD_RETIRED, WORKLOAD_PAUSED, quota/rate limits, CAPABILITY_NOT_AVAILABLE) are recorded with outcome='rejected', no lease and null cost; they never count toward usage.calls_total and never bill."
     }
   },
   "deliverability": {
@@ -70,20 +71,30 @@
   "invocation_trace": {
     "query": {
       "limit": "integer 1..500 (default 50)",
-      "outcome": "ok | failed | pending | all (anything else -> 400 INVALID_QUERY)",
-      "tenant": "exact tenant filter"
+      "outcome": "ok | failed | pending | rejected | all (anything else -> 400 INVALID_QUERY)",
+      "tenant": "exact tenant filter",
+      "since": "epoch milliseconds or ISO-8601; started_at >= since (invalid -> 400 INVALID_QUERY)",
+      "until": "epoch milliseconds or ISO-8601; started_at <= until; since must be <= until (invalid -> 400 INVALID_QUERY)"
     },
     "fields": [
-      "id", "workload_id", "tenant", "holder", "lease_id", "method", "path",
+      "id", "workload_id", "tenant", "caller", "holder", "lease_id", "method", "path",
       "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"
     ],
+    "outcomes": ["ok", "failed", "pending", "rejected"],
+    "caller": "caller identity captured at the gateway: x-wanxing-holder for accepted calls, x-wanxing-holder or 'unauthenticated' for AUTH_REQUIRED, 'entry-invocation' otherwise; when a lease is linked, holder is still joined from the lease",
+    "rejected": "gateway-refused entry calls are recorded as outcome='rejected' with lease_id=null, duration_ms=0, cost.usd=null, http_status and error_code (AUTH_REQUIRED/WORKLOAD_RETIRED/WORKLOAD_PAUSED/TENANT_QUOTA_EXCEEDED/TENANT_RATE_LIMITED/CAPABILITY_NOT_AVAILABLE). They never count toward usage.calls_total and never bill.",
     "holder": "joined from the invocation lease (null when no lease is linked)",
-    "cost": "{currency:'USD', usd, unit_price_usd, priced, basis:'calls'}; usd = round6(unit_price_usd) only for finished (non-pending) calls on a priced workload, otherwise null (renders as 暂无数据, never $0)",
-    "summary": { "shown": "int", "limit": "int", "ok": "int", "failed": "int", "pending": "int" },
+    "cost": "{currency:'USD', usd, unit_price_usd, priced, basis:'calls'}; usd = round6(unit_price_usd) only for accepted finished calls (not pending, not rejected) on a priced workload, otherwise null (renders as 暂无数据, never $0)",
+    "summary": { "shown": "int (rows in this response)", "limit": "int", "total": "int (all rows matching the filters)", "ok": "int", "failed": "int", "pending": "int", "rejected": "int" },
+    "reconciliation": {
+      "scope": "all | filtered",
+      "fields": ["usage_calls_total", "usage_cost_usd", "trace_accepted_calls", "trace_rejected_calls", "trace_cost_usd", "matches_usage"],
+      "rule": "trace_accepted_calls = ok+failed+pending in the matched set; usage_calls_total = calls_total (excludes rejected); when scope=all matches_usage = (trace_accepted_calls === usage_calls_total && trace_cost_usd === usage_cost_usd), when scope=filtered matches_usage = null"
+    },
     "order": "started_at DESC, id DESC"
   },
   "error_codes": [
-    "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+    "AUTH_REQUIRED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
     "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
     "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE"
   ]

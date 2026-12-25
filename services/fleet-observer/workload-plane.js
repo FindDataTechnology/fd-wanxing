@@ -36,7 +36,7 @@ export const WORKLOAD_KINDS = [
 export const WORKLOAD_STATUSES = ["online", "paused", "retired"];
 export const HEALTH_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
 export const LEASE_STATUSES = ["active", "released", "expired"];
-export const INVOCATION_OUTCOMES = ["ok", "failed", "pending"];
+export const INVOCATION_OUTCOMES = ["ok", "failed", "pending", "rejected"];
 
 // Named capabilities a deployment may lack. Disabled ones answer 501 with an
 // explicit CAPABILITY_NOT_AVAILABLE — never a fake success.
@@ -219,6 +219,17 @@ function errorBody(code, message, extra = {}) {
 }
 
 const round6 = (n) => Number(Number(n).toFixed(6));
+
+// Time-window query values accept epoch milliseconds or ISO-8601 timestamps.
+// Anything else is a 400 INVALID_QUERY rather than a silently ignored filter.
+function parseTimeMs(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const s = String(value).trim();
+  const n = Number(s);
+  if (Number.isFinite(n)) return Math.trunc(n);
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
 const round4 = (n) => Number(Number(n).toFixed(4));
 
 export function createWorkloadPlane({
@@ -270,7 +281,7 @@ export function createWorkloadPlane({
           "sla_target", "unit_price_usd", "created_at", "updated_at", "status_changed_at",
         ],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
-        invocation: ["id", "workload_id", "tenant", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
+        invocation: ["id", "workload_id", "tenant", "caller", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -280,7 +291,7 @@ export function createWorkloadPlane({
         actions: WORKLOAD_ACTIONS,
       },
       error_codes: [
-        "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+        "AUTH_REQUIRED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
       ],
@@ -311,7 +322,7 @@ export function createWorkloadPlane({
     const t = now();
     store.runtimeLeaseSweepExpired(t);
     const totals = store.runtimeInvocationTotals().get(row.id) || {
-      calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, last_call_at: null,
+      calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, calls_rejected: 0, last_call_at: null,
     };
     const win = store.runtimeInvocationWindow(t - SLA_WINDOW_MS).get(row.id) || { ok: 0, failed: 0 };
     const winCalls = win.ok + win.failed;
@@ -346,6 +357,7 @@ export function createWorkloadPlane({
         calls_ok: totals.calls_ok,
         calls_failed: totals.calls_failed,
         calls_pending: totals.calls_pending,
+        calls_rejected: totals.calls_rejected ?? 0,
       },
       cost: {
         currency: "USD",
@@ -382,7 +394,7 @@ export function createWorkloadPlane({
       total: views.length,
       online: 0, paused: 0, retired: 0,
       health,
-      calls_total: 0, calls_ok: 0, calls_failed: 0,
+      calls_total: 0, calls_ok: 0, calls_failed: 0, calls_rejected: 0,
     };
     for (const v of views) {
       if (out[v.status] !== undefined) out[v.status] += 1;
@@ -390,6 +402,7 @@ export function createWorkloadPlane({
       out.calls_total += v.usage.calls_total;
       out.calls_ok += v.usage.calls_ok;
       out.calls_failed += v.usage.calls_failed;
+      out.calls_rejected += v.usage.calls_rejected ?? 0;
     }
     return out;
   }
@@ -632,32 +645,54 @@ export function createWorkloadPlane({
     }
     const outcome = outcomeRaw && outcomeRaw !== "all" ? outcomeRaw : null;
     const tenant = query.tenant ? String(query.tenant) : null;
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
     const limitRaw = Number(query.limit);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 50;
     const priced = row.unit_price_usd != null;
-    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant }).map((inv) => ({
+    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, since, until }).map((inv) => ({
       ...inv,
       cost: {
         currency: "USD",
-        usd: priced && inv.outcome !== "pending" ? round6(row.unit_price_usd) : null,
+        usd: priced && inv.outcome !== "pending" && inv.outcome !== "rejected" ? round6(row.unit_price_usd) : null,
         unit_price_usd: row.unit_price_usd,
         priced,
         basis: "calls",
       },
     }));
-    const summary = { shown: invocations.length, limit, ok: 0, failed: 0, pending: 0 };
-    for (const inv of invocations) {
-      if (summary[inv.outcome] !== undefined) summary[inv.outcome] += 1;
-    }
+    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, since, until });
+    const summary = { shown: invocations.length, limit, ...counts };
+    const totals = store.runtimeInvocationTotals().get(row.id) || {
+      calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, calls_rejected: 0, last_call_at: null,
+    };
+    const filtered = Boolean(outcome || tenant || since != null || until != null);
+    const accepted = counts.ok + counts.failed + counts.pending;
+    const usageCostUsd = priced && totals.calls_total > 0 ? round6(totals.calls_total * row.unit_price_usd) : null;
+    const traceCostUsd = priced && accepted > 0 ? round6(accepted * row.unit_price_usd) : null;
     return {
       ok: true, status: 200,
       body: {
         generated_at: now(),
         contract: RUNTIME_CONTRACT,
         workload_id: row.id,
-        filters: { outcome, tenant },
+        filters: { outcome, tenant, since, until },
         pricing: { currency: "USD", unit_price_usd: row.unit_price_usd, priced, basis: "calls" },
         summary,
+        reconciliation: {
+          scope: filtered ? "filtered" : "all",
+          usage_calls_total: totals.calls_total,
+          usage_cost_usd: usageCostUsd,
+          trace_accepted_calls: accepted,
+          trace_rejected_calls: counts.rejected,
+          trace_cost_usd: traceCostUsd,
+          matches_usage: filtered ? null : (accepted === totals.calls_total && traceCostUsd === usageCostUsd),
+        },
         invocations,
       },
     };
@@ -686,11 +721,57 @@ export function createWorkloadPlane({
     return declared;
   }
 
+  // Record a gateway-level rejection (auth/state/quota/capability) so no entry
+  // attempt is silently dropped. Rejected rows carry no lease, are never
+  // included in usage.calls_total, and never carry a billed cost.
+  function recordRejected({ workloadId, tenant, caller, method, path, httpStatus, errorCode }) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return null;
+    const t = now();
+    const invocationId = `inv_${ulid()}`;
+    store.runtimeInvocationReject({
+      id: invocationId,
+      workload_id: workloadId,
+      tenant: String(tenant || row.tenant || "unknown").slice(0, 100),
+      caller: String(caller || "").slice(0, 200),
+      method: String(method || "ENTRY").slice(0, 16),
+      path: String(path || "").slice(0, 500),
+      http_status: httpStatus ?? null,
+      error_code: errorCode ? String(errorCode).slice(0, 80) : null,
+      started_at: t,
+      ended_at: t,
+    });
+    return invocationId;
+  }
+
+  function recordEntryRejection(req, { httpStatus, errorCode }) {
+    const workloadId = req?.params?.id;
+    if (!workloadId) return null;
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return null;
+    const headerTenant = typeof req.headers?.["x-wanxing-tenant"] === "string" ? req.headers["x-wanxing-tenant"].trim().slice(0, 100) : "";
+    const headerHolder = typeof req.headers?.["x-wanxing-holder"] === "string" ? req.headers["x-wanxing-holder"].trim().slice(0, 200) : "";
+    const caller = headerHolder || (errorCode === "AUTH_REQUIRED" ? "unauthenticated" : "entry-invocation");
+    const tenant = headerTenant || (errorCode === "AUTH_REQUIRED" ? "unauthenticated" : row.tenant);
+    return recordRejected({
+      workloadId, tenant, caller, method: req.method, path: req.originalUrl, httpStatus, errorCode,
+    });
+  }
+
   function beginInvocation({ workloadId, tenant, holder, method = "ENTRY", path = "" }) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
-    if (row.status === "retired") return { ok: false, status: 410, error: errorBody("WORKLOAD_RETIRED", "workload is retired") };
-    if (row.status === "paused") return { ok: false, status: 503, error: errorBody("WORKLOAD_PAUSED", "workload is paused") };
+    const reject = (httpStatus, errorCode) => {
+      recordRejected({ workloadId, tenant: tenant || row.tenant, caller: holder || "entry-invocation", method, path, httpStatus, errorCode });
+    };
+    if (row.status === "retired") {
+      reject(410, "WORKLOAD_RETIRED");
+      return { ok: false, status: 410, error: errorBody("WORKLOAD_RETIRED", "workload is retired") };
+    }
+    if (row.status === "paused") {
+      reject(503, "WORKLOAD_PAUSED");
+      return { ok: false, status: 503, error: errorBody("WORKLOAD_PAUSED", "workload is paused") };
+    }
     const timeoutMs = Math.max(1000, Math.min(120000, Number(row.requirements?.timeout_ms) || 15000));
     const leaseRes = acquireLease({
       workload_id: workloadId,
@@ -698,11 +779,15 @@ export function createWorkloadPlane({
       holder: holder || "entry-invocation",
       ttl_ms: Math.max(timeoutMs + 5000, 15000),
     });
-    if (!leaseRes.ok) return leaseRes;
+    if (!leaseRes.ok) {
+      reject(leaseRes.status, leaseRes.error?.error?.code || "ENTRY_REJECTED");
+      return leaseRes;
+    }
     const t = now();
     const invocationId = `inv_${ulid()}`;
     store.runtimeInvocationStart({
       id: invocationId, workload_id: workloadId, tenant: leaseRes.lease.tenant, lease_id: leaseRes.lease.lease_id,
+      caller: holder || "entry-invocation",
       method: String(method || "ENTRY").slice(0, 16), path: String(path || "").slice(0, 500), started_at: t,
     });
     return { ok: true, workload: row, lease: leaseRes.lease, invocationId, startedAt: t };
@@ -728,6 +813,7 @@ export function createWorkloadPlane({
   // capabilities in scope) and records exactly one invocation + lease.
   async function handleEntry(req, res, workloadId) {
     if (!capabilityEnabled("entry_proxy")) {
+      recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE" });
       return res.status(501).json(errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 entry_proxy 能力", { capability: "entry_proxy" }));
     }
     const headerTenant = typeof req.headers["x-wanxing-tenant"] === "string" ? req.headers["x-wanxing-tenant"] : undefined;
@@ -883,6 +969,7 @@ export function createWorkloadPlane({
     releaseLease,
     listLeases,
     listInvocations,
+    recordEntryRejection,
     beginInvocation,
     finishInvocation,
     handleEntry,

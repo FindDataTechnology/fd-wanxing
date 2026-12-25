@@ -1283,8 +1283,15 @@ export function createObserver({
   // re-points upstream behind the same path. Every call acquires a lease,
   // records an invocation and releases the lease on completion.
   const entryHandler = (req, res) => {
-    if (!requireToken(req, res)) return;
-    if (!workloadPlane.capabilityEnabled("workloads")) return res.status(501).json(capabilityError("workloads"));
+    if (!ingestToken || req.headers.authorization !== `Bearer ${ingestToken}`) {
+      workloadPlane.recordEntryRejection(req, { httpStatus: 401, errorCode: "AUTH_REQUIRED" });
+      res.status(401).json({ error: { code: "AUTH_REQUIRED", message: "fleet service credential required" } });
+      return;
+    }
+    if (!workloadPlane.capabilityEnabled("workloads")) {
+      workloadPlane.recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE" });
+      return res.status(501).json(capabilityError("workloads"));
+    }
     workloadPlane.handleEntry(req, res, req.params.id).catch((e) => {
       if (!res.headersSent) res.status(502).json({ error: { code: "UPSTREAM_UNREACHABLE", message: String(e?.message ?? e) } });
     });

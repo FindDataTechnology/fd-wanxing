@@ -99,6 +99,7 @@ export function OpsView() {
   // Runtime plane v2: console self-service declaration + per-workload call trace.
   const [workloadTrace, setWorkloadTrace] = useState({}); // id -> {loading, error, data}
   const [workloadTraceId, setWorkloadTraceId] = useState(null); // expanded row
+  const [workloadTraceWindow, setWorkloadTraceWindow] = useState("all"); // all | 1h | 24h
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -244,10 +245,11 @@ export function OpsView() {
     }
   };
 
-  const loadWorkloadTrace = async (id) => {
+  const loadWorkloadTrace = async (id, windowKey = workloadTraceWindow) => {
     setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
     try {
-      const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/invocations?limit=50`);
+      const since = windowKey === "1h" ? `&since=${Date.now() - 3600000}` : windowKey === "24h" ? `&since=${Date.now() - 86400000}` : "";
+      const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/invocations?limit=50${since}`);
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: false, error: "", data: d } }));
@@ -256,13 +258,18 @@ export function OpsView() {
     }
   };
 
+  const changeWorkloadTraceWindow = async (id, key) => {
+    setWorkloadTraceWindow(key);
+    await loadWorkloadTrace(id, key);
+  };
+
   const toggleWorkloadTrace = async (id) => {
     if (workloadTraceId === id) {
       setWorkloadTraceId(null);
       return;
     }
     setWorkloadTraceId(id);
-    if (!workloadTrace[id]?.data) await loadWorkloadTrace(id);
+    if (!workloadTrace[id]?.data) await loadWorkloadTrace(id, workloadTraceWindow);
   };
 
   const submitWorkloadDeclaration = async (e) => {
@@ -455,11 +462,12 @@ export function OpsView() {
   // probes on read). Unknown metrics stay「暂无数据」— never a fabricated 100%.
   const runtimePlane = board?.workloads ?? null;
   const WORKLOAD_STATUS_LABEL = { online: "在线", paused: "已暂停", retired: "已退役" };
-  const INVOCATION_OUTCOME_LABEL = { ok: "成功", failed: "失败", pending: "进行中" };
+  const INVOCATION_OUTCOME_LABEL = { ok: "成功", failed: "失败", pending: "进行中", rejected: "已拒绝" };
   const INVOCATION_OUTCOME_CLS = (s) =>
     s === "ok" ? "text-emerald-600 dark:text-emerald-400"
-      : s === "failed" ? "text-rose-600 dark:text-rose-400"
-        : "text-amber-600 dark:text-amber-400";
+      : s === "rejected" ? "text-rose-600 dark:text-rose-400 font-medium"
+        : s === "failed" ? "text-rose-600 dark:text-rose-400"
+          : "text-amber-600 dark:text-amber-400";
   const wInputCls = "w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs";
   const WORKLOAD_STATUS_CLS = (s) =>
     s === "online" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
@@ -791,7 +799,7 @@ export function OpsView() {
                   onClick={() => toggleWorkloadTrace(w.id)}
                   className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
                 >{workloadTraceId === w.id ? "收起调用轨迹" : "查看调用轨迹"}</button>
-                <span className="text-xs text-slate-400">who / when / status / latency / cost · 入口每次调用自动记一条</span>
+                <span className="text-xs text-slate-400">who / when / status / latency / cost · 含被拒绝调用（鉴权/状态/配额）</span>
               </div>
               {workloadTraceId === w.id && (() => {
                 const tr = workloadTrace[w.id] || {};
@@ -805,8 +813,26 @@ export function OpsView() {
                         <span>单次成本：{data.pricing.priced ? `$${data.pricing.unit_price_usd}` : "未定价（暂无数据）"}</span>
                       )}
                       {data?.summary && (
-                        <span>成功 {data.summary.ok} · 失败 {data.summary.failed} · 进行中 {data.summary.pending}</span>
+                        <span>共 {data.summary.total ?? rows.length} 条 · 成功 {data.summary.ok} · 失败 {data.summary.failed} · 进行中 {data.summary.pending} · 已拒绝 {data.summary.rejected ?? 0}</span>
                       )}
+                      {data?.reconciliation && (
+                        <span data-testid={`workload-trace-reconcile-${w.id}`}>
+                          {data.reconciliation.scope === "all"
+                            ? `对账：轨迹已受理 ${data.reconciliation.trace_accepted_calls} 次 ${data.reconciliation.matches_usage ? "=" : "≠"} 用量 ${data.reconciliation.usage_calls_total} 次 ${data.reconciliation.matches_usage ? "✓" : "（不一致）"}`
+                            : `筛选子集（已受理 ${data.reconciliation.trace_accepted_calls} 次 / 已拒绝 ${data.reconciliation.trace_rejected_calls} 次；对账按全部 ${data.reconciliation.usage_calls_total} 次）`}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1" data-testid={`workload-trace-window-${w.id}`}>
+                        {[["1h", "近1小时"], ["24h", "近24小时"], ["all", "全部"]].map(([k, label]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => changeWorkloadTraceWindow(w.id, k)}
+                            disabled={Boolean(tr.loading)}
+                            className={`px-1.5 py-0.5 rounded border text-xs ${workloadTraceWindow === k ? "border-slate-500 text-slate-900 dark:text-slate-100" : "border-slate-200 dark:border-slate-700 text-slate-500"}`}
+                          >{label}</button>
+                        ))}
+                      </span>
                       <button
                         type="button"
                         onClick={() => loadWorkloadTrace(w.id)}
@@ -836,14 +862,14 @@ export function OpsView() {
                             <tr key={inv.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
                               <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(inv.started_at)}</td>
                               <td className="px-2 py-1 font-mono max-w-56 truncate" title={`${inv.method} ${inv.path}`}>{inv.method} {inv.path}</td>
-                              <td className="px-2 py-1">{inv.tenant}{inv.holder ? ` · ${inv.holder}` : ""}</td>
+                              <td className="px-2 py-1">{inv.tenant}{` · ${inv.caller ?? inv.holder ?? "—"}`}</td>
                               <td className="px-2 py-1 whitespace-nowrap">
                                 <span className={INVOCATION_OUTCOME_CLS(inv.outcome)}>{INVOCATION_OUTCOME_LABEL[inv.outcome] ?? inv.outcome}</span>
                                 {inv.http_status != null ? ` HTTP ${inv.http_status}` : ""}
                                 {inv.error_code ? ` · ${inv.error_code}` : ""}
                               </td>
                               <td className="px-2 py-1 whitespace-nowrap">{inv.duration_ms != null ? `${inv.duration_ms} ms` : "—"}</td>
-                              <td className="px-2 py-1 whitespace-nowrap">{inv.cost?.usd != null ? `$${inv.cost.usd}` : "暂无数据"}</td>
+                              <td className="px-2 py-1 whitespace-nowrap">{inv.outcome === "rejected" ? "不计量" : (inv.cost?.usd != null ? `$${inv.cost.usd}` : "暂无数据")}</td>
                             </tr>
                           ))}
                         </tbody>
