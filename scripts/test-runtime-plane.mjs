@@ -444,6 +444,11 @@ test("us-wx-deliverable: public cloud and private deployment answer the same con
     assert.deepEqual(cPub.fields, cPriv.fields);
     assert.deepEqual(cPub.status, cPriv.status);
     assert.deepEqual(cPub.error_codes, cPriv.error_codes);
+    // The live contract advertises the v2 invocation trace fields + query error.
+    assert.ok(cPub.fields.invocation.includes("holder"));
+    assert.ok(cPub.fields.invocation.includes("cost"));
+    assert.deepEqual(cPub.status.invocation, ["ok", "failed", "pending"]);
+    assert.ok(cPub.error_codes.includes("INVALID_QUERY"));
 
     // The SAME declaration payload enters both deployments and answers the same shape.
     const declaration = decl("wx-portable", up.base, { kind: "model-endpoint", sla_target: 0.95, unit_price_usd: 0.002 });
