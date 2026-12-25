@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "萬星：Agent 服务的对外运行与服务平台（constellation 线）",
+  "description": "萬星：AI 原生云端基础设施——负责 AI 的线上运行（constellation 线）",
   "engines": {
     "node": ">=20"
   },

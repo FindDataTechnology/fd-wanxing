@@ -639,14 +639,14 @@ test("5.1 status readouts are derived from the aggregate honestly (catalog size 
 test("5.2/5.3/5.4 the landing leads with readouts + agents and renders with no live data", async () => {
   const { IntroView } = await import("../src/views/IntroView.jsx");
   const html = renderOk(<IntroView />, "IntroView");
-  assert.ok(html.includes("Agent 服务的对外运行与服务平台"), "定位仍在");
+  assert.ok(html.includes("AI 原生云端基础设施"), "定位仍在");
   assert.ok(html.includes("对接文档"), "CTA 仍在");
   // Effects do not run under static render: readouts and cards are absent, and
   // that is exactly the degraded shape — no skeleton, no error banner.
   assert.ok(!html.includes("animate-pulse"), "首屏不出现骨架抖动");
   assert.ok(!html.includes('data-testid="landing-agents-down"'), "未失败就不说失败");
   // Pricing/about are below the fold now, not the lede.
-  const readoutsIdx = html.indexOf("Agent 服务的对外运行与服务平台");
+  const readoutsIdx = html.indexOf("AI 原生云端基础设施");
   const pricingIdx = html.indexOf("计费口径");
   assert.ok(pricingIdx > readoutsIdx, "计费口径排在首屏读数之后");
 });

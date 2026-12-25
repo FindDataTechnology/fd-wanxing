@@ -72,8 +72,8 @@ export function IntroView() {
     <div className="space-y-10 text-sm leading-relaxed">
       <section className="space-y-6 py-6">
         <div className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">Agent 服务的对外运行与服务平台</h1>
-          <p className="text-slate-600 dark:text-slate-400">部署 · 驻留 · 门面 · 计费与机群观测</p>
+          <h1 className="text-2xl font-semibold tracking-tight">AI 原生云端基础设施</h1>
+          <p className="text-slate-600 dark:text-slate-400">负责 AI 的线上运行：驻留 · 门面 · 调度 · 计量与观测</p>
         </div>
         <LandingReadouts />
         <LandingAgents />

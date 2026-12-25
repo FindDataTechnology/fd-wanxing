@@ -1,7 +1,7 @@
 schema: spec-driven
 
 context: |
-  萬星（Wanxing）：Agent 服务的对外运行与服务平台，自 paas 分阶段独立的本产品仓。
+  萬星（Wanxing）：AI 原生云端基础设施——负责 AI 的线上运行，并纳管其他 AI 原生基础设施；自 paas 分阶段独立的本产品仓。
   领域语言见根 CONTEXT.md（机群/萬星平面/借用契约）；产品定位见 docs/adr/0001；
   推进伞见 docs/program/wanxing-independence.md。
   惯例沿用母仓 paas：中文优先、proposal 短小带 Non-goals、tasks 按可验收绿点切。

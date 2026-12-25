@@ -87,7 +87,7 @@ function FamilyFooter() {
               <span className="text-base font-semibold">萬星</span>
             </div>
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
-              Agent 服务的对外运行与服务平台
+              AI 原生云端基础设施：负责 AI 的线上运行
             </p>
             <h3 className="mt-6 text-xs font-medium text-slate-500 dark:text-slate-400">联系</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
@@ -185,7 +185,7 @@ export function App() {
             <SiteMark chars="萬" size="md" />
             萬星
           </a>
-          <span className="text-sm text-slate-500">Agent 服务目录与运营台</span>
+          <span className="text-sm text-slate-500">AI 原生云端基础设施 · 控制台</span>
           <nav className="ml-auto flex gap-1 items-center">
             {tab("#/", "介绍")}
             {tab("#/catalog", "目录")}
