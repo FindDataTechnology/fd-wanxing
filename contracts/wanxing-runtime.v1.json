@@ -17,7 +17,10 @@
     "lease_heartbeat": "POST /api/fleet/v1/leases/:id/heartbeat",
     "lease_release": "POST /api/fleet/v1/leases/:id/release",
     "quota_get": "GET /api/fleet/v1/tenants/:tenant/quota",
-    "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota"
+    "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota",
+    "invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=",
+    "console_declare": "POST /api/wanxing/v1/console/workloads",
+    "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant= (console gate)"
   },
   "declaration": {
     "required": ["id", "kind", "display_name", "owner", "entry_url"],
@@ -64,8 +67,23 @@
     "missing_capability": "HTTP 501 { error: { code: 'CAPABILITY_NOT_AVAILABLE', capability, message: '此部署不具备 <capability> 能力' } } — never a fake success",
     "same_contract": "GET /api/fleet/v1/workloads and /workloads/:id answer the same fields/status vocabulary in public-cloud and private deployments"
   },
+  "invocation_trace": {
+    "query": {
+      "limit": "integer 1..500 (default 50)",
+      "outcome": "ok | failed | pending | all (anything else -> 400 INVALID_QUERY)",
+      "tenant": "exact tenant filter"
+    },
+    "fields": [
+      "id", "workload_id", "tenant", "holder", "lease_id", "method", "path",
+      "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"
+    ],
+    "holder": "joined from the invocation lease (null when no lease is linked)",
+    "cost": "{currency:'USD', usd, unit_price_usd, priced, basis:'calls'}; usd = round6(unit_price_usd) only for finished (non-pending) calls on a priced workload, otherwise null (renders as 暂无数据, never $0)",
+    "summary": { "shown": "int", "limit": "int", "ok": "int", "failed": "int", "pending": "int" },
+    "order": "started_at DESC, id DESC"
+  },
   "error_codes": [
-    "INVALID_DECLARATION", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+    "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
     "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
     "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE"
   ]

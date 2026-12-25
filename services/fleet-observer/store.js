@@ -1040,6 +1040,34 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
+    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null } = {}) {
+      const where = ["i.workload_id = ?"];
+      const args = [workloadId];
+      if (outcome) { where.push("i.outcome = ?"); args.push(outcome); }
+      if (tenant) { where.push("i.tenant = ?"); args.push(tenant); }
+      const n = Math.max(1, Math.min(Number(limit) || 50, 500));
+      const rows = db.prepare(`SELECT i.*, l.holder AS holder
+        FROM runtime_invocations i
+        LEFT JOIN runtime_leases l ON l.lease_id = i.lease_id
+        WHERE ${where.join(" AND ")}
+        ORDER BY i.started_at DESC, i.id DESC LIMIT ?`).all(...args, n);
+      return rows.map((r) => ({
+        id: r.id,
+        workload_id: r.workload_id,
+        tenant: r.tenant,
+        holder: r.holder ?? null,
+        lease_id: r.lease_id ?? null,
+        method: r.method ?? "",
+        path: r.path ?? "",
+        http_status: r.http_status == null ? null : Number(r.http_status),
+        outcome: r.outcome,
+        error_code: r.error_code ?? null,
+        started_at: Number(r.started_at),
+        ended_at: r.ended_at == null ? null : Number(r.ended_at),
+        duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
+      }));
+    },
+
     // ── Board helpers ───────────────────────────────────────────────────────
     ingestLag(nowMs, windowMs = 3_600_000) {
       const rows = db.prepare(`SELECT source, MAX(ts) AS max_ts, MAX(ingested_at) AS max_ing FROM events WHERE ts > ? GROUP BY source`).all(nowMs - windowMs);

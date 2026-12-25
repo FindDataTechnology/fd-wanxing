@@ -1299,6 +1299,13 @@ export function createObserver({
     res.json({ workload_id: row.id, events: store.runtimeWorkloadEvents(row.id) });
   });
 
+  app.get("/api/fleet/v1/workloads/:id/invocations", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listInvocations(req.params.id, req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
   app.get("/api/fleet/v1/workloads/:id", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const obj = workloadPlane.get(req.params.id);

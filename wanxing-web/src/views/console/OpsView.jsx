@@ -96,6 +96,18 @@ export function OpsView() {
   // Runtime plane (AI 运行面 v1): lifecycle actions from the ops panel.
   const [workloadBusy, setWorkloadBusy] = useState(null); // `${id}:${action}`
   const [workloadErr, setWorkloadErr] = useState("");
+  // Runtime plane v2: console self-service declaration + per-workload call trace.
+  const [workloadTrace, setWorkloadTrace] = useState({}); // id -> {loading, error, data}
+  const [workloadTraceId, setWorkloadTraceId] = useState(null); // expanded row
+  const [declareOpen, setDeclareOpen] = useState(false);
+  const [declareBusy, setDeclareBusy] = useState(false);
+  const [declareErr, setDeclareErr] = useState("");
+  const [declareMsg, setDeclareMsg] = useState("");
+  const [declareForm, setDeclareForm] = useState({
+    id: "", display_name: "", kind: "agent-service", owner: "", tenant: "platform",
+    entry_url: "", health_url: "", timeout_ms: "15000", concurrency: "16", replicas: "1",
+    sla_target: "0.99", unit_price_usd: "", credentials: "",
+  });
 
   useEffect(() => {
     let live = true;
@@ -229,6 +241,69 @@ export function OpsView() {
       setLineErr(String(err?.message || err));
     } finally {
       setLineBusy(false);
+    }
+  };
+
+  const loadWorkloadTrace = async (id) => {
+    setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
+    try {
+      const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/invocations?limit=50`);
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: false, error: "", data: d } }));
+    } catch (err) {
+      setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
+    }
+  };
+
+  const toggleWorkloadTrace = async (id) => {
+    if (workloadTraceId === id) {
+      setWorkloadTraceId(null);
+      return;
+    }
+    setWorkloadTraceId(id);
+    if (!workloadTrace[id]?.data) await loadWorkloadTrace(id);
+  };
+
+  const submitWorkloadDeclaration = async (e) => {
+    e.preventDefault();
+    setDeclareBusy(true);
+    setDeclareErr("");
+    setDeclareMsg("");
+    try {
+      const f = declareForm;
+      const requirements = {};
+      if (f.health_url.trim()) requirements.health_url = f.health_url.trim();
+      if (f.timeout_ms !== "") requirements.timeout_ms = Number(f.timeout_ms);
+      if (f.concurrency !== "") requirements.concurrency = Number(f.concurrency);
+      if (f.replicas !== "") requirements.replicas = Number(f.replicas);
+      const creds = f.credentials.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+      if (creds.length) requirements.credentials = creds;
+      const body = {
+        id: f.id.trim(), display_name: f.display_name.trim(), kind: f.kind,
+        owner: f.owner.trim(), tenant: f.tenant.trim(), entry_url: f.entry_url.trim(), requirements,
+      };
+      if (f.sla_target !== "") body.sla_target = Number(f.sla_target);
+      if (f.unit_price_usd !== "") body.unit_price_usd = Number(f.unit_price_usd);
+      const r = await authFetch("/api/wanxing/v1/console/workloads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setDeclareMsg(`已提交 ${d.id}（${d.status}）· 稳定入口 ${d.entry?.stable_path || ""}`);
+      const b = await authFetch("/api/fleet/v1/board");
+      if (b.ok) setBoard(await b.json());
+      if (String(d.id) === workloadTraceId) await loadWorkloadTrace(d.id);
+    } catch (err) {
+      setDeclareErr(String(err?.message || err));
+    } finally {
+      setDeclareBusy(false);
     }
   };
 
@@ -380,6 +455,12 @@ export function OpsView() {
   // probes on read). Unknown metrics stay「暂无数据」— never a fabricated 100%.
   const runtimePlane = board?.workloads ?? null;
   const WORKLOAD_STATUS_LABEL = { online: "在线", paused: "已暂停", retired: "已退役" };
+  const INVOCATION_OUTCOME_LABEL = { ok: "成功", failed: "失败", pending: "进行中" };
+  const INVOCATION_OUTCOME_CLS = (s) =>
+    s === "ok" ? "text-emerald-600 dark:text-emerald-400"
+      : s === "failed" ? "text-rose-600 dark:text-rose-400"
+        : "text-amber-600 dark:text-amber-400";
+  const wInputCls = "w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs";
   const WORKLOAD_STATUS_CLS = (s) =>
     s === "online" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
       : s === "paused" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
@@ -579,11 +660,75 @@ export function OpsView() {
             </div>
           )}
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="runtime-declare-toggle"
+            onClick={() => { setDeclareOpen((v) => !v); setDeclareErr(""); setDeclareMsg(""); }}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+          >{declareOpen ? "收起声明" : "＋ 声明 / 更新 workload"}</button>
+          <span className="text-xs text-slate-400">同一 id 再次提交即更新或重指向，调用方稳定入口不变</span>
+          {declareMsg && <span data-testid="runtime-declare-ok" className="text-xs text-emerald-600 dark:text-emerald-400">{declareMsg}</span>}
+        </div>
+        {declareOpen && (
+          <form data-testid="runtime-declare-form" onSubmit={submitWorkloadDeclaration} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-2">
+            <div className="text-xs text-slate-500">一份声明即上线：由 observer 统一校验，缺字段或缺失凭据会逐项报错且不落库（无半上线状态）。</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                ["id", "ID *", "例如 my-agent"],
+                ["display_name", "显示名 *", "例如 我的智能体"],
+                ["owner", "归属团队 *", "例如 platform/my-team"],
+                ["tenant", "租户", "例如 platform"],
+                ["entry_url", "入口 URL *", "http://svc.ns.svc.cluster.local:8080"],
+                ["health_url", "健康检查 URL 或路径", "/health"],
+                ["timeout_ms", "超时 ms", "15000"],
+                ["concurrency", "并发", "16"],
+                ["replicas", "副本", "1"],
+                ["sla_target", "SLA 目标 (0,1]", "0.99"],
+                ["unit_price_usd", "单次调用价 USD（留空=未定价）", ""],
+                ["credentials", "凭据名（逗号分隔，可选）", "例如 API_KEY"],
+              ].map(([key, label, ph]) => (
+                <label key={key} className="text-xs space-y-1">
+                  <span className="block text-slate-500">{label}</span>
+                  <input
+                    data-testid={`runtime-declare-${key}`}
+                    className={wInputCls}
+                    value={declareForm[key]}
+                    placeholder={ph}
+                    onChange={(e) => setDeclareForm((f) => ({ ...f, [key]: e.target.value }))}
+                  />
+                </label>
+              ))}
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">类型</span>
+                <select
+                  data-testid="runtime-declare-kind"
+                  className={wInputCls}
+                  value={declareForm.kind}
+                  onChange={(e) => setDeclareForm((f) => ({ ...f, kind: e.target.value }))}
+                >
+                  {["agent-service", "model-endpoint", "mcp-tool", "sandbox", "data-job", "other"].map((k) => (
+                    <option key={k} value={k}>{k}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                data-testid="runtime-declare-submit"
+                disabled={declareBusy}
+                className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+              >{declareBusy ? "提交中…" : "提交声明"}</button>
+              {declareErr && <span data-testid="runtime-declare-error" className="text-xs text-rose-600 dark:text-rose-400">声明失败：{declareErr}</span>}
+            </div>
+          </form>
+        )}
         {board?.workloads === undefined && (
           <div className="text-slate-500">此段不可用（observer 未升级到携带 workloads）——升级 observer 后自动出现。</div>
         )}
         {runtimePlane && (runtimePlane.workloads ?? []).length === 0 && (
-          <div className="text-slate-500">尚无 workload 声明——向观测面 POST /api/fleet/v1/workloads 声明后按统一字段显示状态、最近调用、用量、成本与 SLA 窗口。</div>
+          <div className="text-slate-500">尚无 workload 声明——点上方「＋ 声明 / 更新 workload」或经控制台 POST /api/wanxing/v1/console/workloads 提交声明后，按统一字段显示状态、最近调用、用量、成本与 SLA 窗口。</div>
         )}
         {workloadErr && <div className="text-xs text-rose-600 dark:text-rose-400">动作失败：{workloadErr}</div>}
         {(runtimePlane?.workloads ?? []).map((w) => {
@@ -639,6 +784,74 @@ export function OpsView() {
                 稳定入口：{w.entry?.stable_path}
                 {w.health?.reason ? ` · 健康原因：${w.health.reason}` : ""}
               </div>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  data-testid={`workload-trace-toggle-${w.id}`}
+                  onClick={() => toggleWorkloadTrace(w.id)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                >{workloadTraceId === w.id ? "收起调用轨迹" : "查看调用轨迹"}</button>
+                <span className="text-xs text-slate-400">who / when / status / latency / cost · 入口每次调用自动记一条</span>
+              </div>
+              {workloadTraceId === w.id && (() => {
+                const tr = workloadTrace[w.id] || {};
+                const data = tr.data;
+                const rows = data?.invocations ?? [];
+                return (
+                  <div className="mt-2 overflow-x-auto rounded border border-slate-100 dark:border-slate-900" data-testid={`workload-trace-${w.id}`}>
+                    <div className="px-2 py-1 text-xs text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>最近调用轨迹（最多 {data?.summary?.limit ?? 50} 条）</span>
+                      {data?.pricing && (
+                        <span>单次成本：{data.pricing.priced ? `$${data.pricing.unit_price_usd}` : "未定价（暂无数据）"}</span>
+                      )}
+                      {data?.summary && (
+                        <span>成功 {data.summary.ok} · 失败 {data.summary.failed} · 进行中 {data.summary.pending}</span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => loadWorkloadTrace(w.id)}
+                        disabled={Boolean(tr.loading)}
+                        className="ml-auto underline disabled:opacity-50"
+                      >{tr.loading ? "刷新中…" : "刷新"}</button>
+                    </div>
+                    {tr.error && <div className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">加载失败：{tr.error}</div>}
+                    {tr.loading && !data && <div className="px-2 py-2 text-xs text-slate-500">加载中…</div>}
+                    {data && rows.length === 0 && (
+                      <div className="px-2 py-2 text-xs text-slate-500">暂无调用记录——调用稳定入口后这里会出现轨迹。</div>
+                    )}
+                    {rows.length > 0 && (
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-left text-slate-400 border-b border-slate-100 dark:border-slate-900">
+                            <th className="px-2 py-1 font-normal">时间</th>
+                            <th className="px-2 py-1 font-normal">调用</th>
+                            <th className="px-2 py-1 font-normal">调用方</th>
+                            <th className="px-2 py-1 font-normal">结果</th>
+                            <th className="px-2 py-1 font-normal">耗时</th>
+                            <th className="px-2 py-1 font-normal">成本</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((inv) => (
+                            <tr key={inv.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                              <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(inv.started_at)}</td>
+                              <td className="px-2 py-1 font-mono max-w-56 truncate" title={`${inv.method} ${inv.path}`}>{inv.method} {inv.path}</td>
+                              <td className="px-2 py-1">{inv.tenant}{inv.holder ? ` · ${inv.holder}` : ""}</td>
+                              <td className="px-2 py-1 whitespace-nowrap">
+                                <span className={INVOCATION_OUTCOME_CLS(inv.outcome)}>{INVOCATION_OUTCOME_LABEL[inv.outcome] ?? inv.outcome}</span>
+                                {inv.http_status != null ? ` HTTP ${inv.http_status}` : ""}
+                                {inv.error_code ? ` · ${inv.error_code}` : ""}
+                              </td>
+                              <td className="px-2 py-1 whitespace-nowrap">{inv.duration_ms != null ? `${inv.duration_ms} ms` : "—"}</td>
+                              <td className="px-2 py-1 whitespace-nowrap">{inv.cost?.usd != null ? `$${inv.cost.usd}` : "暂无数据"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

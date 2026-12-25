@@ -36,6 +36,7 @@ export const WORKLOAD_KINDS = [
 export const WORKLOAD_STATUSES = ["online", "paused", "retired"];
 export const HEALTH_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
 export const LEASE_STATUSES = ["active", "released", "expired"];
+export const INVOCATION_OUTCOMES = ["ok", "failed", "pending"];
 
 // Named capabilities a deployment may lack. Disabled ones answer 501 with an
 // explicit CAPABILITY_NOT_AVAILABLE — never a fake success.
@@ -619,6 +620,48 @@ export function createWorkloadPlane({
     };
   }
 
+  // Invocation trace: every entry call recorded with who / when / status /
+  // latency / priced cost. Unknown pricing stays null (never $0, never guessed).
+  function listInvocations(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const outcomeRaw = query.outcome ? String(query.outcome) : null;
+    if (outcomeRaw && outcomeRaw !== "all" && !INVOCATION_OUTCOMES.includes(outcomeRaw)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `outcome must be one of: ${INVOCATION_OUTCOMES.join(", ")}, all`) };
+    }
+    const outcome = outcomeRaw && outcomeRaw !== "all" ? outcomeRaw : null;
+    const tenant = query.tenant ? String(query.tenant) : null;
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 50;
+    const priced = row.unit_price_usd != null;
+    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant }).map((inv) => ({
+      ...inv,
+      cost: {
+        currency: "USD",
+        usd: priced && inv.outcome !== "pending" ? round6(row.unit_price_usd) : null,
+        unit_price_usd: row.unit_price_usd,
+        priced,
+        basis: "calls",
+      },
+    }));
+    const summary = { shown: invocations.length, limit, ok: 0, failed: 0, pending: 0 };
+    for (const inv of invocations) {
+      if (summary[inv.outcome] !== undefined) summary[inv.outcome] += 1;
+    }
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: now(),
+        contract: RUNTIME_CONTRACT,
+        workload_id: row.id,
+        filters: { outcome, tenant },
+        pricing: { currency: "USD", unit_price_usd: row.unit_price_usd, priced, basis: "calls" },
+        summary,
+        invocations,
+      },
+    };
+  }
+
   // ── Stable entry invocation ───────────────────────────────────────────────
   function upstreamUrlFor(row, subpath, originalUrl) {
     const base = new URL(row.entry_url);
@@ -838,6 +881,7 @@ export function createWorkloadPlane({
     heartbeatLease,
     releaseLease,
     listLeases,
+    listInvocations,
     beginInvocation,
     finishInvocation,
     handleEntry,

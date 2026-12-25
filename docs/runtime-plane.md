@@ -62,6 +62,24 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 控制台（Web 运维面 `OpsView`）的「AI 运行面 · workloads」面板读取 `board.workloads` 展示同一套字段，并提供暂停/恢复/退役按钮（经 `POST /api/wanxing/v1/console/workloads/:id/{pause,resume,retire}`，console gate 校验后换 observer 凭据，actor 记控制台身份）。
 
+### 2.1 调用轨迹（who / when / status / latency / cost）
+
+`GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=`（observer service credential；控制台经 console gate 走同一路径）
+
+- query：`limit`（1..500，默认 50）、`outcome=ok|failed|pending|all`（其他值 → `400 INVALID_QUERY`）、`tenant`（精确过滤）。未知 workload → `404 WORKLOAD_NOT_FOUND`。
+- 返回 `{generated_at, contract, workload_id, filters, pricing, summary:{shown,limit,ok,failed,pending}, invocations:[...]}`；按 `started_at DESC, id DESC` 排序。
+- 每行：`id / workload_id / tenant / holder（由 lease 关联，无租约则 null）/ lease_id / method / path / http_status / outcome / error_code / started_at / ended_at / duration_ms / cost`。
+- 成本口径与总成本一致：仅非 `pending` 且 workload 已声明 `unit_price_usd` 时 `cost.usd = round6(unit_price_usd)`；未定价或进行中一律 `null`（界面「暂无数据」，不编造 0 元）。
+- `OpsView` 每个 workload 行有「查看调用轨迹」按钮，展开最近调用表格（时间、方法/路径、租户/holder、结果/错误码、耗时、成本）。
+
+### 2.2 控制台自助声明 / 更新 workload
+
+`POST /api/wanxing/v1/console/workloads`（console gate：service credential 或 Logto 身份）
+
+- body 与 observer `POST /api/fleet/v1/workloads` 的声明完全同形（`id/display_name/kind/owner/tenant/entry_url/requirements/sla_target/unit_price_usd`）；facade 不重复校验，原样转发给 observer 这一唯一校验点，状态码与 JSON 逐项透传（含 `400 INVALID_DECLARATION` 的 `details`）。
+- facade 设置 `x-wanxing-actor` 为控制台身份（不信任客户端自带的 actor），observer 的事件记录 actor。
+- `OpsView` 面板提供「＋ 声明 / 更新 workload」折叠表单：ID、显示名、类型、归属团队、租户、入口 URL、健康检查、超时、并发、副本、SLA 目标、单次调用价（留空不发字段 = 保持未定价）、凭据名；提交后刷新 board 并显示结果或逐项错误。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -99,6 +117,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | 故事 | 验收要点 | 实现/证据 |
 |---|---|---|
 | `us-wx-run-any-ai-workload` | 一次声明即上线、稳定入口、重调度后仍有效；缺必填/凭据明确报缺且无半上线 | 本文件 §1；`scripts/test-runtime-plane.mjs` 第 1 组 |
-| `us-wx-one-plane` | 同一套字段；pause/resume/retire 状态与记录；无读数暂无数据 | 本文件 §2；`test-runtime-plane.mjs` 第 2 组；Web 运维面面板 |
+| `us-wx-one-plane` | 同一套字段；pause/resume/retire 状态与记录；无读数暂无数据；调用轨迹 who/when/status/latency/cost；控制台自助声明 | 本文件 §2/§2.1/§2.2；`test-runtime-plane.mjs` 第 2、5 组；`test-wanxing-console.mjs`；Web 运维面面板 |
 | `us-wx-lease-fair` | 租约 + 心跳 + 30s 内过期回收（泄漏 0）；三租户压测一租户超限被限流/排队其他正常 | 本文件 §3；`test-runtime-plane.mjs` 第 3 组 |
 | `us-wx-deliverable` | 公有云/私有化同一契约同形状；缺能力明确报「此部署不具备」 | 本文件 §4；`test-runtime-plane.mjs` 第 4 组 |

@@ -73,6 +73,26 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         if (url.endsWith("/events")) {
           return new Response(JSON.stringify({ workload_id: "wx-demo", events: [] }), { headers: { "Content-Type": "application/json" } });
         }
+        if (url.includes("/invocations")) {
+          const q = new URL(url).searchParams;
+          const outcome = q.get("outcome") && q.get("outcome") !== "all" ? q.get("outcome") : null;
+          const limit = Number(q.get("limit")) || 50;
+          return new Response(JSON.stringify({
+            generated_at: 1,
+            contract: "wanxing-runtime.v1",
+            workload_id: "wx-demo",
+            filters: { outcome, tenant: q.get("tenant") || null },
+            pricing: { currency: "USD", unit_price_usd: null, priced: false, basis: "calls" },
+            summary: { shown: 1, limit, ok: 1, failed: 0, pending: 0 },
+            invocations: [{
+              id: "inv-1", workload_id: "wx-demo", tenant: "platform", holder: "entry-invocation",
+              lease_id: "lease-1", method: "POST", path: "/api/fleet/v1/workloads/wx-demo/entry/run",
+              http_status: 200, outcome: "ok", error_code: null, started_at: 1735000000000,
+              ended_at: 1735000000042, duration_ms: 42,
+              cost: { currency: "USD", usd: null, unit_price_usd: null, priced: false, basis: "calls" },
+            }],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
         return new Response(JSON.stringify({
           generated_at: 1,
           contract: "wanxing-runtime.v1",
@@ -80,6 +100,17 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           leases: { active: 0, released: 0, expired: 0, leaked_active: 0, total: 0 },
           workloads: [{ id: "wx-demo", display_name: "Demo", kind: "agent-service", owner: "platform", tenant: "platform", status: "online" }],
         }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads" && (init.method || "GET") === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        if (!body.id) {
+          return new Response(JSON.stringify({ error: { code: "INVALID_DECLARATION", message: "workload declaration rejected", details: ["id must match ^[a-z0-9][a-z0-9._-]{1,63}$"] } }), {
+            status: 400, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ id: body.id, display_name: body.display_name, kind: body.kind, owner: body.owner, tenant: body.tenant, status: "online", entry: { stable_path: `/api/fleet/v1/workloads/${body.id}/entry` }, events: [{ action: "declared", actor: init.headers?.["x-wanxing-actor"] || "service" }] }), {
+          status: 201, headers: { "Content-Type": "application/json" },
+        });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
         const action = url.split("/").pop();
@@ -891,6 +922,67 @@ test("runtime plane: console forwards workload/lease reads under the gate and li
     const retired = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/retire`, { method: "POST", headers: H });
     assert.equal(retired.status, 200);
     assert.equal((await retired.json()).status, "retired");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v2: invocation trace reads + console self-service declaration ──
+test("runtime plane v2: console forwards invocation trace query and accepts self-service declaration with console actor", async () => {
+  const { srv, base, packsSrv, obsUrls, obsCalls } = await harness();
+  try {
+    // Gate: both new surfaces refuse unauthenticated requests.
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/invocations`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: "wx-new" }),
+    })).status, 401);
+
+    // Trace read: query string is preserved end-to-end and the observer credential is swapped in.
+    const trace = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/invocations?limit=5&outcome=ok&tenant=platform`, { headers: H });
+    assert.equal(trace.status, 200);
+    const tj = await trace.json();
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations?limit=5&outcome=ok&tenant=platform");
+    const tc = obsCalls.at(-1);
+    assert.equal(tc.method, "GET");
+    assert.equal(tc.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(tj.filters, { outcome: "ok", tenant: "platform" });
+    assert.equal(tj.invocations[0].duration_ms, 42);
+    assert.equal(tj.invocations[0].cost.usd, null);
+
+    // Self-service declaration: body passed through verbatim under the console gate,
+    // actor is forced to the console identity even if the client tries to spoof it.
+    const declaration = {
+      id: "wx-self", display_name: "Self Service", kind: "mcp-tool", owner: "team-a", tenant: "team-a",
+      entry_url: "http://svc.ns.svc.cluster.local:8080", requirements: { health_url: "/health", timeout_ms: 5000 }, unit_price_usd: 0.001,
+    };
+    const created = await fetch(`${base}/api/wanxing/v1/console/workloads`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify(declaration),
+    });
+    assert.equal(created.status, 201);
+    const cj = await created.json();
+    assert.equal(cj.id, "wx-self");
+    assert.equal(cj.status, "online");
+    assert.equal(cj.entry.stable_path, "/api/fleet/v1/workloads/wx-self/entry");
+    const dc = obsCalls.at(-1);
+    assert.equal(dc.url, "https://obs.internal/api/fleet/v1/workloads");
+    assert.equal(dc.method, "POST");
+    assert.equal(dc.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.equal(dc.headers["x-wanxing-actor"], "console", "facade sets the actor, never trusts a client-supplied one");
+    assert.deepEqual(JSON.parse(dc.body), declaration);
+
+    // Validation failure is the observer's own 400 passthrough with details intact.
+    const bad = await fetch(`${base}/api/wanxing/v1/console/workloads`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ id: "" }),
+    });
+    assert.equal(bad.status, 400);
+    const bj = await bad.json();
+    assert.equal(bj.error.code, "INVALID_DECLARATION");
+    assert.ok(Array.isArray(bj.error.details) && bj.error.details.length === 1);
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

@@ -81,6 +81,10 @@ async function upstream(label, { health = { ok: true }, healthStatus = 200, heal
         res.writeHead(healthStatus, { "content-type": "application/json" });
         return res.end(JSON.stringify(body));
       }
+      if (req.url.startsWith("/boom")) {
+        res.writeHead(500, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ ok: false, error: "boom" }));
+      }
       let parsed = null;
       try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = raw; }
       res.writeHead(200, { "content-type": "application/json" });
@@ -102,8 +106,8 @@ async function upstream(label, { health = { ok: true }, healthStatus = 200, heal
   };
 }
 
-async function call(base, method, p, body, { token = TOKEN } = {}) {
-  const headers = token ? { authorization: `Bearer ${token}` } : {};
+async function call(base, method, p, body, { token = TOKEN, headers: extraHeaders = {} } = {}) {
+  const headers = { ...extraHeaders, ...(token ? { authorization: `Bearer ${token}` } : {}) };
   if (body !== undefined) headers["content-type"] = "application/json";
   const res = await fetch(`${base}${p}`, {
     method,
@@ -488,6 +492,111 @@ test("us-wx-deliverable: public cloud and private deployment answer the same con
   } finally {
     await pub.close();
     await priv.close();
+    await up.close();
+  }
+});
+
+test("runtime plane v2: invocation trace carries who/when/status/latency/cost, filters, honest nulls, and declaration actor", async () => {
+  const up = await upstream("TRACE");
+  const h = await harness();
+  try {
+    // Console actor via x-wanxing-actor is recorded on the audit event.
+    const pricedDecl = decl("wx-trace", up.base, { unit_price_usd: 0.0025 });
+    const created = await call(h.base, "POST", "/api/fleet/v1/workloads", pricedDecl, { headers: { "x-wanxing-actor": "ops@example.com" } });
+    assert.equal(created.status, 201);
+    assert.ok(created.json.events.some((e) => e.action === "declared" && e.actor === "ops@example.com"), "declaration records the console actor");
+    assert.equal((await call(h.base, "POST", "/api/fleet/v1/workloads", decl("wx-free", up.base))).status, 201);
+
+    // Two calls on the priced workload (one ok, one upstream 500) + one unpriced call.
+    const okCall = await call(h.base, "POST", "/api/fleet/v1/workloads/wx-trace/entry/run?x=1", { hello: 1 }, {
+      headers: { "x-wanxing-holder": "worker-7", "x-wanxing-tenant": "tenant-a" },
+    });
+    assert.equal(okCall.status, 200);
+    await new Promise((r) => setTimeout(r, 3));
+    const badCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/entry/boom", undefined, {
+      headers: { "x-wanxing-holder": "runner-bad", "x-wanxing-tenant": "tenant-b" },
+    });
+    assert.equal(badCall.status, 500);
+    const freeCall = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-free/entry/run");
+    assert.equal(freeCall.status, 200);
+
+    // Full trace for the priced workload: newest first, latency, holder via lease, priced cost.
+    const trace = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations");
+    assert.equal(trace.status, 200);
+    const t = trace.json;
+    assert.equal(t.contract, RUNTIME_CONTRACT);
+    assert.equal(t.workload_id, "wx-trace");
+    assert.deepEqual(t.pricing, { currency: "USD", unit_price_usd: 0.0025, priced: true, basis: "calls" });
+    assert.deepEqual(t.filters, { outcome: null, tenant: null });
+    assert.equal(t.summary.shown, 2);
+    assert.equal(t.summary.limit, 50);
+    assert.equal(t.summary.ok, 1);
+    assert.equal(t.summary.failed, 1);
+    assert.equal(t.summary.pending, 0);
+    assert.equal(t.invocations.length, 2);
+    const [latest, earlier] = t.invocations;
+    assert.equal(latest.outcome, "failed");
+    assert.equal(latest.error_code, "http_500");
+    assert.equal(latest.http_status, 500);
+    assert.equal(latest.method, "GET");
+    assert.ok(latest.path.endsWith("/wx-trace/entry/boom"));
+    assert.equal(latest.tenant, "tenant-b");
+    assert.equal(latest.holder, "runner-bad");
+    assert.ok(latest.lease_id, "trace row links back to the invocation lease");
+    assert.ok(Number.isInteger(latest.duration_ms) && latest.duration_ms >= 0);
+    assert.ok(latest.started_at >= earlier.started_at);
+    assert.ok(latest.ended_at >= latest.started_at);
+    assert.deepEqual(latest.cost, { currency: "USD", usd: 0.0025, unit_price_usd: 0.0025, priced: true, basis: "calls" });
+    assert.equal(earlier.outcome, "ok");
+    assert.equal(earlier.error_code, null);
+    assert.equal(earlier.http_status, 200);
+    assert.equal(earlier.method, "POST");
+    assert.ok(earlier.path.endsWith("/wx-trace/entry/run?x=1"));
+    assert.equal(earlier.tenant, "tenant-a");
+    assert.equal(earlier.holder, "worker-7");
+    assert.ok(Number.isInteger(earlier.duration_ms) && earlier.duration_ms >= 0);
+    assert.equal(earlier.cost.usd, 0.0025);
+
+    // Filters: outcome, tenant, limit, explicit all.
+    const failedOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=failed")).json;
+    assert.deepEqual(failedOnly.filters, { outcome: "failed", tenant: null });
+    assert.equal(failedOnly.invocations.length, 1);
+    assert.equal(failedOnly.invocations[0].outcome, "failed");
+    assert.deepEqual(failedOnly.summary, { shown: 1, limit: 50, ok: 0, failed: 1, pending: 0 });
+    const tenantOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?tenant=tenant-a")).json;
+    assert.equal(tenantOnly.invocations.length, 1);
+    assert.equal(tenantOnly.invocations[0].holder, "worker-7");
+    assert.equal(tenantOnly.summary.ok, 1);
+    const limited = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?limit=1")).json;
+    assert.equal(limited.summary.limit, 1);
+    assert.equal(limited.summary.shown, 1);
+    assert.equal(limited.invocations.length, 1);
+    assert.equal(limited.invocations[0].outcome, "failed");
+    const all = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=all")).json;
+    assert.equal(all.invocations.length, 2);
+    assert.deepEqual(all.filters, { outcome: null, tenant: null });
+
+    // Unpriced workload: rows exist, pricing and per-call cost stay null (never 0).
+    const freeTrace = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-free/invocations")).json;
+    assert.equal(freeTrace.pricing.priced, false);
+    assert.equal(freeTrace.pricing.unit_price_usd, null);
+    assert.equal(freeTrace.invocations.length, 1);
+    assert.equal(freeTrace.invocations[0].outcome, "ok");
+    assert.equal(freeTrace.invocations[0].cost.usd, null);
+    assert.equal(freeTrace.invocations[0].cost.priced, false);
+    assert.equal(freeTrace.invocations[0].cost.unit_price_usd, null);
+
+    // Unknown workload and invalid outcome are explicit errors.
+    const missing = await call(h.base, "GET", "/api/fleet/v1/workloads/nope/invocations");
+    assert.equal(missing.status, 404);
+    assert.equal(missing.json.error.code, "WORKLOAD_NOT_FOUND");
+    const invalid = await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=weird");
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.json.error.code, "INVALID_QUERY");
+    // Trace endpoint requires the observer credential like every other runtime read.
+    assert.equal((await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations", undefined, { token: null })).status, 401);
+  } finally {
+    await h.close();
     await up.close();
   }
 });

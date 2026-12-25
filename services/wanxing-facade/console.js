@@ -325,9 +325,30 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/runtime/contract", fleetForward(() => "/api/fleet/v1/runtime/contract"));
     app.get("/api/fleet/v1/workloads", fleetForward(() => "/api/fleet/v1/workloads"));
     app.get("/api/fleet/v1/workloads/:id/events", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/events`));
+    app.get("/api/fleet/v1/workloads/:id/invocations", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
     app.get("/api/fleet/v1/leases", fleetForward((req) => `/api/fleet/v1/leases${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/tenants/:tenant/quota", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`));
+
+    // Self-service declaration under the console gate: the provider submits one
+    // declaration (same fields as observer POST /workloads); the observer stays
+    // the single validator and records the console identity as the actor.
+    app.post("/api/wanxing/v1/console/workloads", express.json({ limit: "16kb" }), async (req, res) => {
+      if (!(await gate(req, res))) return;
+      const actor = req.consoleIdentity?.email || "console";
+      let r;
+      try {
+        r = await observerFetch("/api/fleet/v1/workloads", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-wanxing-actor": actor },
+          body: JSON.stringify(req.body ?? {}),
+        });
+      } catch (e) {
+        return res.status(502).json({ error: { code: "OBSERVER_UNAVAILABLE", message: `fleet observer unavailable: ${e?.message || e}` } });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      return res.status(r.status).type(r.headers.get("content-type") || "application/json").send(body);
+    });
 
     const workloadAction = (action) => async (req, res) => {
       if (!(await gate(req, res))) return;
