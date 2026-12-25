@@ -4,7 +4,7 @@
 >
 > [English](README.md) · [简体中文](README.zh-CN.md)
 
-The **standalone Constellation-line product** among FindData's five lines (Yizuo / Lex / Wire / Facet / Constellation): the outward run-and-serve platform for agent services — deployment, residency, facade, billing, and fleet observation.
+The **standalone Constellation-line product** among FindData's five lines (Yizuo / Lex / Wire / Facet / Constellation): **AI-native cloud infrastructure** — responsible for running AI online (deployment, residency, facade, scheduling, quota, metering, observability) and managing other AI-native infrastructure's online runs in the same plane.
 
 2026-10-04 decision: Wanxing **independently phases out** of paas (the repo hosting Yizuo + Facet). Positioning and ladder in [ADR-0001](docs/adr/0001-wanxing-is-an-independent-project.md); rollout plan in the [program doc](docs/program/wanxing-independence.md).
 
