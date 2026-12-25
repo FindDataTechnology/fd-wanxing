@@ -42,8 +42,10 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       FLEET_OBSERVER_URL: "https://obs.internal",
     };
     const entry = { name: "S", visibility: "public", metadata: {}, ...(disabledEntry ? { is_enabled: false } : {}) };
+    const obsUrls = [];
     const fetchImpl = async (url, init = {}) => {
       if (url.startsWith("http://127.0.0.1:")) return fetch(url, init);
+      if (url.startsWith("https://obs.internal")) obsUrls.push(url);
       if (registryFails && url.startsWith("https://reg.internal")) return new Response("{}", { status: 503 });
       if (url.startsWith("https://reg.internal/api/agents/packs/Pk1")) {
         if (init.method === "PUT") registryWrites.push(JSON.parse(init.body));
@@ -54,6 +56,14 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({ agents: [
           { agent: "/packs/Pk1/agent", mem_gb_hours: 10, cpu_hours: 5, storage_gb_days: 60, hours_with_data: 24, days_with_data: 30 },
         ] }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/managed-infra")) {
+        return new Response(JSON.stringify({
+          ownership: "owner-kept",
+          reads_only: true,
+          objects: [{ id: "agent-runner-fleet", kind: "runner-fleet", display_name: "agent-runner 机群", owner: "paas/agent-runner", status: "healthy" }],
+          summary: { total: 1, healthy: 1, unhealthy: 0, unreachable: 0, unknown: 0, no_data: 0 },
+        }), { headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
     };
@@ -85,7 +95,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       },
     });
     const srv = http.createServer(app).listen(0);
-    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv, logs }));
+    srv.once("listening", () => resolve({ wired, srv, base: `http://127.0.0.1:${srv.address().port}`, packsSrv, logs, obsUrls }));
   }));
 }
 
@@ -796,5 +806,28 @@ test("resource bill: totalUsd skips unsampled SKUs and reports coverage + pendin
     for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await new Promise((res) => srv.close(res));
     store.close();
+  }
+});
+
+// ── managed infra plane (契约纳管 v0): console-gated read-only forward ──────
+test("managed infra: console forwards the read-only list under the gate; refresh never reaches the observer", async () => {
+  const { srv, base, packsSrv, obsUrls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/fleet/v1/managed-infra`)).status, 401);
+    const r = await fetch(`${base}/api/fleet/v1/managed-infra?refresh=1`, { headers: H });
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.equal(body.summary.healthy, 1);
+    assert.equal(body.objects[0].id, "agent-runner-fleet");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/managed-infra",
+      "browser reads drop the refresh query — opening a panel is not a probe");
+    const one = await fetch(`${base}/api/fleet/v1/managed-infra/agent-runner-fleet`, { headers: H });
+    assert.equal(one.status, 200);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/managed-infra/agent-runner-fleet");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
   }
 });

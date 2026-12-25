@@ -1026,6 +1026,99 @@
               }
             }
           }
+        },
+        "managed_infra": {
+          "type": "object",
+          "description": "被管基础设施（契约纳管 v0）：最近一次已存读数的概览；只读已存读数，不触发探测。",
+          "required": [
+            "summary",
+            "objects"
+          ],
+          "properties": {
+            "generated_at": {
+              "type": "number"
+            },
+            "summary": {
+              "type": "object",
+              "required": [
+                "total",
+                "healthy",
+                "unhealthy",
+                "unreachable",
+                "unknown",
+                "no_data"
+              ],
+              "properties": {
+                "total": {
+                  "type": "number"
+                },
+                "healthy": {
+                  "type": "number"
+                },
+                "unhealthy": {
+                  "type": "number"
+                },
+                "unreachable": {
+                  "type": "number"
+                },
+                "unknown": {
+                  "type": "number"
+                },
+                "no_data": {
+                  "type": "number"
+                }
+              }
+            },
+            "objects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "kind",
+                  "display_name",
+                  "owner",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "owner": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "healthy",
+                      "unhealthy",
+                      "unreachable",
+                      "unknown",
+                      "no_data"
+                    ]
+                  },
+                  "status_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "probed_at": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

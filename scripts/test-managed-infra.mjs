@@ -28,12 +28,13 @@ const TOKEN = "managed-infra-token";
 let clock = 1_800_001_234_567;
 const now = () => clock;
 
-async function harness(dataRoot = path.join(tmp, `d-${Math.random().toString(36).slice(2)}`)) {
+async function harness(dataRoot = path.join(tmp, `d-${Math.random().toString(36).slice(2)}`), extra = {}) {
   const obs = createObserver({
     dataRoot,
     ingestToken: TOKEN,
     now,
     managedInfraProbeTimeoutMs: 800,
+    ...extra,
   });
   const srv = http.createServer(obs.app);
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
@@ -316,6 +317,48 @@ test("managed-infra: single-object read, 404 on unknown id, GET ?refresh=1 probe
     assert.equal(got.json.status, "healthy");
     assert.equal(got.json.readings.usage.data.turns, 3);
   } finally { await owner.close(); await h.close(); }
+});
+
+test("managed-infra: board carries the stored summary without probing; a timer refreshes readings on its own", async () => {
+  // 1) Board read must reflect stored readings and must NOT call the owner.
+  const h = await harness();
+  const owner = await ownerServer({ usage: { turns: 5 } });
+  try {
+    await call(h.base, "POST", "/api/fleet/v1/managed-infra", decl(owner.base));
+    const before = await call(h.base, "GET", "/api/fleet/v1/board");
+    assert.equal(before.status, 200);
+    assert.equal(before.json.managed_infra.summary.total, 1);
+    assert.equal(before.json.managed_infra.summary.no_data, 1);
+    assert.equal(owner.calls.length, 0, "a board read is not a probe");
+
+    await call(h.base, "POST", "/api/fleet/v1/managed-infra/agent-runner-fleet/probe");
+    const callsAfterProbe = owner.calls.length;
+    const board = await call(h.base, "GET", "/api/fleet/v1/board");
+    const mi = board.json.managed_infra;
+    assert.equal(mi.summary.total, 1);
+    assert.equal(mi.summary.healthy, 1);
+    assert.equal(mi.objects[0].id, "agent-runner-fleet");
+    assert.equal(mi.objects[0].kind, "runner-fleet");
+    assert.equal(mi.objects[0].owner, "paas/agent-runner");
+    assert.equal(mi.objects[0].status, "healthy");
+    assert.equal(owner.calls.length, callsAfterProbe, "stored summary only — no upstream probe on read");
+  } finally { await owner.close(); await h.close(); }
+
+  // 2) A probe timer means health is refreshed without anyone opening a panel.
+  const h2 = await harness(undefined, { managedInfraIntervalMs: 60 });
+  const owner2 = await ownerServer({ usage: { turns: 9 } });
+  try {
+    await call(h2.base, "POST", "/api/fleet/v1/managed-infra", decl(owner2.base));
+    const deadline = Date.now() + 3000;
+    let snap = null;
+    while (Date.now() < deadline) {
+      snap = await call(h2.base, "GET", "/api/fleet/v1/managed-infra");
+      if (snap.json?.objects?.[0]?.status === "healthy") break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    assert.equal(snap.json.objects[0].status, "healthy", "timer probed the object without a manual probe");
+    assert.ok(owner2.calls.includes("GET /usage"), "all contract endpoints read by the scheduled pass");
+  } finally { await owner2.close(); await h2.close(); }
 });
 
 test("managed-infra: pure helpers — declaration validation and status derivation", () => {

@@ -338,6 +338,21 @@ export function OpsView() {
   const lag = board?.ingest_lag ?? [];
   const pending = board?.settled_pending ?? {};
   const wake = board?.wake_ms ?? {};
+  // 被管基础设施 (契约纳管 v0): board.managed_infra rides the board snapshot —
+  // no extra fetch, no probing on read. Ownership stays with the object's owner.
+  const managedInfra = board?.managed_infra ?? null;
+  const MANAGED_STATUS_LABEL = {
+    healthy: "健康",
+    unhealthy: "异常",
+    unreachable: "不可达",
+    unknown: "未知",
+    no_data: "暂无数据",
+  };
+  const managedStatusCls = (s) =>
+    s === "healthy" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+      : s === "unhealthy" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
+        : s === "unreachable" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
+          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
   // 短期执行 (add-fleet-cell-views): cell 遥测段——board.cells 缺席=observer 未升级。
   const cells = Object.entries(board?.cells ?? {});
   const st = board?.shortterm ?? null;
@@ -474,6 +489,45 @@ export function OpsView() {
       ) : (
         <SkeletonCards cards={2} />
       )}
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="managed-infra-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            被管基础设施 <span className="text-xs font-normal text-slate-400">（契约纳管 · 只读 · 产权归原主）</span>
+          </div>
+          {managedInfra?.summary && (
+            <div className="text-xs text-slate-500">
+              共 <b>{managedInfra.summary.total ?? 0}</b> 个
+              {Object.entries(managedInfra.summary)
+                .filter(([k]) => k !== "total")
+                .map(([k, v]) => (
+                  <span key={k} className="ml-2">{MANAGED_STATUS_LABEL[k] ?? k} <b>{Number(v)}</b></span>
+                ))}
+            </div>
+          )}
+        </div>
+        {board?.managed_infra === undefined && (
+          <div className="text-slate-500">此段不可用（observer 未升级到携带 managed_infra）——升级 observer 后自动出现。</div>
+        )}
+        {managedInfra && (managedInfra.objects ?? []).length === 0 && (
+          <div className="text-slate-500">尚未登记被管对象——经服务凭据向观测面声明被管对象的契约端点后，这里按最近一次探测显示状态。</div>
+        )}
+        {(managedInfra?.objects ?? []).map((o) => (
+          <div key={o.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`px-1.5 rounded text-xs ${managedStatusCls(o.status)}`}>{MANAGED_STATUS_LABEL[o.status] ?? o.status}</span>
+              <span className="font-medium">{o.display_name}</span>
+              <span className="text-xs text-slate-400 font-mono">{o.id}</span>
+              <span className="text-xs text-slate-500">{o.kind}</span>
+              <span className="text-xs text-slate-400 ml-auto">{o.probed_at ? `探测于 ${fmtAgo(Date.now() - Number(o.probed_at))} 前` : "尚未探测"}</span>
+            </div>
+            <div className="text-xs text-slate-500">
+              归属：{o.owner}（不改归属 · 只读契约读数）
+              {o.status_reason ? ` · 原因：${o.status_reason}` : ""}
+            </div>
+          </div>
+        ))}
+      </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="cells-panel">
         <div className="flex flex-wrap items-center justify-between gap-2">

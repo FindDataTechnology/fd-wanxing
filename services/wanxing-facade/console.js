@@ -311,6 +311,12 @@ export function registerConsoleRoutes(app, {
       const q = new URL(req.originalUrl, "http://local").search;
       return `/api/fleet/v1/cell-fleets${q}`;
     }));
+    // Managed infra plane (契约纳管 v0): read-only list/detail under the console
+    // gate. Registration and probing stay on the service credential at the
+    // observer, so the browser read drops any `refresh` query — a panel opening
+    // must never turn into upstream probes.
+    app.get("/api/fleet/v1/managed-infra", fleetForward(() => "/api/fleet/v1/managed-infra"));
+    app.get("/api/fleet/v1/managed-infra/:id", fleetForward((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}`));
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────

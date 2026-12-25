@@ -72,7 +72,17 @@
 
 没有读数就是 `no_data`，**绝不静默当成健康**；一次探测失败也不删对象，只记原因。
 
-## 4. 持久化
+## 4. 定时探测、看板与可见面
+
+- **定时探测**：观测面每 `FLEET_MANAGED_INFRA_PROBE_SECS`（默认 300 秒）自动 `refreshAll()` 一次，
+  启动后 8 秒先探一次；页面读到的 `probed_at` 不再依赖有人手动 `?refresh=1`。
+- **看板**：`GET /api/fleet/v1/board` 新增 `managed_infra` 段（`summary` 计数 + 每个对象的
+  `id/kind/display_name/owner/status/status_reason/probed_at`）。该段只读**已存读数**，不触发探测。
+- **控制台**：`#/console/ops`「运维面」有「被管基础设施」只读面板（状态、归属、最近探测时间、原因）。
+  浏览器读走 facade 的 console gate（`GET /api/fleet/v1/managed-infra[/:id]`），转发时**丢弃 `refresh` 参数**；
+  注册与探测只留观测面服务凭据。
+
+## 5. 持久化
 
 - `managed_infra_objects`：声明（id/kind/display_name/owner/endpoints_json/registered_at/updated_at），**长期保留**——
   不随原始事件 14 天清理消失（注册表不是事件流）。
@@ -80,10 +90,9 @@
 - 两表同时落在 SQLite（`services/fleet-observer/store.js` 建表）与 PG（`scripts/sql/fleet-observer.sql`，
   schema `observer`）。观测面重启后注册与读数仍在（`scripts/test-managed-infra.mjs` 有重启用例）。
 
-## 5. v0 边界 / 还没做的
+## 6. v0 边界 / 还没做的
 
 - 不做写操作、不代管对象：不改归属、不改实现、不复制对象业务数据（只读契约读数）。
-- 未接定时探测与看板：当前靠 `?refresh=1` 或 `POST .../probe` 触发。
 - 未做凭据下发：被管端点假定内网可达；URL 禁嵌凭据、凭据不落库。
 - 成本 / SLA 字段：暂由 capacity / usage 返回体自带，平面不改写不重算。
-- 尚未部署到生产 fleet-observer（部署走 fd-infra-deploy）；本轮只落仓库 + 本地测试。
+- 尚未在控制台提供注册/重指向入口（经服务凭据 `POST /api/fleet/v1/managed-infra` 声明）。

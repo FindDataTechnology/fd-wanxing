@@ -105,8 +105,10 @@ export function createObserver({
   collectorToken = "",
   // Managed infra plane (契约纳管 v0): per-endpoint probe timeout; a hung
   // managed object must fail as `unreachable` with a reason, not stall a
-  // snapshot forever.
+  // snapshot forever. Cadence: stored health readings are refreshed on a timer
+  // so the board never depends on someone opening a panel.
   managedInfraProbeTimeoutMs = 5000,
+  managedInfraIntervalMs = 300_000,
 }) {
   const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -730,6 +732,16 @@ export function createObserver({
     const rows = [...agg.values()];
     if (rows.length) { statsStore.recordSub2apiDay(rows, now()); say(`sub2api pull ok: ${rows.length} bucket(s), ${seen} request row(s)`); }
   };
+  const managedInfraTimer = setInterval(() => {
+    managedInfra.refreshAll().catch((e) => say(`managed-infra probe error: ${e?.message ?? e}`));
+  }, managedInfraIntervalMs);
+  managedInfraTimer.unref?.();
+  // Probe once shortly after boot: readings survive restarts, but a fresh
+  // deployment should not show a stale status until the first full interval.
+  const bootManagedInfraProbe = setTimeout(() => {
+    managedInfra.refreshAll().catch((e) => say(`managed-infra probe error: ${e?.message ?? e}`));
+  }, 8_000);
+  bootManagedInfraProbe.unref?.();
   const sub2apiTimer = setInterval(() => { sub2apiPull().catch((e) => say(`sub2api pull error: ${e.message}`)); }, 3600_000);
   sub2apiTimer.unref?.();
   // Pull once at boot: an hourly-only schedule leaves the billed caliber empty
@@ -1088,6 +1100,9 @@ export function createObserver({
       agent_health: agentHealth,
       missions,
       ingest_lag: store.ingestLag(t), // arrival vs event-age bases kept apart
+      // Managed infra plane (契约纳管 v0): last stored readings of the
+      // external AI-native infra objects (never probes on a read).
+      managed_infra: managedInfra.summary(),
     });
   });
 
@@ -1207,6 +1222,8 @@ export function createObserver({
       if (rollupTimer) clearInterval(rollupTimer);
       if (sub2apiTimer) clearInterval(sub2apiTimer);
       if (bootPull) clearTimeout(bootPull);
+      if (managedInfraTimer) clearInterval(managedInfraTimer);
+      if (bootManagedInfraProbe) clearTimeout(bootManagedInfraProbe);
       bookkeeper?.stop();
       store.close();
       statsStore.close();

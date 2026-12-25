@@ -227,20 +227,45 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
     return out;
   }
 
+  function summarize(objects) {
+    const summary = Object.fromEntries(MANAGED_INFRA_STATUSES.map((s) => [s, 0]));
+    summary.total = objects.length;
+    for (const o of objects) summary[o.status] = (summary[o.status] ?? 0) + 1;
+    return summary;
+  }
+
   async function snapshot({ refresh = false } = {}) {
     if (refresh) await refreshAll();
     const rows = store.managedInfraList();
     const readings = store.managedInfraReadings();
     const objects = rows.map((r) => view(r, readings.get(r.id)));
-    const summary = Object.fromEntries(MANAGED_INFRA_STATUSES.map((s) => [s, 0]));
-    summary.total = objects.length;
-    for (const o of objects) summary[o.status] = (summary[o.status] ?? 0) + 1;
     return {
       generated_at: now(),
       ownership: "owner-kept",
       reads_only: true,
       objects,
-      summary,
+      summary: summarize(objects),
+    };
+  }
+
+  // Synchronous read of the last stored readings — for the board summary,
+  // which must not trigger upstream probes on a read.
+  function summary() {
+    const rows = store.managedInfraList();
+    const readings = store.managedInfraReadings();
+    const objects = rows.map((r) => view(r, readings.get(r.id)));
+    return {
+      generated_at: now(),
+      summary: summarize(objects),
+      objects: objects.map((o) => ({
+        id: o.id,
+        kind: o.kind,
+        display_name: o.display_name,
+        owner: o.owner,
+        status: o.status,
+        status_reason: o.status_reason,
+        probed_at: o.probed_at,
+      })),
     };
   }
 
@@ -251,5 +276,5 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
     return view(row, store.managedInfraGetReading(id));
   }
 
-  return { register, probe, refreshAll, snapshot, get };
+  return { register, probe, refreshAll, snapshot, summary, get };
 }

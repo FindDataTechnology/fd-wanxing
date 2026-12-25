@@ -16,6 +16,7 @@ const observer = createObserver({
   pollIntervalMs: num(process.env.FLEET_POLL_SECS, 30) * 1000,
   rollupIntervalMs: num(process.env.FLEET_ROLLUP_SECS, 60) * 1000,
   retentionMs: num(process.env.FLEET_RETENTION_DAYS, 14) * 24 * 3600_000,
+  managedInfraIntervalMs: num(process.env.FLEET_MANAGED_INFRA_PROBE_SECS, 300) * 1000,
   log: (m) => console.log(`[fleet-observer] ${m}`),
   // Stats plane (add-stats-plane-v1): collector token env-provision (hash at
   // boot), sub2api read-only pull credentials.
