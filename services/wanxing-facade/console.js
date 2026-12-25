@@ -326,6 +326,8 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads", fleetForward(() => "/api/fleet/v1/workloads"));
     app.get("/api/fleet/v1/workloads/:id/events", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/events`));
     app.get("/api/fleet/v1/workloads/:id/invocations", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
+    app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
     app.get("/api/fleet/v1/leases", fleetForward((req) => `/api/fleet/v1/leases${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/tenants/:tenant/quota", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`));
@@ -369,6 +371,33 @@ export function registerConsoleRoutes(app, {
     for (const action of ["pause", "resume", "retire"]) {
       app.post(`/api/wanxing/v1/console/workloads/:id/${action}`, express.json({ limit: "4kb" }), workloadAction(action));
     }
+
+    // Runtime plane v4: version publish/retire and caller-key issue/revoke under
+    // the console gate; the observer remains the single validator/auditor.
+    const workloadConsolePost = (pathFor) => async (req, res) => {
+      if (!(await gate(req, res))) return;
+      const actor = req.consoleIdentity?.email || "console";
+      let r;
+      try {
+        r = await observerFetch(pathFor(req), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-wanxing-actor": actor },
+          body: JSON.stringify(req.body ?? {}),
+        });
+      } catch (e) {
+        return res.status(502).json({ error: { code: "OBSERVER_UNAVAILABLE", message: `fleet observer unavailable: ${e?.message || e}` } });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      return res.status(r.status).type(r.headers.get("content-type") || "application/json").send(body);
+    };
+    app.post("/api/wanxing/v1/console/workloads/:id/versions", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
+    app.post("/api/wanxing/v1/console/workloads/:id/versions/:version/retire", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions/${encodeURIComponent(req.params.version)}/retire`));
+    app.post("/api/wanxing/v1/console/workloads/:id/keys", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
+    app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/revoke`));
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────

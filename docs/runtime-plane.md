@@ -82,6 +82,25 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - facade 设置 `x-wanxing-actor` 为控制台身份（不信任客户端自带的 actor），observer 的事件记录 actor。
 - `OpsView` 面板提供「＋ 声明 / 更新 workload」折叠表单：ID、显示名、类型、归属团队、租户、入口 URL、健康检查、超时、并发、副本、SLA 目标、单次调用价（留空不发字段 = 保持未定价）、凭据名；提交后刷新 board 并显示结果或逐项错误。
 
+### 2.3 版本锁定与调用方凭据（v4）
+
+**版本（immutable，`active_version` 默认 `v1`）**
+
+- `GET /api/fleet/v1/workloads/:id/versions` → `{workload_id, active_version, versions:[{version, entry_url, requirements, status:"active|retired", active, pinned_keys, created_at, created_by, retired_at}]}`。
+- `POST /api/fleet/v1/workloads/:id/versions` `{version, entry_url}` → 发布新版本并把它切为 `active_version`；workload 行同步新入口（旧调用方不换地址），健康状态重置为 `no_data/version_published`；写 `version_published` 审计事件。版本发布后**不可变**：同 tag 不同入口 → `409 VERSION_ALREADY_PUBLISHED`；同 tag 同入口重复提交幂等（200）。
+- `POST /api/fleet/v1/workloads/:id/versions/:version/retire` → 下线非 active 版本；若仍有 active 调用方凭据锁定该版本 → `409 VERSION_IN_USE`，响应带 `pinned_by:[{key_id,label,key_prefix}]`（不静默切断）；下线 active 版本 → `409 VERSION_ACTIVE`；无锁定时标 `retired` 并写 `version_retired` 事件，之后带该版本的调用返回 `410 VERSION_RETIRED`（入门轨迹记 rejected）。
+- 平台 token 调用可用请求头 `x-wanxing-version: <version>` 按次选版本；缺省走 `active_version`。未知版本 → `404 VERSION_NOT_FOUND`，格式非法 → `400 INVALID_VERSION`；二者都入拒绝轨迹（带请求的 version 字段）。
+
+**调用方凭据（凭据即门面，`wxk_...`）**
+
+- `POST /api/fleet/v1/workloads/:id/keys` `{label, tenant?, pinned_version?}` → `201`；响应里的 `key`（`wxk_...` 原始密钥）**只在签发时返回一次**，服务端只存 SHA-256 hash，`GET /keys` 仅返回 `key_id / label / key_prefix / tenant / pinned_version / created_at / created_by / revoked_at / active`。
+- `GET /api/fleet/v1/workloads/:id/keys` 列出凭据元数据；`POST /api/fleet/v1/workloads/:id/keys/:keyId/revoke` 吊销（幂等）。
+- 入口鉴权同时接受平台 service token 与 `Authorization: Bearer wxk_...`。`wxk_` 凭据只对一个 workload 有效，并绑定调用方标签（`caller=label`）、租户（`tenant=凭据租户`）与可选 `pinned_version`；无效/已吊销/跨 workload 的 key → `401 INVALID_CALLER_KEY`（入轨迹 `outcome=rejected`、`caller_kind=invalid-key`，不计量）。`pinned_version` 创建时校验版本存在且未退役；新版本发布不会移动锁定调用，锁定调用始终走锁定版本入口，轨迹 `version` 字段记锁定版本。
+- 若 active 版本仍被凭据锁定，重新提交声明修改入口/requirements 会被拒绝 `409 VERSION_PINNED`（带 `pinned_by`），必须发布新版本而不是原地改被锁版本的入口。
+- 调用轨迹新增 `caller_kind`（`platform | workload-key | anonymous | invalid-key`）、`key_id`、`version`；入口转发 `x-wanxing-version` 给上游并回响应头 `X-Wanxing-Version`。
+
+控制台（console gate）同形提供 `POST /api/wanxing/v1/console/workloads/:id/versions`、`POST .../versions/:version/retire`、`POST .../keys`、`POST .../keys/:keyId/revoke`，读接口 `GET /api/fleet/v1/workloads/:id/{versions,keys}` 经 console gate 转发；`OpsView` 每个 workload 行提供「版本与凭据」面板（版本列表/发布/下线、凭据列表/签发一次显示/吊销），调用轨迹表新增「版本」列与调用方凭据标记。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -110,7 +129,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`、`runtime_workload_events`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -122,3 +141,5 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-one-plane` | 同一套字段；pause/resume/retire 状态与记录；无读数暂无数据；调用轨迹 who/when/status/latency/cost；控制台自助声明 | 本文件 §2/§2.1/§2.2；`test-runtime-plane.mjs` 第 2、5 组；`test-wanxing-console.mjs`；Web 运维面面板 |
 | `us-wx-lease-fair` | 租约 + 心跳 + 30s 内过期回收（泄漏 0）；三租户压测一租户超限被限流/排队其他正常 | 本文件 §3；`test-runtime-plane.mjs` 第 3 组 |
 | `us-wx-deliverable` | 公有云/私有化同一契约同形状；缺能力明确报「此部署不具备」 | 本文件 §4；`test-runtime-plane.mjs` 第 4 组 |
+| `us-wx-call-trace` | 每次调用可回查（who/when/status/latency/cost），拒绝调用也入轨迹、时间窗与对账 | 本文件 §2.1/§2.3；`test-runtime-plane.mjs` v2/v3/v4 |
+| `us-wx-version-pin` | 锁定 v1 后发布 v2，已锁调用仍走 v1 且轨迹版本为 v1；下线 v1 时有锁定方被拒并列出锁定方 | 本文件 §2.3；`scripts/test-runtime-versions.mjs`；生产实测见 change tasks |

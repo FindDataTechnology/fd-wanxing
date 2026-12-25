@@ -1207,7 +1207,8 @@
                   "usage",
                   "cost",
                   "sla_window",
-                  "quota"
+                  "quota",
+                  "active_version"
                 ],
                 "properties": {
                   "id": {
@@ -1286,6 +1287,10 @@
                       "active_leases",
                       "calls_last_minute"
                     ]
+                  },
+                  "active_version": {
+                    "type": "string",
+                    "description": "Runtime plane v4: currently active immutable version (default v1)."
                   }
                 }
               }

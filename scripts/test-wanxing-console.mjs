@@ -70,6 +70,21 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads") && (init.method || "GET") === "GET") {
+        if (url.endsWith("/versions")) {
+          return new Response(JSON.stringify({
+            workload_id: "wx-demo", active_version: "v2",
+            versions: [
+              { version: "v1", entry_url: "http://v1", status: "active", active: false, pinned_keys: 1 },
+              { version: "v2", entry_url: "http://v2", status: "active", active: true, pinned_keys: 0 },
+            ],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        if (url.endsWith("/keys")) {
+          return new Response(JSON.stringify({
+            workload_id: "wx-demo",
+            keys: [{ key_id: "wkey_1", workload_id: "wx-demo", label: "caller-a", key_prefix: "wxk_abc", tenant: "platform", pinned_version: "v1", active: true }],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
         if (url.endsWith("/events")) {
           return new Response(JSON.stringify({ workload_id: "wx-demo", events: [] }), { headers: { "Content-Type": "application/json" } });
         }
@@ -111,6 +126,35 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({ id: body.id, display_name: body.display_name, kind: body.kind, owner: body.owner, tenant: body.tenant, status: "online", entry: { stable_path: `/api/fleet/v1/workloads/${body.id}/entry` }, events: [{ action: "declared", actor: init.headers?.["x-wanxing-actor"] || "service" }] }), {
           status: 201, headers: { "Content-Type": "application/json" },
         });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/versions" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", active_version: body.version, changed: true,
+          version: { version: body.version, entry_url: body.entry_url, active: true },
+          workload: { id: "wx-demo", active_version: body.version },
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/versions/v1/retire") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          version: { version: "v1", status: "retired", active: false },
+          workload: { id: "wx-demo", active_version: "v2" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          key_id: "wkey_new", workload_id: "wx-demo", label: body.label, key_prefix: "wxk_new",
+          tenant: body.tenant || "platform", pinned_version: body.pinned_version || null,
+          revoked_at: null, active: true, key: "wxk_new_secret_value",
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/keys/wkey_1/revoke") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          key: { key_id: "wkey_1", active: false, revoked_at: 1 },
+        }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
         const action = url.split("/").pop();
@@ -983,6 +1027,68 @@ test("runtime plane v2: console forwards invocation trace query and accepts self
     const bj = await bad.json();
     assert.equal(bj.error.code, "INVALID_DECLARATION");
     assert.ok(Array.isArray(bj.error.details) && bj.error.details.length === 1);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v4: versions + caller credentials under the console gate ───
+test("runtime plane v4: console forwards version publish/retire and caller key issue/revoke with the console actor", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/versions`)).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/keys`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/versions`, { method: "POST" })).status, 401);
+
+    const versions = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/versions`, { headers: H });
+    assert.equal(versions.status, 200);
+    assert.equal((await versions.json()).active_version, "v2");
+    const keys = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/keys`, { headers: H });
+    assert.equal(keys.status, 200);
+    assert.equal((await keys.json()).keys[0].pinned_version, "v1");
+
+    const published = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/versions`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ version: "v3", entry_url: "http://v3" }),
+    });
+    assert.equal(published.status, 201);
+    assert.equal((await published.json()).active_version, "v3");
+    const pc = obsCalls.at(-1);
+    assert.equal(pc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/versions");
+    assert.equal(pc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(pc.body), { version: "v3", entry_url: "http://v3" });
+
+    const retired = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/versions/v1/retire`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({}),
+    });
+    assert.equal(retired.status, 200);
+    assert.equal((await retired.json()).changed, true);
+    assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/versions/v1/retire");
+
+    const issued = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/keys`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "caller-b", pinned_version: "v2" }),
+    });
+    assert.equal(issued.status, 201);
+    const ij = await issued.json();
+    assert.equal(ij.key, "wxk_new_secret_value");
+    assert.equal(ij.label, "caller-b");
+    const kc = obsCalls.at(-1);
+    assert.equal(kc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys");
+    assert.equal(kc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(kc.body), { label: "caller-b", pinned_version: "v2" });
+
+    const revoked = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/keys/wkey_1/revoke`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({}),
+    });
+    assert.equal(revoked.status, 200);
+    assert.equal((await revoked.json()).key.active, false);
+    assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/revoke");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

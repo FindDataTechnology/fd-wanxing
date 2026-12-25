@@ -100,6 +100,14 @@ export function OpsView() {
   const [workloadTrace, setWorkloadTrace] = useState({}); // id -> {loading, error, data}
   const [workloadTraceId, setWorkloadTraceId] = useState(null); // expanded row
   const [workloadTraceWindow, setWorkloadTraceWindow] = useState("all"); // all | 1h | 24h
+  // Runtime plane v4: versions + caller credentials per workload.
+  const [workloadMeta, setWorkloadMeta] = useState({}); // id -> {loading, error, data:{versions, keys}}
+  const [workloadMetaId, setWorkloadMetaId] = useState(null);
+  const [workloadMetaBusy, setWorkloadMetaBusy] = useState(null); // `${id}:${op}`
+  const [workloadMetaErr, setWorkloadMetaErr] = useState("");
+  const [versionDrafts, setVersionDrafts] = useState({}); // id -> {version, entry_url}
+  const [keyDrafts, setKeyDrafts] = useState({}); // id -> {label, pinned_version, tenant}
+  const [issuedWorkloadKey, setIssuedWorkloadKey] = useState(null); // {workload_id,label,key,pinned_version}
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -331,6 +339,142 @@ export function OpsView() {
       setWorkloadErr(String(err?.message || err));
     } finally {
       setWorkloadBusy(null);
+    }
+  };
+
+  const loadWorkloadMeta = async (id) => {
+    setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
+    try {
+      const enc = encodeURIComponent(id);
+      const [vr, kr] = await Promise.all([
+        authFetch(`/api/fleet/v1/workloads/${enc}/versions`),
+        authFetch(`/api/fleet/v1/workloads/${enc}/keys`),
+      ]);
+      const vd = await vr.json().catch(() => null);
+      const kd = await kr.json().catch(() => null);
+      if (!vr.ok) throw new Error(vd?.error?.message || vd?.error || `HTTP ${vr.status}`);
+      if (!kr.ok) throw new Error(kd?.error?.message || kd?.error || `HTTP ${kr.status}`);
+      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: "", data: { versions: vd, keys: kd } } }));
+    } catch (err) {
+      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
+    }
+  };
+
+  const refreshWorkloadMeta = async (id) => {
+    const b = await authFetch("/api/fleet/v1/board");
+    if (b.ok) setBoard(await b.json());
+    await loadWorkloadMeta(id);
+    if (workloadTraceId === id) await loadWorkloadTrace(id);
+  };
+
+  const toggleWorkloadMeta = async (id) => {
+    setWorkloadMetaErr("");
+    if (workloadMetaId === id) {
+      setWorkloadMetaId(null);
+      return;
+    }
+    setWorkloadMetaId(id);
+    if (!workloadMeta[id]?.data) await loadWorkloadMeta(id);
+  };
+
+  const submitWorkloadVersion = async (e, id) => {
+    e.preventDefault();
+    setWorkloadMetaBusy(`${id}:publish`);
+    setWorkloadMetaErr("");
+    try {
+      const draft = versionDrafts[id] || { version: "", entry_url: "" };
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/versions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: draft.version.trim(), entry_url: draft.entry_url.trim() }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setVersionDrafts((prev) => ({ ...prev, [id]: { version: "", entry_url: "" } }));
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  const retireWorkloadVersion = async (id, version) => {
+    setWorkloadMetaBusy(`${id}:retire:${version}`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/retire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const pins = Array.isArray(err?.pinned_by) && err.pinned_by.length
+          ? `（仍锁定：${err.pinned_by.map((p) => `${p.label} ${p.key_prefix}`).join("、")}）`
+          : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${pins}`);
+      }
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  const createWorkloadKey = async (e, id) => {
+    e.preventDefault();
+    setWorkloadMetaBusy(`${id}:key-create`);
+    setWorkloadMetaErr("");
+    try {
+      const draft = keyDrafts[id] || { label: "", pinned_version: "", tenant: "" };
+      const body = { label: draft.label.trim() };
+      if (draft.pinned_version.trim()) body.pinned_version = draft.pinned_version.trim();
+      if (draft.tenant.trim()) body.tenant = draft.tenant.trim();
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setIssuedWorkloadKey({ workload_id: id, label: d.label, key: d.key, pinned_version: d.pinned_version, key_prefix: d.key_prefix });
+      setKeyDrafts((prev) => ({ ...prev, [id]: { label: "", pinned_version: draft.pinned_version, tenant: draft.tenant } }));
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  const revokeWorkloadKey = async (id, keyId) => {
+    setWorkloadMetaBusy(`${id}:key-revoke:${keyId}`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys/${encodeURIComponent(keyId)}/revoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      if (issuedWorkloadKey?.key_id === keyId) setIssuedWorkloadKey(null);
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
     }
   };
 
@@ -750,6 +894,7 @@ export function OpsView() {
                 <span className="font-medium">{w.display_name}</span>
                 <span className="text-xs text-slate-400 font-mono">{w.id}</span>
                 <span className="text-xs text-slate-500">{w.kind}</span>
+                <span className="text-xs text-slate-500">版本 <b>{w.active_version ?? "v1"}</b></span>
                 <span className="text-xs text-slate-400">归属 {w.owner} · 租户 {w.tenant}</span>
                 <span className="ml-auto flex gap-1">
                   {w.status === "online" && (
@@ -795,12 +940,190 @@ export function OpsView() {
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <button
                   type="button"
+                  data-testid={`workload-meta-toggle-${w.id}`}
+                  onClick={() => toggleWorkloadMeta(w.id)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                >{workloadMetaId === w.id ? "收起版本与凭据" : "版本与凭据"}</button>
+                <button
+                  type="button"
                   data-testid={`workload-trace-toggle-${w.id}`}
                   onClick={() => toggleWorkloadTrace(w.id)}
                   className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
                 >{workloadTraceId === w.id ? "收起调用轨迹" : "查看调用轨迹"}</button>
-                <span className="text-xs text-slate-400">who / when / status / latency / cost · 含被拒绝调用（鉴权/状态/配额）</span>
+                <span className="text-xs text-slate-400">immutable versions · caller keys (wxk_) · who / when / status / latency / cost · 含被拒绝调用（鉴权/状态/配额）</span>
               </div>
+              {workloadMetaId === w.id && (() => {
+                const meta = workloadMeta[w.id] || {};
+                const activeVersion = meta.data?.versions?.active_version ?? w.active_version ?? "v1";
+                const versions = meta.data?.versions?.versions ?? [];
+                const keys = meta.data?.keys?.keys ?? [];
+                const vd = versionDrafts[w.id] || { version: "", entry_url: "" };
+                const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "" };
+                return (
+                  <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-meta-${w.id}`}>
+                    {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
+                    {issuedWorkloadKey?.workload_id === w.id && (
+                      <div data-testid={`workload-key-issued-${w.id}`} className="rounded border border-amber-200 dark:border-amber-800 p-2 text-xs space-y-1">
+                        <div>新签发调用方凭据（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}</div>
+                        <code className="block break-all font-mono">{issuedWorkloadKey.key}</code>
+                      </div>
+                    )}
+                    {meta.error && <div className="text-xs text-rose-600 dark:text-rose-400">加载失败：{meta.error}</div>}
+                    {meta.loading && !meta.data && <div className="text-xs text-slate-500">加载中…</div>}
+                    {meta.data && (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-medium">版本（active <span className="font-mono">{activeVersion}</span> · 已发布版本不可变）</div>
+                          <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="text-left text-slate-400 border-b border-slate-100 dark:border-slate-900">
+                                  <th className="px-2 py-1 font-normal">版本</th>
+                                  <th className="px-2 py-1 font-normal">状态</th>
+                                  <th className="px-2 py-1 font-normal">入口</th>
+                                  <th className="px-2 py-1 font-normal">锁定凭据</th>
+                                  <th className="px-2 py-1 font-normal">操作</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {versions.map((v) => (
+                                  <tr key={v.version} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                                    <td className="px-2 py-1 font-mono">{v.version}{v.active ? " · active" : ""}</td>
+                                    <td className="px-2 py-1">{v.status === "retired" ? "已退役" : "可用"}</td>
+                                    <td className="px-2 py-1 font-mono max-w-56 truncate" title={v.entry_url}>{v.entry_url}</td>
+                                    <td className="px-2 py-1">{v.pinned_keys ?? 0}</td>
+                                    <td className="px-2 py-1">
+                                      {!v.active && v.status !== "retired" ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`workload-version-retire-${w.id}-${v.version}`}
+                                          disabled={Boolean(workloadMetaBusy)}
+                                          onClick={() => retireWorkloadVersion(w.id, v.version)}
+                                          className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                        >{workloadMetaBusy === `${w.id}:retire:${v.version}` ? "下线中…" : "下线"}</button>
+                                      ) : "—"}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          <form onSubmit={(e) => submitWorkloadVersion(e, w.id)} className="flex flex-wrap gap-1 items-end">
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">新版本 *</span>
+                              <input
+                                data-testid={`workload-version-input-${w.id}`}
+                                className={wInputCls}
+                                value={vd.version}
+                                placeholder="例如 v2"
+                                onChange={(e) => setVersionDrafts((prev) => ({ ...prev, [w.id]: { ...vd, version: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1 flex-1 min-w-48">
+                              <span className="block text-slate-500">入口 URL *</span>
+                              <input
+                                data-testid={`workload-version-entry-${w.id}`}
+                                className={wInputCls}
+                                value={vd.entry_url}
+                                placeholder="http://svc.ns.svc.cluster.local:8080"
+                                onChange={(e) => setVersionDrafts((prev) => ({ ...prev, [w.id]: { ...vd, entry_url: e.target.value } }))}
+                              />
+                            </label>
+                            <button
+                              type="submit"
+                              data-testid={`workload-version-publish-${w.id}`}
+                              disabled={Boolean(workloadMetaBusy)}
+                              className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                            >{workloadMetaBusy === `${w.id}:publish` ? "发布中…" : "发布版本"}</button>
+                          </form>
+                          <div className="text-xs text-slate-400">发布新版本会切 active；锁定旧版本的调用方继续走旧版本；有锁定凭据时旧版本下线会被拒绝并列出锁定方。</div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
+                          <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="text-left text-slate-400 border-b border-slate-100 dark:border-slate-900">
+                                  <th className="px-2 py-1 font-normal">标签</th>
+                                  <th className="px-2 py-1 font-normal">前缀</th>
+                                  <th className="px-2 py-1 font-normal">租户</th>
+                                  <th className="px-2 py-1 font-normal">锁定版本</th>
+                                  <th className="px-2 py-1 font-normal">状态</th>
+                                  <th className="px-2 py-1 font-normal">操作</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {keys.length === 0 && (
+                                  <tr><td colSpan={6} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本。</td></tr>
+                                )}
+                                {keys.map((k) => (
+                                  <tr key={k.key_id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                                    <td className="px-2 py-1">{k.label}</td>
+                                    <td className="px-2 py-1 font-mono">{k.key_prefix}…</td>
+                                    <td className="px-2 py-1">{k.tenant}</td>
+                                    <td className="px-2 py-1 font-mono">{k.pinned_version || "跟随 active"}</td>
+                                    <td className="px-2 py-1">{k.active ? "有效" : "已吊销"}</td>
+                                    <td className="px-2 py-1">
+                                      {k.active ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`workload-key-revoke-${w.id}-${k.key_id}`}
+                                          disabled={Boolean(workloadMetaBusy)}
+                                          onClick={() => revokeWorkloadKey(w.id, k.key_id)}
+                                          className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                        >吊销</button>
+                                      ) : "—"}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                          <form onSubmit={(e) => createWorkloadKey(e, w.id)} className="flex flex-wrap gap-1 items-end">
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">调用方标签 *</span>
+                              <input
+                                data-testid={`workload-key-label-${w.id}`}
+                                className={wInputCls}
+                                value={kd.label}
+                                placeholder="例如 eval-runner"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, label: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">锁定版本（可空）</span>
+                              <input
+                                data-testid={`workload-key-pin-${w.id}`}
+                                className={wInputCls}
+                                value={kd.pinned_version}
+                                placeholder="例如 v1"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, pinned_version: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">租户（可空）</span>
+                              <input
+                                data-testid={`workload-key-tenant-${w.id}`}
+                                className={wInputCls}
+                                value={kd.tenant}
+                                placeholder={w.tenant}
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, tenant: e.target.value } }))}
+                              />
+                            </label>
+                            <button
+                              type="submit"
+                              data-testid={`workload-key-create-${w.id}`}
+                              disabled={Boolean(workloadMetaBusy)}
+                              className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                            >{workloadMetaBusy === `${w.id}:key-create` ? "签发中…" : "签发凭据"}</button>
+                          </form>
+                          <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定以凭据为准。</div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {workloadTraceId === w.id && (() => {
                 const tr = workloadTrace[w.id] || {};
                 const data = tr.data;
@@ -852,6 +1175,7 @@ export function OpsView() {
                             <th className="px-2 py-1 font-normal">时间</th>
                             <th className="px-2 py-1 font-normal">调用</th>
                             <th className="px-2 py-1 font-normal">调用方</th>
+                            <th className="px-2 py-1 font-normal">版本</th>
                             <th className="px-2 py-1 font-normal">结果</th>
                             <th className="px-2 py-1 font-normal">耗时</th>
                             <th className="px-2 py-1 font-normal">成本</th>
@@ -862,7 +1186,11 @@ export function OpsView() {
                             <tr key={inv.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
                               <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(inv.started_at)}</td>
                               <td className="px-2 py-1 font-mono max-w-56 truncate" title={`${inv.method} ${inv.path}`}>{inv.method} {inv.path}</td>
-                              <td className="px-2 py-1">{inv.tenant}{` · ${inv.caller ?? inv.holder ?? "—"}`}</td>
+                              <td className="px-2 py-1">
+                                {inv.tenant}{` · ${inv.caller ?? inv.holder ?? "—"}`}
+                                {inv.caller_kind === "workload-key" ? "（凭据）" : inv.caller_kind === "platform" ? "（平台）" : ""}
+                              </td>
+                              <td className="px-2 py-1 font-mono whitespace-nowrap">{inv.version || "—"}</td>
                               <td className="px-2 py-1 whitespace-nowrap">
                                 <span className={INVOCATION_OUTCOME_CLS(inv.outcome)}>{INVOCATION_OUTCOME_LABEL[inv.outcome] ?? inv.outcome}</span>
                                 {inv.http_status != null ? ` HTTP ${inv.http_status}` : ""}

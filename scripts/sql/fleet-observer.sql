@@ -109,10 +109,46 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workloads (
   health_status TEXT NOT NULL DEFAULT 'no_data',
   health_reason TEXT,
   health_probed_at BIGINT,
+  active_version TEXT NOT NULL DEFAULT 'v1',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   status_changed_at BIGINT NOT NULL
 );
+-- v4 runtime plane: active version selector for workloads created before v4.
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS active_version TEXT NOT NULL DEFAULT 'v1';
+
+-- v4 runtime plane: immutable published versions. The workload row always
+-- mirrors the active version's entry_url/requirements (legacy behavior stays
+-- intact); pinned callers resolve their version row directly.
+CREATE TABLE IF NOT EXISTS observer.runtime_workload_versions (
+  workload_id TEXT NOT NULL,
+  version TEXT NOT NULL,
+  entry_url TEXT NOT NULL,
+  requirements_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  retired_at BIGINT,
+  PRIMARY KEY (workload_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_versions_wl ON observer.runtime_workload_versions(workload_id);
+
+-- v4 runtime plane: caller credentials ("凭据即门面"). Keys are scoped to one
+-- workload; only a SHA-256 hash is stored, the raw key is shown once at issue.
+CREATE TABLE IF NOT EXISTS observer.runtime_workload_keys (
+  key_id TEXT PRIMARY KEY,
+  workload_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  key_prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  tenant TEXT NOT NULL,
+  pinned_version TEXT,
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  revoked_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON observer.runtime_workload_keys(workload_id);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON observer.runtime_workload_keys(key_hash);
 
 CREATE TABLE IF NOT EXISTS observer.runtime_workload_events (
   id TEXT PRIMARY KEY,
@@ -154,6 +190,9 @@ CREATE TABLE IF NOT EXISTS observer.runtime_invocations (
   tenant TEXT NOT NULL,
   lease_id TEXT,
   caller TEXT NOT NULL DEFAULT '',
+  caller_kind TEXT NOT NULL DEFAULT '',
+  key_id TEXT,
+  version TEXT NOT NULL DEFAULT '',
   method TEXT NOT NULL DEFAULT '',
   path TEXT NOT NULL DEFAULT '',
   http_status BIGINT,
@@ -167,3 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON observer.runtim
 CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON observer.runtime_invocations(tenant, started_at);
 -- v3 call trace: caller identity is also recorded for rejected entry calls (no lease).
 ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller TEXT NOT NULL DEFAULT '';
+-- v4 call trace: credential kind, key id and resolved workload version.
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS key_id TEXT;
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT '';

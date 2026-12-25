@@ -1022,3 +1022,23 @@ test("embed source wires the block into send and the composer, and offers config
   assert.ok(src.includes("disabled={Boolean(pendingAsk) || embedChatBlocked(config, configErr)}"), "Composer 联动禁用");
   assert.ok(src.includes('data-testid="wx-embed-config-retry"'), "config 失败要有重试");
 });
+
+// ── runtime plane v4: OpsView exposes versions + caller credentials ─────────
+test("runtime plane v4: OpsView renders the versions/caller-key panel and trace version column", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-meta-toggle-",
+    "workload-meta-",
+    "workload-version-input-",
+    "workload-version-publish-",
+    "workload-version-retire-",
+    "workload-key-issued-",
+    "workload-key-create-",
+    "workload-key-revoke-",
+    "inv.version",
+    "inv.caller_kind",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v4 surface marker: ${needle}`);
+  }
+});

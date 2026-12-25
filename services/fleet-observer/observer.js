@@ -1281,18 +1281,23 @@ export function createObserver({
 
   // Stable entry: always addressed by workload id; re-declaring entry_url
   // re-points upstream behind the same path. Every call acquires a lease,
-  // records an invocation and releases the lease on completion.
+  // records an invocation and releases the lease on completion. Auth accepts
+  // the platform service token or a workload-scoped caller key (`wxk_...`).
   const entryHandler = (req, res) => {
-    if (!ingestToken || req.headers.authorization !== `Bearer ${ingestToken}`) {
-      workloadPlane.recordEntryRejection(req, { httpStatus: 401, errorCode: "AUTH_REQUIRED" });
-      res.status(401).json({ error: { code: "AUTH_REQUIRED", message: "fleet service credential required" } });
+    const credential = workloadPlane.resolveEntryCredential(req, req.params.id, { platformToken: ingestToken });
+    if (!credential.ok) {
+      workloadPlane.recordEntryRejection(req, { httpStatus: credential.status, errorCode: credential.errorCode });
+      const message = credential.errorCode === "INVALID_CALLER_KEY"
+        ? "workload credential is invalid, revoked, or belongs to another workload"
+        : "fleet service credential required";
+      res.status(credential.status).json({ error: { code: credential.errorCode, message } });
       return;
     }
     if (!workloadPlane.capabilityEnabled("workloads")) {
-      workloadPlane.recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE" });
+      workloadPlane.recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE", credential });
       return res.status(501).json(capabilityError("workloads"));
     }
-    workloadPlane.handleEntry(req, res, req.params.id).catch((e) => {
+    workloadPlane.handleEntry(req, res, req.params.id, credential).catch((e) => {
       if (!res.headersSent) res.status(502).json({ error: { code: "UPSTREAM_UNREACHABLE", message: String(e?.message ?? e) } });
     });
   };
@@ -1311,6 +1316,53 @@ export function createObserver({
     const result = workloadPlane.listInvocations(req.params.id, req.query);
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json(result.body);
+  });
+
+  // Runtime plane v4: immutable versions + caller credentials.
+  app.get("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listVersions(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.publishVersion(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({
+      workload_id: req.params.id, active_version: result.active_version,
+      changed: result.changed, version: result.version, workload: result.workload,
+    });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/versions/:version/retire", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;
+    const result = workloadPlane.retireVersion(req.params.id, req.params.version, { actor: actorFrom(req), reason });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ workload_id: req.params.id, changed: result.changed, version: result.version, workload: result.workload });
+  });
+
+  app.get("/api/fleet/v1/workloads/:id/keys", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listKeys(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/keys", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.createKey(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.key);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/keys/:keyId/revoke", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.revokeKey(req.params.id, req.params.keyId, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ workload_id: req.params.id, changed: result.changed, key: result.key });
   });
 
   app.get("/api/fleet/v1/workloads/:id", capGate("workloads"), (req, res) => {

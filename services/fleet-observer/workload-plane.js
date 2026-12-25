@@ -20,6 +20,7 @@
 //     部署禁用的能力返回 501 CAPABILITY_NOT_AVAILABLE（「此部署不具备」），
 //     不假装成功；同一契约下的响应形状与状态字段一致。
 
+import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
 
 export const RUNTIME_CONTRACT = "wanxing-runtime.v1";
@@ -48,9 +49,15 @@ export const WORKLOAD_CAPABILITIES = [
   "entry_proxy",
 ];
 export const WORKLOAD_ACTIONS = ["pause", "resume", "retire"];
+export const VERSION_STATUSES = ["active", "retired"];
+export const CALLER_KINDS = ["platform", "workload-key", "anonymous", "invalid-key"];
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const TENANT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const LABEL_RE = /^[^\u0000-\u001f]{1,100}$/;
+const KEY_PREFIX = "wxk_";
+const sha256Hex = (s) => createHash("sha256").update(String(s)).digest("hex");
 const CRED_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ALLOWED_TOP_FIELDS = new Set([
   "id", "kind", "display_name", "owner", "tenant", "entry_url",
@@ -278,22 +285,29 @@ export function createWorkloadPlane({
         workload: [
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
-          "sla_target", "unit_price_usd", "created_at", "updated_at", "status_changed_at",
+          "sla_target", "unit_price_usd", "active_version", "created_at", "updated_at", "status_changed_at",
         ],
+        version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
+        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "created_at", "created_by", "revoked_at", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
-        invocation: ["id", "workload_id", "tenant", "caller", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
+        invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
       },
       status: {
         workload: WORKLOAD_STATUSES,
         health: HEALTH_STATUSES,
         lease: LEASE_STATUSES,
         invocation: INVOCATION_OUTCOMES,
+        version: VERSION_STATUSES,
+        caller_kind: CALLER_KINDS,
         actions: WORKLOAD_ACTIONS,
       },
       error_codes: [
-        "AUTH_REQUIRED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+        "AUTH_REQUIRED", "INVALID_CALLER_KEY", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
+        "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
+        "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED",
+        "INVALID_KEY_REQUEST", "KEY_NOT_FOUND",
       ],
       generated_at: now(),
     };
@@ -341,6 +355,7 @@ export function createWorkloadPlane({
         stable_path: `/api/fleet/v1/workloads/${encodeURIComponent(row.id)}/entry`,
         upstream_url: row.entry_url,
       },
+      active_version: row.active_version || "v1",
       requirements: row.requirements,
       status: row.status,
       status_changed_at: row.status_changed_at,
@@ -430,6 +445,331 @@ export function createWorkloadPlane({
     return viewOf(row, { events });
   }
 
+  // ── Versions & caller credentials (Runtime Plane v4) ─────────────────────
+  // A workload can publish immutable versions. The workload row always mirrors
+  // the active version for legacy callers; a caller key locked to a version
+  // resolves that version row directly, so publishing v2 never moves pinned
+  // traffic off v1, and retiring v1 while active keys still pin it is refused.
+  function keyView(k) {
+    return {
+      key_id: k.key_id,
+      workload_id: k.workload_id,
+      label: k.label,
+      key_prefix: k.key_prefix,
+      tenant: k.tenant,
+      pinned_version: k.pinned_version ?? null,
+      created_at: k.created_at,
+      created_by: k.created_by ?? "",
+      revoked_at: k.revoked_at ?? null,
+      active: k.revoked_at == null,
+    };
+  }
+
+  function ensureBaselineVersion(row, nowMs, actor = "system") {
+    const existing = store.runtimeWorkloadVersionList(row.id);
+    if (existing.length) return existing;
+    store.runtimeWorkloadVersionAdd({
+      workload_id: row.id,
+      version: row.active_version || "v1",
+      entry_url: row.entry_url,
+      requirements: row.requirements,
+      status: "active",
+      created_at: row.created_at,
+      created_by: actor || "system",
+      retired_at: null,
+    });
+    return store.runtimeWorkloadVersionList(row.id);
+  }
+
+  function activeVersionOf(row) {
+    return row.active_version || "v1";
+  }
+
+  function versionView(row, ver, pinnedCount = 0) {
+    return {
+      workload_id: row.id,
+      version: ver.version,
+      entry_url: ver.entry_url,
+      requirements: ver.requirements,
+      status: ver.status,
+      active: ver.version === activeVersionOf(row),
+      pinned_keys: pinnedCount,
+      created_at: ver.created_at,
+      created_by: ver.created_by ?? "",
+      retired_at: ver.retired_at ?? null,
+    };
+  }
+
+  function listVersions(workloadId) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const active = activeVersionOf(row);
+    let rows = store.runtimeWorkloadVersionList(workloadId);
+    if (!rows.some((v) => v.version === active)) {
+      rows = [{
+        workload_id: workloadId, version: active, entry_url: row.entry_url,
+        requirements: row.requirements, status: "active", created_at: row.created_at,
+        created_by: "system", retired_at: null,
+      }, ...rows];
+    }
+    const pins = store.runtimeWorkloadKeysList(workloadId);
+    const pinCounts = new Map();
+    for (const k of pins) {
+      if (k.revoked_at == null && k.pinned_version) {
+        pinCounts.set(k.pinned_version, (pinCounts.get(k.pinned_version) ?? 0) + 1);
+      }
+    }
+    return {
+      ok: true, status: 200,
+      body: {
+        workload_id: workloadId,
+        active_version: active,
+        versions: rows.map((v) => versionView(row, v, pinCounts.get(v.version) ?? 0)),
+      },
+    };
+  }
+
+  function resolveVersionSpec(row, requestedVersion) {
+    const active = activeVersionOf(row);
+    const raw = requestedVersion == null ? "" : String(requestedVersion).trim();
+    if (!raw) {
+      return { ok: true, version: active, entry_url: row.entry_url, requirements: row.requirements };
+    }
+    if (!VERSION_RE.test(raw)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$", { version: raw }) };
+    }
+    if (raw === active) {
+      return { ok: true, version: active, entry_url: row.entry_url, requirements: row.requirements };
+    }
+    const ver = store.runtimeWorkloadVersionGet(row.id, raw);
+    if (!ver) return { ok: false, status: 404, error: errorBody("VERSION_NOT_FOUND", `unknown version: ${raw}`, { version: raw }) };
+    if (ver.status === "retired" || ver.retired_at != null) {
+      return { ok: false, status: 410, error: errorBody("VERSION_RETIRED", `version ${raw} is retired`, { version: raw }) };
+    }
+    return { ok: true, version: ver.version, entry_url: ver.entry_url, requirements: ver.requirements };
+  }
+
+  function publishVersion(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot publish versions") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (k !== "version" && k !== "entry_url") errors.push(`unsupported field "${k}"`);
+    }
+    const version = typeof input.version === "string" ? input.version.trim() : "";
+    if (!VERSION_RE.test(version)) errors.push("version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$");
+    const entryUrl = typeof input.entry_url === "string" ? input.entry_url.trim() : "";
+    if (!isHttpUrl(entryUrl)) errors.push("entry_url must be an http(s) URL without embedded credentials");
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version declaration rejected", { details: errors }) };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    ensureBaselineVersion(row, t);
+    const existing = store.runtimeWorkloadVersionGet(workloadId, version);
+    if (existing) {
+      if (existing.status === "retired" || existing.retired_at != null) {
+        return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `version ${version} is retired; publish a new version tag`) };
+      }
+      const sameSpec = existing.entry_url === entryUrl
+        && JSON.stringify(existing.requirements) === JSON.stringify(row.requirements);
+      if (!sameSpec) {
+        return { ok: false, status: 409, error: errorBody("VERSION_ALREADY_PUBLISHED", `version ${version} is immutable once published; publish a new version`, { version }) };
+      }
+      if (existing.version === activeVersionOf(row)) {
+        const fresh = store.runtimeWorkloadGet(workloadId);
+        const pins = store.runtimeWorkloadKeysPinned(workloadId, version).length;
+        return { ok: true, status: 200, changed: false, active_version: activeVersionOf(fresh), version: versionView(fresh, existing, pins), workload: viewOf(fresh, { events: true }) };
+      }
+      const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
+        version, entryUrl: existing.entry_url, requirements: existing.requirements, nowMs: t,
+      });
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: workloadId, action: "version_published", actor: actorStr,
+        reason: `re-activated version ${version}`, at: t,
+      });
+      const pins = store.runtimeWorkloadKeysPinned(workloadId, version).length;
+      return { ok: true, status: 200, changed: true, active_version: version, version: versionView(updated, store.runtimeWorkloadVersionGet(workloadId, version), pins), workload: viewOf(updated, { events: true }) };
+    }
+    const added = store.runtimeWorkloadVersionAdd({
+      workload_id: workloadId, version, entry_url: entryUrl, requirements: row.requirements,
+      status: "active", created_at: t, created_by: actorStr, retired_at: null,
+    });
+    const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
+      version, entryUrl, requirements: row.requirements, nowMs: t,
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "version_published", actor: actorStr,
+      reason: `published version ${version} as active`, at: t,
+    });
+    return { ok: true, status: 201, changed: true, active_version: version, version: versionView(updated, added, 0), workload: viewOf(updated, { events: true }) };
+  }
+
+  function retireVersion(workloadId, version, { actor = "service", reason = null } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot change versions") };
+    }
+    const v = String(version ?? "").trim();
+    if (!VERSION_RE.test(v)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$") };
+    }
+    const t = now();
+    ensureBaselineVersion(row, t);
+    const ver = store.runtimeWorkloadVersionGet(workloadId, v);
+    if (!ver) return { ok: false, status: 404, error: errorBody("VERSION_NOT_FOUND", `unknown version: ${v}`, { version: v }) };
+    if (ver.status === "retired" || ver.retired_at != null) {
+      return { ok: true, status: 200, changed: false, version: versionView(row, ver, 0), workload: viewOf(row, { events: true }) };
+    }
+    if (v === activeVersionOf(row)) {
+      return { ok: false, status: 409, error: errorBody("VERSION_ACTIVE", `version ${v} is the active version; publish another version before retiring it`, { version: v }) };
+    }
+    const pinned = store.runtimeWorkloadKeysPinned(workloadId, v);
+    if (pinned.length) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("VERSION_IN_USE", `version ${v} is still pinned by active caller keys; notify them or revoke/rotate those keys first`, {
+          version: v,
+          pinned_by: pinned.map((k) => ({ key_id: k.key_id, label: k.label, key_prefix: k.key_prefix })),
+        }),
+      };
+    }
+    const retired = store.runtimeWorkloadVersionSetRetired(workloadId, v, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "version_retired",
+      actor: String(actor || "service").slice(0, 200),
+      reason: reason == null ? `retired version ${v}` : String(reason).slice(0, 500), at: t,
+    });
+    const fresh = store.runtimeWorkloadGet(workloadId);
+    return { ok: true, status: 200, changed: true, version: versionView(fresh, retired, 0), workload: viewOf(fresh, { events: true }) };
+  }
+
+  function listKeys(workloadId) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    return {
+      ok: true, status: 200,
+      body: { workload_id: workloadId, keys: store.runtimeWorkloadKeysList(workloadId).map(keyView) },
+    };
+  }
+
+  function createKey(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot issue caller keys") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "key body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (!["label", "tenant", "pinned_version"].includes(k)) errors.push(`unsupported field "${k}"`);
+    }
+    const label = typeof input.label === "string" ? input.label.trim() : "";
+    if (!label || !LABEL_RE.test(label)) errors.push("label must be a non-empty string (<=100 chars, no control characters)");
+    let tenant = row.tenant;
+    if (input.tenant !== undefined && input.tenant !== null && input.tenant !== "") {
+      if (typeof input.tenant !== "string" || !TENANT_RE.test(input.tenant.trim())) {
+        errors.push("tenant must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$");
+      } else {
+        tenant = input.tenant.trim();
+      }
+    }
+    let pinnedVersion = null;
+    if (input.pinned_version !== undefined && input.pinned_version !== null && input.pinned_version !== "") {
+      if (typeof input.pinned_version !== "string" || !VERSION_RE.test(input.pinned_version.trim())) {
+        errors.push("pinned_version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$");
+      } else {
+        pinnedVersion = input.pinned_version.trim();
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key request", { details: errors }) };
+    }
+    if (pinnedVersion) {
+      const verRes = resolveVersionSpec(row, pinnedVersion);
+      if (!verRes.ok) return { ok: false, status: verRes.status, error: verRes.error };
+    }
+    const t = now();
+    const secret = `${KEY_PREFIX}${randomBytes(24).toString("base64url")}`;
+    const key = store.runtimeWorkloadKeyAdd({
+      key_id: `wkey_${ulid()}`,
+      workload_id: workloadId,
+      label,
+      key_prefix: secret.slice(0, 16),
+      key_hash: sha256Hex(secret),
+      tenant,
+      pinned_version: pinnedVersion,
+      created_at: t,
+      created_by: String(actor || "service").slice(0, 200),
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "key_created",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `issued caller key ${label} (${key.key_prefix})${pinnedVersion ? ` pinned ${pinnedVersion}` : ""}`, at: t,
+    });
+    return { ok: true, status: 201, key: { ...keyView(key), key: secret } };
+  }
+
+  function revokeKey(workloadId, keyId, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const existing = store.runtimeWorkloadKeyGet(keyId);
+    if (!existing || existing.workload_id !== workloadId) {
+      return { ok: false, status: 404, error: errorBody("KEY_NOT_FOUND", `unknown caller key: ${keyId}`) };
+    }
+    if (existing.revoked_at != null) {
+      return { ok: true, status: 200, changed: false, key: keyView(existing) };
+    }
+    const t = now();
+    const revoked = store.runtimeWorkloadKeyRevoke(workloadId, keyId, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "key_revoked",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `revoked caller key ${existing.label} (${existing.key_prefix})`, at: t,
+    });
+    return { ok: true, status: 200, changed: true, key: keyView(revoked) };
+  }
+
+  // Resolve the caller credential presented to a stable entry. Platform service
+  // token still works unchanged; workload-scoped keys (`wxk_...`) are read from
+  // the Authorization header too and bind caller label + tenant + optional pin.
+  function resolveEntryCredential(req, workloadId, { platformToken } = {}) {
+    const headers = req?.headers ?? {};
+    const auth = typeof headers.authorization === "string" ? headers.authorization : "";
+    const headerHolder = typeof headers["x-wanxing-holder"] === "string" ? headers["x-wanxing-holder"].trim().slice(0, 200) : "";
+    const headerTenant = typeof headers["x-wanxing-tenant"] === "string" ? headers["x-wanxing-tenant"].trim().slice(0, 100) : "";
+    const headerVersion = typeof headers["x-wanxing-version"] === "string" ? headers["x-wanxing-version"].trim().slice(0, 80) : "";
+    if (platformToken && auth === `Bearer ${platformToken}`) {
+      return {
+        ok: true, kind: "platform", label: headerHolder || "entry-invocation",
+        tenant: headerTenant || null, pinnedVersion: null, keyId: null,
+        requestedVersion: headerVersion || null,
+      };
+    }
+    const m = /^Bearer\s+(\S+)$/.exec(auth);
+    if (m && m[1].startsWith(KEY_PREFIX)) {
+      const key = store.runtimeWorkloadKeyByHash(sha256Hex(m[1]));
+      if (!key || key.revoked_at != null || key.workload_id !== workloadId) {
+        return { ok: false, status: 401, errorCode: "INVALID_CALLER_KEY" };
+      }
+      return {
+        ok: true, kind: "workload-key", label: key.label, tenant: key.tenant,
+        pinnedVersion: key.pinned_version || null, keyId: key.key_id,
+        requestedVersion: key.pinned_version || headerVersion || null,
+      };
+    }
+    return { ok: false, status: 401, errorCode: "AUTH_REQUIRED" };
+  }
+
   function declare(input, { actor = "service" } = {}) {
     const parsed = validateWorkloadDeclaration(input, { env, credentialResolver });
     if (!parsed.ok) {
@@ -441,7 +781,28 @@ export function createWorkloadPlane({
       return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot be re-declared; declare a new id") };
     }
     const t = now();
+    const activeVersion = activeVersionOf(existing ?? { active_version: "v1" });
+    const entryChanged = Boolean(existing) && (
+      existing.entry_url !== decl.entry_url
+      || JSON.stringify(existing.requirements) !== JSON.stringify(decl.requirements)
+    );
+    const activePins = existing && entryChanged ? store.runtimeWorkloadKeysPinned(decl.id, activeVersion) : [];
+    if (activePins.length) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("VERSION_PINNED", `active version ${activeVersion} is pinned by caller keys; publish a new version instead of re-pointing it`, {
+          version: activeVersion,
+          pinned_by: activePins.map((k) => ({ key_id: k.key_id, label: k.label, key_prefix: k.key_prefix })),
+        }),
+      };
+    }
+    const baseline = existing ? store.runtimeWorkloadVersionList(decl.id).find((v) => v.version === activeVersion) : null;
     const { created, row } = store.runtimeWorkloadUpsert(decl, t);
+    if (existing && baseline && entryChanged) {
+      store.runtimeWorkloadVersionUpdate(decl.id, activeVersion, {
+        entryUrl: decl.entry_url, requirements: decl.requirements, nowMs: t,
+      });
+    }
     const repointed = Boolean(existing) && (
       existing.entry_url !== decl.entry_url
       || (existing.requirements?.health_url ?? null) !== (decl.requirements?.health_url ?? null)
@@ -724,7 +1085,7 @@ export function createWorkloadPlane({
   // Record a gateway-level rejection (auth/state/quota/capability) so no entry
   // attempt is silently dropped. Rejected rows carry no lease, are never
   // included in usage.calls_total, and never carry a billed cost.
-  function recordRejected({ workloadId, tenant, caller, method, path, httpStatus, errorCode }) {
+  function recordRejected({ workloadId, tenant, caller, callerKind = "", keyId = null, version = "", method, path, httpStatus, errorCode }) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return null;
     const t = now();
@@ -734,6 +1095,9 @@ export function createWorkloadPlane({
       workload_id: workloadId,
       tenant: String(tenant || row.tenant || "unknown").slice(0, 100),
       caller: String(caller || "").slice(0, 200),
+      caller_kind: String(callerKind || "").slice(0, 40),
+      key_id: keyId ? String(keyId).slice(0, 100) : null,
+      version: String(version || "").slice(0, 80),
       method: String(method || "ENTRY").slice(0, 16),
       path: String(path || "").slice(0, 500),
       http_status: httpStatus ?? null,
@@ -744,25 +1108,58 @@ export function createWorkloadPlane({
     return invocationId;
   }
 
-  function recordEntryRejection(req, { httpStatus, errorCode }) {
+  function recordEntryRejection(req, { httpStatus, errorCode, credential = null }) {
     const workloadId = req?.params?.id;
     if (!workloadId) return null;
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return null;
-    const headerTenant = typeof req.headers?.["x-wanxing-tenant"] === "string" ? req.headers["x-wanxing-tenant"].trim().slice(0, 100) : "";
-    const headerHolder = typeof req.headers?.["x-wanxing-holder"] === "string" ? req.headers["x-wanxing-holder"].trim().slice(0, 200) : "";
-    const caller = headerHolder || (errorCode === "AUTH_REQUIRED" ? "unauthenticated" : "entry-invocation");
-    const tenant = headerTenant || (errorCode === "AUTH_REQUIRED" ? "unauthenticated" : row.tenant);
+    const headers = req.headers ?? {};
+    const headerTenant = typeof headers["x-wanxing-tenant"] === "string" ? headers["x-wanxing-tenant"].trim().slice(0, 100) : "";
+    const headerHolder = typeof headers["x-wanxing-holder"] === "string" ? headers["x-wanxing-holder"].trim().slice(0, 200) : "";
+    const headerVersion = typeof headers["x-wanxing-version"] === "string" ? headers["x-wanxing-version"].trim().slice(0, 80) : "";
+    let caller;
+    let tenant;
+    let callerKind;
+    let keyId = null;
+    if (credential?.ok && credential.kind === "workload-key") {
+      caller = credential.label;
+      tenant = credential.tenant || row.tenant;
+      callerKind = "workload-key";
+      keyId = credential.keyId ?? null;
+    } else if (credential?.ok) {
+      caller = headerHolder || credential.label || "entry-invocation";
+      tenant = headerTenant || row.tenant;
+      callerKind = "platform";
+    } else if (errorCode === "AUTH_REQUIRED") {
+      caller = headerHolder || "unauthenticated";
+      tenant = headerTenant || "unauthenticated";
+      callerKind = "anonymous";
+    } else if (errorCode === "INVALID_CALLER_KEY") {
+      caller = headerHolder || "unauthenticated";
+      tenant = headerTenant || "unauthenticated";
+      callerKind = "invalid-key";
+    } else {
+      caller = headerHolder || "entry-invocation";
+      tenant = headerTenant || (errorCode === "AUTH_REQUIRED" ? "unauthenticated" : row.tenant);
+      callerKind = "";
+    }
+    const version = credential?.requestedVersion || headerVersion || (credential?.ok ? (row.active_version || "v1") : "");
     return recordRejected({
-      workloadId, tenant, caller, method: req.method, path: req.originalUrl, httpStatus, errorCode,
+      workloadId, tenant, caller, callerKind, keyId, version,
+      method: req.method, path: req.originalUrl, httpStatus, errorCode,
     });
   }
 
-  function beginInvocation({ workloadId, tenant, holder, method = "ENTRY", path = "" }) {
+  function beginInvocation({ workloadId, tenant, holder, caller, callerKind = "platform", keyId = null, version = "", method = "ENTRY", path = "" }) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const resolvedCaller = String(caller || holder || "entry-invocation").slice(0, 200);
+    const resolvedVersion = String(version || row.active_version || "v1").slice(0, 80);
     const reject = (httpStatus, errorCode) => {
-      recordRejected({ workloadId, tenant: tenant || row.tenant, caller: holder || "entry-invocation", method, path, httpStatus, errorCode });
+      recordRejected({
+        workloadId, tenant: tenant || row.tenant, caller: resolvedCaller, callerKind, keyId,
+        version: resolvedVersion, method, path, httpStatus, errorCode,
+      });
     };
     if (row.status === "retired") {
       reject(410, "WORKLOAD_RETIRED");
@@ -776,7 +1173,7 @@ export function createWorkloadPlane({
     const leaseRes = acquireLease({
       workload_id: workloadId,
       tenant,
-      holder: holder || "entry-invocation",
+      holder: holder || resolvedCaller,
       ttl_ms: Math.max(timeoutMs + 5000, 15000),
     });
     if (!leaseRes.ok) {
@@ -787,10 +1184,13 @@ export function createWorkloadPlane({
     const invocationId = `inv_${ulid()}`;
     store.runtimeInvocationStart({
       id: invocationId, workload_id: workloadId, tenant: leaseRes.lease.tenant, lease_id: leaseRes.lease.lease_id,
-      caller: holder || "entry-invocation",
+      caller: resolvedCaller,
+      caller_kind: callerKind,
+      key_id: keyId,
+      version: resolvedVersion,
       method: String(method || "ENTRY").slice(0, 16), path: String(path || "").slice(0, 500), started_at: t,
     });
-    return { ok: true, workload: row, lease: leaseRes.lease, invocationId, startedAt: t };
+    return { ok: true, workload: row, lease: leaseRes.lease, invocationId, startedAt: t, version: resolvedVersion };
   }
 
   function finishInvocation({ invocationId, leaseId, httpStatus, outcome, errorCode, startedAt }) {
@@ -811,33 +1211,84 @@ export function createWorkloadPlane({
 
   // Express handler for the stable entry. Buffers the upstream response (JSON
   // capabilities in scope) and records exactly one invocation + lease.
-  async function handleEntry(req, res, workloadId) {
+  // `credential` comes from resolveEntryCredential; a workload-key credential
+  // can pin a version and binds caller/tenant; a platform token can select a
+  // version per call with `x-wanxing-version` (default: active version).
+  async function handleEntry(req, res, workloadId, credential = null) {
+    const headersIn = req.headers ?? {};
+    const headerTenantRaw = typeof headersIn["x-wanxing-tenant"] === "string" ? headersIn["x-wanxing-tenant"].trim().slice(0, 100) : "";
+    const headerHolder = typeof headersIn["x-wanxing-holder"] === "string" ? headersIn["x-wanxing-holder"].trim().slice(0, 200) : "";
+    const headerVersion = typeof headersIn["x-wanxing-version"] === "string" ? headersIn["x-wanxing-version"].trim().slice(0, 80) : "";
+    if (!credential) {
+      credential = {
+        ok: true, kind: "platform", label: headerHolder || "entry-invocation",
+        tenant: headerTenantRaw || null, pinnedVersion: null, keyId: null,
+        requestedVersion: headerVersion || null,
+      };
+    }
     if (!capabilityEnabled("entry_proxy")) {
-      recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE" });
+      recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE", credential });
       return res.status(501).json(errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 entry_proxy 能力", { capability: "entry_proxy" }));
     }
-    const headerTenant = typeof req.headers["x-wanxing-tenant"] === "string" ? req.headers["x-wanxing-tenant"] : undefined;
-    const headerHolder = typeof req.headers["x-wanxing-holder"] === "string" ? req.headers["x-wanxing-holder"] : undefined;
+    if (!capabilityEnabled("workloads")) {
+      recordEntryRejection(req, { httpStatus: 501, errorCode: "CAPABILITY_NOT_AVAILABLE", credential });
+      return res.status(501).json(errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 workloads 能力", { capability: "workloads" }));
+    }
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return res.status(404).json(errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`));
+    const isKey = credential.kind === "workload-key";
+    const caller = isKey ? credential.label : (headerHolder || credential.label || "entry-invocation");
+    const tenant = isKey ? credential.tenant : (headerTenantRaw || credential.tenant || undefined);
+    const holder = caller;
+    const callerKind = isKey ? "workload-key" : "platform";
+    const keyId = isKey ? credential.keyId ?? null : null;
+    const requestedVersion = credential.pinnedVersion || headerVersion || null;
+    let versionSpec;
+    if (row.status === "online") {
+      versionSpec = resolveVersionSpec(row, requestedVersion);
+      if (!versionSpec.ok) {
+        recordRejected({
+          workloadId, tenant: tenant || row.tenant, caller, callerKind, keyId,
+          version: requestedVersion || "", method: req.method, path: req.originalUrl,
+          httpStatus: versionSpec.status, errorCode: versionSpec.error.error.code,
+        });
+        return res.status(versionSpec.status).json(versionSpec.error);
+      }
+    } else {
+      versionSpec = {
+        ok: true,
+        version: requestedVersion || row.active_version || "v1",
+        entry_url: row.entry_url,
+        requirements: row.requirements,
+      };
+    }
     const begun = beginInvocation({
-      workloadId, tenant: headerTenant, holder: headerHolder,
+      workloadId, tenant, holder, caller, callerKind, keyId,
+      version: versionSpec.version,
       method: req.method, path: req.originalUrl,
     });
     if (!begun.ok) {
       if (begun.headers) for (const [k, v] of Object.entries(begun.headers)) res.set(k, v);
       return res.status(begun.status).json(begun.error);
     }
-    const { workload, lease, invocationId, startedAt } = begun;
+    const { lease, invocationId, startedAt } = begun;
+    const workloadForUpstream = {
+      ...row,
+      entry_url: versionSpec.entry_url,
+      requirements: versionSpec.requirements ?? row.requirements,
+    };
     let target;
     try {
-      target = upstreamUrlFor(workload, req.params?.[0], req.originalUrl);
+      target = upstreamUrlFor(workloadForUpstream, req.params?.[0], req.originalUrl);
     } catch (e) {
       finishInvocation({ invocationId, leaseId: lease.lease_id, httpStatus: null, outcome: "failed", errorCode: "UPSTREAM_UNREACHABLE", startedAt });
       return res.status(502).json(errorBody("UPSTREAM_UNREACHABLE", `bad upstream url: ${e?.message ?? e}`));
     }
-    const timeoutMs = Math.max(100, Math.min(120000, Number(workload.requirements?.timeout_ms) || 15000));
+    const timeoutMs = Math.max(100, Math.min(120000, Number(workloadForUpstream.requirements?.timeout_ms) || 15000));
     const headers = { accept: req.headers.accept || "application/json" };
     if (req.headers["content-type"]) headers["content-type"] = req.headers["content-type"];
-    headers["x-wanxing-workload"] = workload.id;
+    headers["x-wanxing-workload"] = row.id;
+    headers["x-wanxing-version"] = versionSpec.version;
     headers["x-wanxing-lease-id"] = lease.lease_id;
     headers["x-wanxing-tenant"] = lease.tenant;
 
@@ -868,7 +1319,8 @@ export function createWorkloadPlane({
       res.status(up.status);
       const ct = up.headers.get("content-type");
       if (ct) res.type(ct);
-      res.set("X-Wanxing-Workload", workload.id);
+      res.set("X-Wanxing-Workload", row.id);
+      res.set("X-Wanxing-Version", versionSpec.version);
       res.set("X-Wanxing-Lease-Id", lease.lease_id);
       res.set("X-Wanxing-Invocation-Id", invocationId);
       if (req.method === "HEAD") return res.end();
@@ -961,6 +1413,13 @@ export function createWorkloadPlane({
     get,
     declare,
     act,
+    listVersions,
+    publishVersion,
+    retireVersion,
+    listKeys,
+    createKey,
+    revokeKey,
+    resolveEntryCredential,
     getQuota,
     setQuota,
     sweepLeases,

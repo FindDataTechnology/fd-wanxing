@@ -20,12 +20,40 @@
     "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota",
     "invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until=",
     "console_declare": "POST /api/wanxing/v1/console/workloads",
-    "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until= (console gate)"
+    "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until= (console gate)",
+    "versions_list": "GET /api/fleet/v1/workloads/:id/versions",
+    "version_publish": "POST /api/fleet/v1/workloads/:id/versions {version, entry_url}",
+    "version_retire": "POST /api/fleet/v1/workloads/:id/versions/:version/retire",
+    "keys_list": "GET /api/fleet/v1/workloads/:id/keys",
+    "key_create": "POST /api/fleet/v1/workloads/:id/keys {label, tenant?, pinned_version?}",
+    "key_revoke": "POST /api/fleet/v1/workloads/:id/keys/:keyId/revoke",
+    "console_version_publish": "POST /api/wanxing/v1/console/workloads/:id/versions (console gate)",
+    "console_version_retire": "POST /api/wanxing/v1/console/workloads/:id/versions/:version/retire (console gate)",
+    "console_key_create": "POST /api/wanxing/v1/console/workloads/:id/keys (console gate)",
+    "console_key_revoke": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke (console gate)"
   },
   "declaration": {
-    "required": ["id", "kind", "display_name", "owner", "entry_url"],
-    "optional": ["tenant", "requirements", "sla_target", "unit_price_usd"],
-    "kinds": ["agent-service", "model-endpoint", "mcp-tool", "sandbox", "data-job", "other"],
+    "required": [
+      "id",
+      "kind",
+      "display_name",
+      "owner",
+      "entry_url"
+    ],
+    "optional": [
+      "tenant",
+      "requirements",
+      "sla_target",
+      "unit_price_usd"
+    ],
+    "kinds": [
+      "agent-service",
+      "model-endpoint",
+      "mcp-tool",
+      "sandbox",
+      "data-job",
+      "other"
+    ],
     "requirements": {
       "health_url": "http(s) URL or absolute path; omitted => health no_data (never assumed healthy)",
       "replicas": "integer 1..10000 (default 1)",
@@ -36,17 +64,59 @@
   },
   "workload_view": {
     "fields": [
-      "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
-      "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
-      "sla_target", "unit_price_usd", "created_at", "updated_at", "status_changed_at"
+      "id",
+      "display_name",
+      "kind",
+      "owner",
+      "tenant",
+      "entry",
+      "requirements",
+      "status",
+      "health",
+      "last_call_at",
+      "usage",
+      "cost",
+      "sla_window",
+      "quota",
+      "active_version",
+      "sla_target",
+      "unit_price_usd",
+      "created_at",
+      "updated_at",
+      "status_changed_at"
     ],
-    "status": ["online", "paused", "retired"],
-    "health": ["healthy", "unhealthy", "unreachable", "unknown", "no_data"],
+    "status": [
+      "online",
+      "paused",
+      "retired"
+    ],
+    "health": [
+      "healthy",
+      "unhealthy",
+      "unreachable",
+      "unknown",
+      "no_data"
+    ],
     "honest_nulls": "sla_window.availability=null when no finished calls in the 24h window; cost.usd=null when unit price is undeclared or there are no calls. Renders as 暂无数据, never a fabricated 100% or $0."
   },
   "lease_view": {
-    "fields": ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
-    "status": ["active", "released", "expired"],
+    "fields": [
+      "lease_id",
+      "workload_id",
+      "tenant",
+      "holder",
+      "status",
+      "created_at",
+      "heartbeat_at",
+      "expires_at",
+      "released_at",
+      "reclaimed_at"
+    ],
+    "status": [
+      "active",
+      "released",
+      "expired"
+    ],
     "rules": {
       "heartbeat": "extends expires_at; an expired lease cannot be heartbeated back",
       "sweep": "active leases past expires_at -> expired + reclaimed_at set; summary.leaked_active must be 0",
@@ -54,8 +124,18 @@
     }
   },
   "tenant_quota": {
-    "fields": ["tenant", "max_concurrent_leases", "max_calls_per_minute", "updated_at", "updated_by", "source"],
-    "defaults": { "max_concurrent_leases": 8, "max_calls_per_minute": 240 },
+    "fields": [
+      "tenant",
+      "max_concurrent_leases",
+      "max_calls_per_minute",
+      "updated_at",
+      "updated_by",
+      "source"
+    ],
+    "defaults": {
+      "max_concurrent_leases": 8,
+      "max_calls_per_minute": 240
+    },
     "throttling": {
       "TENANT_QUOTA_EXCEEDED": "429 + Retry-After: 1 when active leases reach max_concurrent_leases",
       "TENANT_RATE_LIMITED": "429 + Retry-After: 1 when leases created in the last 60s reach max_calls_per_minute",
@@ -63,8 +143,17 @@
     }
   },
   "deliverability": {
-    "deployment_modes": ["public-cloud", "private"],
-    "capabilities": ["workloads", "lifecycle_actions", "leases", "tenant_quotas", "entry_proxy"],
+    "deployment_modes": [
+      "public-cloud",
+      "private"
+    ],
+    "capabilities": [
+      "workloads",
+      "lifecycle_actions",
+      "leases",
+      "tenant_quotas",
+      "entry_proxy"
+    ],
     "missing_capability": "HTTP 501 { error: { code: 'CAPABILITY_NOT_AVAILABLE', capability, message: '此部署不具备 <capability> 能力' } } — never a fake success",
     "same_contract": "GET /api/fleet/v1/workloads and /workloads/:id answer the same fields/status vocabulary in public-cloud and private deployments"
   },
@@ -77,25 +166,132 @@
       "until": "epoch milliseconds or ISO-8601; started_at <= until; since must be <= until (invalid -> 400 INVALID_QUERY)"
     },
     "fields": [
-      "id", "workload_id", "tenant", "caller", "holder", "lease_id", "method", "path",
-      "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"
+      "id",
+      "workload_id",
+      "tenant",
+      "caller",
+      "caller_kind",
+      "key_id",
+      "version",
+      "holder",
+      "lease_id",
+      "method",
+      "path",
+      "http_status",
+      "outcome",
+      "error_code",
+      "started_at",
+      "ended_at",
+      "duration_ms",
+      "cost"
     ],
-    "outcomes": ["ok", "failed", "pending", "rejected"],
-    "caller": "caller identity captured at the gateway: x-wanxing-holder for accepted calls, x-wanxing-holder or 'unauthenticated' for AUTH_REQUIRED, 'entry-invocation' otherwise; when a lease is linked, holder is still joined from the lease",
-    "rejected": "gateway-refused entry calls are recorded as outcome='rejected' with lease_id=null, duration_ms=0, cost.usd=null, http_status and error_code (AUTH_REQUIRED/WORKLOAD_RETIRED/WORKLOAD_PAUSED/TENANT_QUOTA_EXCEEDED/TENANT_RATE_LIMITED/CAPABILITY_NOT_AVAILABLE). They never count toward usage.calls_total and never bill.",
+    "outcomes": [
+      "ok",
+      "failed",
+      "pending",
+      "rejected"
+    ],
+    "caller": "caller identity captured at the gateway: workload-key label for key credentials, x-wanxing-holder for platform-token calls, x-wanxing-holder or 'unauthenticated' for AUTH_REQUIRED, 'entry-invocation' otherwise; when a lease is linked, holder is still joined from the lease",
+    "rejected": "gateway-refused entry calls are recorded as outcome='rejected' with lease_id=null, duration_ms=0, cost.usd=null, http_status and error_code (AUTH_REQUIRED/INVALID_CALLER_KEY/WORKLOAD_RETIRED/WORKLOAD_PAUSED/TENANT_QUOTA_EXCEEDED/TENANT_RATE_LIMITED/CAPABILITY_NOT_AVAILABLE/INVALID_VERSION/VERSION_NOT_FOUND/VERSION_RETIRED). They never count toward usage.calls_total and never bill.",
     "holder": "joined from the invocation lease (null when no lease is linked)",
     "cost": "{currency:'USD', usd, unit_price_usd, priced, basis:'calls'}; usd = round6(unit_price_usd) only for accepted finished calls (not pending, not rejected) on a priced workload, otherwise null (renders as 暂无数据, never $0)",
-    "summary": { "shown": "int (rows in this response)", "limit": "int", "total": "int (all rows matching the filters)", "ok": "int", "failed": "int", "pending": "int", "rejected": "int" },
+    "summary": {
+      "shown": "int (rows in this response)",
+      "limit": "int",
+      "total": "int (all rows matching the filters)",
+      "ok": "int",
+      "failed": "int",
+      "pending": "int",
+      "rejected": "int"
+    },
     "reconciliation": {
       "scope": "all | filtered",
-      "fields": ["usage_calls_total", "usage_cost_usd", "trace_accepted_calls", "trace_rejected_calls", "trace_cost_usd", "matches_usage"],
+      "fields": [
+        "usage_calls_total",
+        "usage_cost_usd",
+        "trace_accepted_calls",
+        "trace_rejected_calls",
+        "trace_cost_usd",
+        "matches_usage"
+      ],
       "rule": "trace_accepted_calls = ok+failed+pending in the matched set; usage_calls_total = calls_total (excludes rejected); when scope=all matches_usage = (trace_accepted_calls === usage_calls_total && trace_cost_usd === usage_cost_usd), when scope=filtered matches_usage = null"
     },
-    "order": "started_at DESC, id DESC"
+    "order": "started_at DESC, id DESC",
+    "version": "resolved version for accepted and version-level rejected calls (pinned or x-wanxing-version or active_version); empty string when auth failed before version resolution"
   },
   "error_codes": [
-    "AUTH_REQUIRED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
-    "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
-    "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE"
-  ]
+    "AUTH_REQUIRED",
+    "INVALID_DECLARATION",
+    "INVALID_QUERY",
+    "WORKLOAD_NOT_FOUND",
+    "WORKLOAD_RETIRED",
+    "WORKLOAD_PAUSED",
+    "TENANT_QUOTA_EXCEEDED",
+    "TENANT_RATE_LIMITED",
+    "LEASE_NOT_ACTIVE",
+    "CAPABILITY_NOT_AVAILABLE",
+    "UPSTREAM_TIMEOUT",
+    "UPSTREAM_UNREACHABLE",
+    "INVALID_CALLER_KEY",
+    "INVALID_VERSION",
+    "VERSION_NOT_FOUND",
+    "VERSION_RETIRED",
+    "VERSION_IN_USE",
+    "VERSION_ACTIVE",
+    "VERSION_PINNED",
+    "VERSION_ALREADY_PUBLISHED",
+    "INVALID_KEY_REQUEST",
+    "KEY_NOT_FOUND"
+  ],
+  "versions_and_credentials": {
+    "versions": {
+      "fields": [
+        "workload_id",
+        "version",
+        "entry_url",
+        "requirements",
+        "status",
+        "active",
+        "pinned_keys",
+        "created_at",
+        "created_by",
+        "retired_at"
+      ],
+      "status": [
+        "active",
+        "retired"
+      ],
+      "rules": {
+        "immutable": "a published version keeps its entry_url/requirements; publishing the same tag with a different entry_url -> 409 VERSION_ALREADY_PUBLISHED",
+        "active_version": "the workload row mirrors the active version; publishing a new version switches active_version atomically and resets health to no_data/version_published",
+        "pinning": "a caller key may lock one version at issue time (pinned_version); publishing a newer version never moves pinned traffic",
+        "retire_guard": "retiring a version still pinned by active caller keys -> 409 VERSION_IN_USE with pinned_by [{key_id,label,key_prefix}], never a silent cut; retiring the active version -> 409 VERSION_ACTIVE",
+        "declare_guard": "re-declaring an active version that still has pinned caller keys with a changed entry_url/requirements -> 409 VERSION_PINNED; publish a new version instead"
+      }
+    },
+    "caller_keys": {
+      "fields": [
+        "key_id",
+        "workload_id",
+        "label",
+        "key_prefix",
+        "tenant",
+        "pinned_version",
+        "created_at",
+        "created_by",
+        "revoked_at",
+        "active"
+      ],
+      "issue_response": "the create response additionally carries key (raw wxk_... secret) exactly once; list/detail never returns the raw key or hash",
+      "entry_auth": "Authorization: Bearer <platform ingest token> OR Authorization: Bearer wxk_...; a workload key is scoped to one workload and binds caller=label, tenant and optional pinned version. An invalid/revoked/foreign workload key -> 401 INVALID_CALLER_KEY (recorded as rejected with caller_kind=invalid-key)",
+      "platform_version_select": "platform-token calls may pass x-wanxing-version: <version> per call; default is the workload active_version; unknown -> 404 VERSION_NOT_FOUND, retired -> 410 VERSION_RETIRED, bad format -> 400 INVALID_VERSION",
+      "upstream_headers": "entry forwards x-wanxing-version and returns X-Wanxing-Version alongside X-Wanxing-Workload/X-Wanxing-Lease-Id/X-Wanxing-Invocation-Id"
+    },
+    "caller_kinds": [
+      "platform",
+      "workload-key",
+      "anonymous",
+      "invalid-key"
+    ]
+  }
 }

@@ -340,10 +340,40 @@ export function createEventStore({ file, pgUri } = {}) {
     health_status TEXT NOT NULL DEFAULT 'no_data',
     health_reason TEXT,
     health_probed_at INTEGER,
+    active_version TEXT NOT NULL DEFAULT 'v1',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     status_changed_at INTEGER NOT NULL
   )`);
+  if (!db.prepare("PRAGMA table_info(runtime_workloads)").all().some((c) => c.name === "active_version")) {
+    db.exec("ALTER TABLE runtime_workloads ADD COLUMN active_version TEXT NOT NULL DEFAULT 'v1'");
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_versions (
+    workload_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    entry_url TEXT NOT NULL,
+    requirements_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    retired_at INTEGER,
+    PRIMARY KEY (workload_id, version)
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_versions_wl ON runtime_workload_versions(workload_id)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_keys (
+    key_id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    key_prefix TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    tenant TEXT NOT NULL,
+    pinned_version TEXT,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    revoked_at INTEGER
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON runtime_workload_keys(workload_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON runtime_workload_keys(key_hash)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_events (
     id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -381,6 +411,9 @@ export function createEventStore({ file, pgUri } = {}) {
     tenant TEXT NOT NULL,
     lease_id TEXT,
     caller TEXT NOT NULL DEFAULT '',
+    caller_kind TEXT NOT NULL DEFAULT '',
+    key_id TEXT,
+    version TEXT NOT NULL DEFAULT '',
     method TEXT NOT NULL DEFAULT '',
     path TEXT NOT NULL DEFAULT '',
     http_status INTEGER,
@@ -394,6 +427,15 @@ export function createEventStore({ file, pgUri } = {}) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON runtime_invocations(tenant, started_at)`);
   if (!db.prepare("PRAGMA table_info(runtime_invocations)").all().some((c) => c.name === "caller")) {
     db.exec("ALTER TABLE runtime_invocations ADD COLUMN caller TEXT NOT NULL DEFAULT ''");
+  }
+  for (const [col, type] of [
+    ["caller_kind", "TEXT NOT NULL DEFAULT ''"],
+    ["key_id", "TEXT"],
+    ["version", "TEXT NOT NULL DEFAULT ''"],
+  ]) {
+    if (!db.prepare("PRAGMA table_info(runtime_invocations)").all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE runtime_invocations ADD COLUMN ${col} ${type}`);
+    }
   }
   } // !isPg: SQLite schema + migration guards
 
@@ -434,9 +476,34 @@ export function createEventStore({ file, pgUri } = {}) {
     health_status: r.health_status ?? "no_data",
     health_reason: r.health_reason ?? null,
     health_probed_at: r.health_probed_at == null ? null : Number(r.health_probed_at),
+    active_version: r.active_version || "v1",
     created_at: Number(r.created_at),
     updated_at: Number(r.updated_at),
     status_changed_at: Number(r.status_changed_at),
+  } : null;
+
+  const mapVersion = (r) => r ? {
+    workload_id: r.workload_id,
+    version: r.version,
+    entry_url: r.entry_url,
+    requirements: JSON.parse(r.requirements_json || "{}"),
+    status: r.status,
+    created_at: Number(r.created_at),
+    created_by: r.created_by ?? "",
+    retired_at: r.retired_at == null ? null : Number(r.retired_at),
+  } : null;
+
+  const mapKey = (r) => r ? {
+    key_id: r.key_id,
+    workload_id: r.workload_id,
+    label: r.label,
+    key_prefix: r.key_prefix,
+    key_hash: r.key_hash,
+    tenant: r.tenant,
+    pinned_version: r.pinned_version ?? null,
+    created_at: Number(r.created_at),
+    created_by: r.created_by ?? "",
+    revoked_at: r.revoked_at == null ? null : Number(r.revoked_at),
   } : null;
 
   const mapLease = (r) => r ? {
@@ -873,6 +940,81 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadGet(id);
     },
 
+    runtimeWorkloadSetActiveVersion(id, { version, entryUrl, requirements, nowMs }) {
+      db.prepare(`UPDATE runtime_workloads SET
+        active_version = ?, entry_url = ?, requirements_json = ?, updated_at = ?,
+        health_status = 'no_data', health_reason = 'version_published', health_probed_at = NULL
+        WHERE id = ?`).run(version, entryUrl, JSON.stringify(requirements), Number(nowMs), id);
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadVersionList(workloadId) {
+      return db.prepare("SELECT * FROM runtime_workload_versions WHERE workload_id = ? ORDER BY created_at, version")
+        .all(workloadId).map(mapVersion);
+    },
+
+    runtimeWorkloadVersionGet(workloadId, version) {
+      return mapVersion(db.prepare("SELECT * FROM runtime_workload_versions WHERE workload_id = ? AND version = ?")
+        .get(workloadId, version));
+    },
+
+    runtimeWorkloadVersionAdd(v) {
+      db.prepare(`INSERT INTO runtime_workload_versions
+        (workload_id, version, entry_url, requirements_json, status, created_at, created_by, retired_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        v.workload_id, v.version, v.entry_url, JSON.stringify(v.requirements ?? {}),
+        v.status ?? "active", Number(v.created_at), v.created_by ?? "",
+        v.retired_at == null ? null : Number(v.retired_at),
+      );
+      return this.runtimeWorkloadVersionGet(v.workload_id, v.version);
+    },
+
+    runtimeWorkloadVersionUpdate(workloadId, version, { entryUrl, requirements, nowMs }) {
+      db.prepare("UPDATE runtime_workload_versions SET entry_url = ?, requirements_json = ? WHERE workload_id = ? AND version = ?")
+        .run(entryUrl, JSON.stringify(requirements ?? {}), workloadId, version);
+      return this.runtimeWorkloadVersionGet(workloadId, version);
+    },
+
+    runtimeWorkloadVersionSetRetired(workloadId, version, nowMs) {
+      db.prepare("UPDATE runtime_workload_versions SET status = 'retired', retired_at = ? WHERE workload_id = ? AND version = ?")
+        .run(Number(nowMs), workloadId, version);
+      return this.runtimeWorkloadVersionGet(workloadId, version);
+    },
+
+    runtimeWorkloadKeyAdd(k) {
+      db.prepare(`INSERT INTO runtime_workload_keys
+        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+        k.key_id, k.workload_id, k.label, k.key_prefix, k.key_hash, k.tenant,
+        k.pinned_version ?? null, Number(k.created_at), k.created_by ?? "",
+      );
+      return this.runtimeWorkloadKeyGet(k.key_id);
+    },
+
+    runtimeWorkloadKeyGet(keyId) {
+      return mapKey(db.prepare("SELECT * FROM runtime_workload_keys WHERE key_id = ?").get(keyId));
+    },
+
+    runtimeWorkloadKeyByHash(keyHash) {
+      return mapKey(db.prepare("SELECT * FROM runtime_workload_keys WHERE key_hash = ?").get(keyHash));
+    },
+
+    runtimeWorkloadKeysList(workloadId) {
+      return db.prepare("SELECT * FROM runtime_workload_keys WHERE workload_id = ? ORDER BY created_at DESC, key_id DESC")
+        .all(workloadId).map(mapKey);
+    },
+
+    runtimeWorkloadKeysPinned(workloadId, version) {
+      return db.prepare("SELECT * FROM runtime_workload_keys WHERE workload_id = ? AND pinned_version = ? AND revoked_at IS NULL ORDER BY created_at, key_id")
+        .all(workloadId, version).map(mapKey);
+    },
+
+    runtimeWorkloadKeyRevoke(workloadId, keyId, nowMs) {
+      db.prepare("UPDATE runtime_workload_keys SET revoked_at = ? WHERE workload_id = ? AND key_id = ? AND revoked_at IS NULL")
+        .run(Number(nowMs), workloadId, keyId);
+      return this.runtimeWorkloadKeyGet(keyId);
+    },
+
     runtimeWorkloadEventAdd(ev) {
       db.prepare(`INSERT INTO runtime_workload_events (id, workload_id, action, actor, reason, at)
         VALUES (?, ?, ?, ?, ?, ?)`).run(ev.id, ev.workload_id, ev.action, ev.actor ?? "", ev.reason ?? null, Number(ev.at));
@@ -1006,9 +1148,10 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeInvocationStart(inv) {
       db.prepare(`INSERT INTO runtime_invocations
-        (id, workload_id, tenant, lease_id, caller, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(
+        (id, workload_id, tenant, lease_id, caller, caller_kind, key_id, version, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', NULL, ?, NULL, NULL)`).run(
         inv.id, inv.workload_id, inv.tenant, inv.lease_id ?? null, inv.caller ?? "",
+        inv.caller_kind ?? "", inv.key_id ?? null, inv.version ?? "",
         inv.method ?? "", inv.path ?? "", Number(inv.started_at),
       );
     },
@@ -1017,9 +1160,11 @@ export function createEventStore({ file, pgUri } = {}) {
     // recorded as outcome='rejected' with no lease; never billed, never billed in calls_total.
     runtimeInvocationReject(inv) {
       db.prepare(`INSERT INTO runtime_invocations
-        (id, workload_id, tenant, lease_id, caller, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
-        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 'rejected', ?, ?, ?, 0)`).run(
-        inv.id, inv.workload_id, inv.tenant, inv.caller ?? "", inv.method ?? "", inv.path ?? "",
+        (id, workload_id, tenant, lease_id, caller, caller_kind, key_id, version, method, path, http_status, outcome, error_code, started_at, ended_at, duration_ms)
+        VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'rejected', ?, ?, ?, 0)`).run(
+        inv.id, inv.workload_id, inv.tenant, inv.caller ?? "",
+        inv.caller_kind ?? "", inv.key_id ?? null, inv.version ?? "",
+        inv.method ?? "", inv.path ?? "",
         inv.http_status == null ? null : Number(inv.http_status), inv.error_code ?? null,
         Number(inv.started_at), Number(inv.ended_at ?? inv.started_at),
       );
@@ -1081,6 +1226,9 @@ export function createEventStore({ file, pgUri } = {}) {
         workload_id: r.workload_id,
         tenant: r.tenant,
         caller: String(r.caller || "").trim() || r.holder || null,
+        caller_kind: r.caller_kind || null,
+        key_id: r.key_id ?? null,
+        version: r.version || null,
         holder: r.holder ?? null,
         lease_id: r.lease_id ?? null,
         method: r.method ?? "",
