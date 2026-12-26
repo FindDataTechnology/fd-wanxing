@@ -46,7 +46,7 @@
     "version_publish": "POST /api/fleet/v1/workloads/:id/versions {version, entry_url}",
     "version_retire": "POST /api/fleet/v1/workloads/:id/versions/:version/retire",
     "keys_list": "GET /api/fleet/v1/workloads/:id/keys",
-    "key_create": "POST /api/fleet/v1/workloads/:id/keys {label, tenant?, pinned_version?, permissions?: {methods?: string[], path_prefixes?: string[]}}",
+    "key_create": "POST /api/fleet/v1/workloads/:id/keys {label, tenant?, pinned_version?, permissions?: {methods?: string[], path_prefixes?: string[]}, expires_at?, rate_limit_per_minute?}",
     "key_revoke": "POST /api/fleet/v1/workloads/:id/keys/:keyId/revoke",
     "console_version_publish": "POST /api/wanxing/v1/console/workloads/:id/versions (console gate)",
     "console_version_retire": "POST /api/wanxing/v1/console/workloads/:id/versions/:version/retire (console gate)",
@@ -90,14 +90,16 @@
     "console_alert_silence_create": "POST /api/wanxing/v1/console/alert-silences (console gate)",
     "console_alert_silence_cancel": "POST /api/wanxing/v1/console/alert-silences/:id/cancel (console gate; DELETE upstream)",
     "rollout_get": "GET /api/fleet/v1/workloads/:id/rollout",
-    "rollout_start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent 1..99, reason?}",
+    "rollout_start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent 1..99, reason?, auto_promote_after_secs? 30..86400, auto_promote_min_calls? 0..100000}",
     "rollout_promote": "POST /api/fleet/v1/workloads/:id/rollout/promote {reason?}",
     "rollout_abort": "POST /api/fleet/v1/workloads/:id/rollout/abort {reason?}",
     "console_rollout_start": "POST /api/wanxing/v1/console/workloads/:id/rollout (console gate)",
     "console_rollout_promote": "POST /api/wanxing/v1/console/workloads/:id/rollout/promote (console gate)",
     "console_rollout_abort": "POST /api/wanxing/v1/console/workloads/:id/rollout/abort (console gate)",
     "alert_delivery_replay": "POST /api/fleet/v1/alert-deliveries/:id/replay (dead_letter/failed delivery)",
-    "console_alert_delivery_replay": "POST /api/wanxing/v1/console/alert-deliveries/:id/replay (console gate)"
+    "console_alert_delivery_replay": "POST /api/wanxing/v1/console/alert-deliveries/:id/replay (console gate)",
+    "alert_webhook_replay_dead_letters": "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters {limit? 1..100 default 20}",
+    "console_alert_webhook_replay_dead_letters": "POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters (console gate)"
   },
   "declaration": {
     "required": [
@@ -368,7 +370,10 @@
     "VERSION_IN_ROLLOUT",
     "ALERT_DELIVERY_NOT_FOUND",
     "ALERT_DELIVERY_NOT_REPLAYABLE",
-    "ALERT_DELIVERY_RETRY_PENDING"
+    "ALERT_DELIVERY_RETRY_PENDING",
+    "CALLER_KEY_EXPIRED",
+    "KEY_RATE_LIMITED",
+    "INVALID_REPLAY_REQUEST"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -409,10 +414,13 @@
         "created_by",
         "revoked_at",
         "active",
-        "permissions"
+        "permissions",
+        "expires_at",
+        "expired",
+        "rate_limit_per_minute"
       ],
       "issue_response": "the create response additionally carries key (raw wxk_... secret) exactly once; list/detail never returns the raw key or hash",
-      "entry_auth": "Authorization: Bearer <platform ingest token> OR Authorization: Bearer wxk_...; a workload key is scoped to one workload and binds caller=label, tenant and optional pinned version. An invalid/revoked/foreign workload key -> 401 INVALID_CALLER_KEY (recorded as rejected with caller_kind=invalid-key)",
+      "entry_auth": "Authorization: Bearer <platform ingest token> OR Authorization: Bearer wxk_...; a workload key is scoped to one workload and binds caller=label, tenant and optional pinned version. An invalid/revoked/foreign workload key -> 401 INVALID_CALLER_KEY (recorded as rejected with caller_kind=invalid-key); an expired key -> 401 CALLER_KEY_EXPIRED with expired_at (recorded as rejected with caller_kind=workload-key and key_id)",
       "platform_version_select": "platform-token calls may pass x-wanxing-version: <version> per call; default is the workload active_version; unknown -> 404 VERSION_NOT_FOUND, retired -> 410 VERSION_RETIRED, bad format -> 400 INVALID_VERSION",
       "upstream_headers": "entry forwards x-wanxing-version and returns X-Wanxing-Version alongside X-Wanxing-Workload/X-Wanxing-Lease-Id/X-Wanxing-Invocation-Id",
       "permissions": {
@@ -420,7 +428,9 @@
         "view": "key views always carry permissions; legacy keys report {restricted:false, methods:null, path_prefixes:null}",
         "enforcement": "on the entry path a workload-key whose scope disallows the request method or path -> 403 KEY_SCOPE_DENIED, recorded as rejected (outcome=rejected, error_code=KEY_SCOPE_DENIED), no lease, no metering, no cost; error carries method, path, allowed_methods, allowed_path_prefixes. Platform-token calls are never scope-limited. Path prefix /a matches /a and /a/... but not /ab.",
         "validation": "malformed permissions -> 400 INVALID_KEY_REQUEST with details[]"
-      }
+      },
+      "expiry": "optional expires_at is an integer epoch-ms timestamp in the future (<= 2100-01-01) at issue; key views report expires_at/expired and active=false once expired or revoked; expired keys no longer block pinned-version guards/retirement",
+      "rate_limit": "optional rate_limit_per_minute integer 1..100000; accepted (non-rejected) calls for the key in the trailing 60s count; exceeding calls -> 429 KEY_RATE_LIMITED with Retry-After seconds and details key_id/limit_per_minute/retry_after_secs, recorded as rejected; rejected attempts never consume quota"
     },
     "caller_kinds": [
       "platform",
@@ -706,7 +716,9 @@
         ],
         "state_rule": "state=delivered when status=delivered; state=retrying while retry_state=scheduled; state=superseded when retry_state=superseded (an earlier failed attempt replaced by a later retry); state=dead_letter when retry_state=dead_letter or for legacy failed rows without a retry schedule; raw attempt status stays delivered|failed",
         "cooldown": "cooldown for fresh alerts still keys off the latest attempt (including retries); due retries bypass cooldown and are processed before the fresh alert scan",
-        "replay": "POST /api/fleet/v1/alert-deliveries/:id/replay: only dead_letter/failed rows; delivered => 409 ALERT_DELIVERY_NOT_REPLAYABLE, retrying => 409 ALERT_DELIVERY_RETRY_PENDING, unknown => 404 ALERT_DELIVERY_NOT_FOUND, missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND; creates a new job with fresh id and replay_of=original job id, re-signs, and records the first replay attempt"
+        "replay": "POST /api/fleet/v1/alert-deliveries/:id/replay: only dead_letter/failed rows; delivered => 409 ALERT_DELIVERY_NOT_REPLAYABLE, retrying => 409 ALERT_DELIVERY_RETRY_PENDING, unknown => 404 ALERT_DELIVERY_NOT_FOUND, missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND; creates a new job with fresh id and replay_of=original job id, re-signs, and records the first replay attempt",
+        "batch_replay": "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters {limit? 1..100 default 20}: replays unreplayed dead letters for the webhook oldest first; skips dead letters that already spawned a replay job (replay_of) so repeated calls never duplicate sends; returns {generated_at, webhook_id, found, replayed, failed, jobs:[{delivery_id, replayed_from, job_id, state}], failures:[]}; missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND, bad limit => 400 INVALID_REPLAY_REQUEST",
+        "batch_replay_console": "POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters"
       }
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
@@ -726,7 +738,7 @@
   "rollout": {
     "endpoints": {
       "read": "GET /api/fleet/v1/workloads/:id/rollout -> {generated_at, workload_id, active_version, active_rollout, rollouts:[...history]}",
-      "start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent, reason?} -> 201 {workload_id, changed, rollout, workload}",
+      "start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent 1..99, reason?, auto_promote_after_secs? 30..86400, auto_promote_min_calls? 0..100000 default 1 (requires auto_promote_after_secs)} -> 201 {workload_id, changed, rollout, workload}",
       "promote": "POST /api/fleet/v1/workloads/:id/rollout/promote {reason?} -> {workload_id, changed, previous_version, active_version, rollout, workload}",
       "abort": "POST /api/fleet/v1/workloads/:id/rollout/abort {reason?} -> {workload_id, changed, rollout, workload}",
       "console_start": "POST /api/wanxing/v1/console/workloads/:id/rollout",
@@ -750,7 +762,9 @@
       "auto_aborted",
       "candidate_health",
       "candidate_sla_window",
-      "routing"
+      "routing",
+      "auto_promoted",
+      "auto_promote"
     ],
     "status": [
       "active",
@@ -775,7 +789,8 @@
         "ROLLOUT_NOT_ACTIVE",
         "ROLLOUT_SAME_VERSION",
         "VERSION_IN_ROLLOUT"
-      ]
+      ],
+      "auto_promote": "optional policy auto_promote_after_secs 30..86400 + auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and only when abort checks pass, promotes only if candidate health=healthy, candidate-only 24h calls >= min_calls (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audit action rollout_promoted with auto (source) reason; no target/no calls never promoted on SLA by inference"
     }
   }
 }

@@ -1388,3 +1388,33 @@ test("runtime plane v12: OpsView exposes delivery retry/replay states, canary ro
     assert.ok(src.includes(needle), `OpsView missing v12 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v13: rollout auto-promote, caller key expiry/rate limit, batch dead-letter replay ──
+test("runtime plane v13: OpsView exposes auto-promote controls, key expiry/rate-limit fields and webhook dead-letter batch replay", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-rollout-auto-secs-",
+    "workload-rollout-auto-calls-",
+    "workload-rollout-auto-",
+    "auto_promote_after_secs",
+    "auto_promote_min_calls",
+    "auto_promoted",
+    "自动晋级策略",
+    "workload-key-expires-",
+    "workload-key-rate-",
+    "workload-key-limits-",
+    "expires_in_secs",
+    "rate_limit_per_minute",
+    "CALLER_KEY_EXPIRED",
+    "KEY_RATE_LIMITED",
+    "已过期",
+    "alert-webhook-replay-dead-",
+    "replayAlertWebhookDeadLetters",
+    "/replay-dead-letters",
+    "批量重放",
+    "重放死信",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v13 surface marker: ${needle}`);
+  }
+});

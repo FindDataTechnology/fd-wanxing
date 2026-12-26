@@ -491,6 +491,9 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v12: manual replay of a dead-letter / failed alert delivery.
     app.post("/api/wanxing/v1/console/alert-deliveries/:id/replay", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/alert-deliveries/${encodeURIComponent(req.params.id)}/replay`));
+    // Runtime plane v13: batch replay unreplayed dead letters for one webhook.
+    app.post("/api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}/replay-dead-letters`));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

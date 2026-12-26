@@ -482,9 +482,9 @@ export function createWorkloadPlane({
         rollout: [
           "id", "workload_id", "stable_version", "candidate_version", "weight_percent", "status", "active",
           "reason", "started_at", "started_by", "ended_at", "ended_by", "end_reason", "auto_aborted",
-          "candidate_health", "candidate_sla_window", "routing",
+          "auto_promoted", "auto_promote", "candidate_health", "candidate_sla_window", "routing",
         ],
-        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "active"],
+        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "expires_at", "expired", "rate_limit_per_minute", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
@@ -513,6 +513,8 @@ export function createWorkloadPlane({
           dead_letter: "failed attempts at max_attempts become dead_letter and are kept for replay",
           replay_endpoint: "POST /api/fleet/v1/alert-deliveries/:id/replay",
           replay_semantics: "dead_letter/failed deliveries only; delivered or still-retrying deliveries are rejected 409; replay creates a new job with replay_of and re-signs the payload",
+          batch_replay_endpoint: "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters",
+          batch_replay_semantics: "replays up to limit (1..100, default 20) unreplayed dead letters for the webhook, oldest first; dead letters that already spawned a replay job (replay_of) are skipped so repeated calls never duplicate sends",
         },
         silences: {
           endpoint: "/api/fleet/v1/alert-silences",
@@ -530,7 +532,12 @@ export function createWorkloadPlane({
         weight_percent: [1, 99],
         routing: "unpinned entry calls without x-wanxing-version are split by deterministic sha256(workload_id:tenant:holder) bucket < weight_percent to candidate; responses carry X-Wanxing-Version and X-Wanxing-Rollout",
         auto_abort: "candidate health unhealthy/unreachable on probe, or candidate-only 24h SLA below workload sla_target with at least one accepted call; audited actor=system",
+        auto_promote: "optional policy at start: auto_promote_after_secs 30..86400 and auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and after abort checks pass, promotes only when candidate health is healthy, candidate 24h calls >= required (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audited rollout_promoted",
         audit_actions: ["rollout_started", "rollout_promoted", "rollout_aborted"],
+      },
+      caller_keys: {
+        expiry: "optional expires_at is an epoch-ms timestamp in the future at issue; expired keys are rejected 401 CALLER_KEY_EXPIRED, reported expired=true and no longer block version retirement or pinned-version guards",
+        rate_limit: "optional rate_limit_per_minute is an integer 1..100000; accepted (non-rejected) calls in the trailing 60s count; excess calls are rejected 429 KEY_RATE_LIMITED with Retry-After",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -551,7 +558,7 @@ export function createWorkloadPlane({
         key_methods: KEY_METHODS,
       },
       error_codes: [
-        "AUTH_REQUIRED", "INVALID_CALLER_KEY", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
+        "AUTH_REQUIRED", "INVALID_CALLER_KEY", "CALLER_KEY_EXPIRED", "KEY_RATE_LIMITED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
@@ -564,7 +571,7 @@ export function createWorkloadPlane({
         "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
         "TENANT_BUDGET_EXCEEDED", "KEY_SCOPE_DENIED",
         "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "INVALID_ALERT_SILENCE", "ALERT_SILENCE_NOT_FOUND",
-        "ALERT_DELIVERY_NOT_FOUND", "ALERT_DELIVERY_NOT_REPLAYABLE", "ALERT_DELIVERY_RETRY_PENDING",
+        "ALERT_DELIVERY_NOT_FOUND", "ALERT_DELIVERY_NOT_REPLAYABLE", "ALERT_DELIVERY_RETRY_PENDING", "INVALID_REPLAY_REQUEST",
         "MANAGED_INFRA_NOT_FOUND",
       ],
       generated_at: now(),
@@ -862,6 +869,9 @@ export function createWorkloadPlane({
   // resolves that version row directly, so publishing v2 never moves pinned
   // traffic off v1, and retiring v1 while active keys still pin it is refused.
   function keyView(k) {
+    const t = now();
+    const expiresAt = k.expires_at == null ? null : Number(k.expires_at);
+    const expired = expiresAt != null && expiresAt <= t;
     return {
       key_id: k.key_id,
       workload_id: k.workload_id,
@@ -873,8 +883,30 @@ export function createWorkloadPlane({
       created_at: k.created_at,
       created_by: k.created_by ?? "",
       revoked_at: k.revoked_at ?? null,
-      active: k.revoked_at == null,
+      expires_at: expiresAt,
+      expired,
+      rate_limit_per_minute: k.rate_limit_per_minute == null ? null : Number(k.rate_limit_per_minute),
+      active: k.revoked_at == null && !expired,
     };
+  }
+
+  // Runtime plane v13: expired keys are dead credentials; they never block
+  // retiring or re-pointing a version they were once pinned to.
+  function activeKeysPinned(workloadId, version) {
+    const t = now();
+    return store.runtimeWorkloadKeysPinned(workloadId, version)
+      .filter((k) => k.expires_at == null || Number(k.expires_at) > t);
+  }
+
+  function keyRateLimitCheck(keyId, limitPerMinute, t = now()) {
+    const windowMs = 60_000;
+    const win = store.runtimeInvocationKeyWindow(keyId, t - windowMs);
+    const used = Number(win.count) || 0;
+    const limit = Number(limitPerMinute);
+    if (used < limit) return { ok: true, used, limit };
+    const oldest = win.oldest == null ? t : Number(win.oldest);
+    const retryAfterSecs = Math.max(1, Math.ceil((oldest + windowMs - t) / 1000));
+    return { ok: false, used, limit, retryAfterSecs };
   }
 
   function ensureBaselineVersion(row, nowMs, actor = "system") {
@@ -941,6 +973,12 @@ export function createWorkloadPlane({
       ended_by: r.ended_by ?? null,
       end_reason: r.end_reason ?? null,
       auto_aborted: Boolean(r.auto_aborted),
+      auto_promoted: Boolean(r.auto_promoted),
+      auto_promote: r.auto_promote_after_secs == null ? null : {
+        after_secs: Number(r.auto_promote_after_secs),
+        min_calls: Number(r.auto_promote_min_calls ?? 1),
+        due_at: Number(r.started_at) + Number(r.auto_promote_after_secs) * 1000,
+      },
       candidate_health: {
         status: r.candidate_health_status || "no_data",
         reason: r.candidate_health_reason ?? null,
@@ -983,7 +1021,7 @@ export function createWorkloadPlane({
     }
     const errors = [];
     for (const k of Object.keys(input)) {
-      if (!["candidate_version", "weight_percent", "reason"].includes(k)) errors.push(`unsupported field "${k}"`);
+      if (!["candidate_version", "weight_percent", "reason", "auto_promote_after_secs", "auto_promote_min_calls"].includes(k)) errors.push(`unsupported field "${k}"`);
     }
     const candidate = typeof input.candidate_version === "string" ? input.candidate_version.trim() : "";
     if (!VERSION_RE.test(candidate)) errors.push("candidate_version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$");
@@ -991,6 +1029,27 @@ export function createWorkloadPlane({
     const weight = typeof weightRaw === "boolean" || weightRaw === null || weightRaw === "" || weightRaw === undefined ? NaN : Number(weightRaw);
     if (!Number.isInteger(weight) || weight < ROLLOUT_WEIGHT_MIN || weight > ROLLOUT_WEIGHT_MAX) {
       errors.push(`weight_percent must be an integer ${ROLLOUT_WEIGHT_MIN}..${ROLLOUT_WEIGHT_MAX}`);
+    }
+    let autoAfterSecs = null;
+    if (input.auto_promote_after_secs !== undefined && input.auto_promote_after_secs !== null) {
+      const raw = input.auto_promote_after_secs;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < 30 || n > 86400) {
+        errors.push("auto_promote_after_secs must be an integer 30..86400");
+      } else {
+        autoAfterSecs = n;
+      }
+    }
+    let autoMinCalls = 1;
+    if (input.auto_promote_min_calls !== undefined && input.auto_promote_min_calls !== null) {
+      if (autoAfterSecs == null) errors.push("auto_promote_min_calls requires auto_promote_after_secs");
+      const raw = input.auto_promote_min_calls;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < 0 || n > 100000) {
+        errors.push("auto_promote_min_calls must be an integer 0..100000");
+      } else {
+        autoMinCalls = n;
+      }
     }
     let reason = "";
     if (input.reason !== undefined && input.reason !== null) {
@@ -1033,13 +1092,16 @@ export function createWorkloadPlane({
       ended_by: null,
       end_reason: null,
       auto_aborted: false,
+      auto_promoted: false,
+      auto_promote_after_secs: autoAfterSecs,
+      auto_promote_min_calls: autoMinCalls,
       candidate_health_status: "no_data",
       candidate_health_reason: null,
       candidate_health_probed_at: null,
     });
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_started", actor: actorStr,
-      reason: `started rollout ${rollout.id}: candidate ${candidate} at ${weight}% against stable ${stable}${reason ? ` — ${reason}` : ""}`,
+      reason: `started rollout ${rollout.id}: candidate ${candidate} at ${weight}% against stable ${stable}${autoAfterSecs != null ? `; auto-promote after ${autoAfterSecs}s with >=${autoMinCalls} candidate calls` : ""}${reason ? ` — ${reason}` : ""}`,
       at: t,
     });
     const fresh = store.runtimeWorkloadGet(workloadId);
@@ -1050,7 +1112,7 @@ export function createWorkloadPlane({
     };
   }
 
-  function promoteRollout(workloadId, { actor = "service", reason = null } = {}) {
+  function promoteRollout(workloadId, { actor = "service", reason = null, auto = false } = {}) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
     if (row.status === "retired") {
@@ -1064,7 +1126,7 @@ export function createWorkloadPlane({
       return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `candidate version ${active.candidate_version} is retired`, { version: active.candidate_version }) };
     }
     const t = now();
-    const actorStr = String(actor || "service").slice(0, 200);
+    const actorStr = auto ? "system" : String(actor || "service").slice(0, 200);
     const cleanReason = reason == null ? null : String(reason).trim().slice(0, 500) || null;
     const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
       version: active.candidate_version,
@@ -1076,10 +1138,11 @@ export function createWorkloadPlane({
       status: "promoted", endedAt: t, endedBy: actorStr,
       endReason: cleanReason || `promoted candidate ${active.candidate_version}`,
       autoAborted: false,
+      autoPromoted: Boolean(auto),
     });
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_promoted", actor: actorStr,
-      reason: `promoted version ${active.candidate_version} from rollout ${active.id} (stable was ${active.stable_version}, weight ${active.weight_percent}%)${cleanReason ? ` — ${cleanReason}` : ""}`,
+      reason: `${auto ? "auto-promoted" : "promoted"} version ${active.candidate_version} from rollout ${active.id} (stable was ${active.stable_version}, weight ${active.weight_percent}%)${cleanReason ? ` — ${cleanReason}` : ""}`,
       at: t,
     });
     return {
@@ -1115,15 +1178,18 @@ export function createWorkloadPlane({
     };
   }
 
-  // v12 auto-rollback: evaluate candidate health + candidate-specific 24h SLA
-  // against the workload's declared sla_target. No threshold / no accepted
-  // candidate calls => no SLA decision (never inferred); health only aborts on
-  // explicit unhealthy/unreachable probe results.
+  // v12 auto-rollback + v13 auto-promote: evaluate candidate health and
+  // candidate-specific 24h SLA against the workload's declared sla_target.
+  // Abort conditions always win. Auto-promote only fires after due_at when
+  // health is explicitly healthy and enough accepted candidate calls exist
+  // (and SLA meets target when declared); no threshold / no calls => never
+  // promoted or aborted on SLA by inference.
   function evaluateRollout(workloadId, { source = "system" } = {}) {
     const row = store.runtimeWorkloadGet(workloadId);
-    if (!row) return { aborted: false, reason: null, rollout: null };
+    if (!row) return { aborted: false, promoted: false, reason: null, rollout: null };
     const active = store.runtimeWorkloadRolloutActive(workloadId);
-    if (!active) return { aborted: false, reason: null, rollout: null };
+    if (!active) return { aborted: false, promoted: false, reason: null, rollout: null };
+    const t = now();
     let abortReason = null;
     if (row.status === "retired") {
       abortReason = "workload retired";
@@ -1134,17 +1200,47 @@ export function createWorkloadPlane({
       } else if (WORKLOAD_HEALTH_ALERT_STATUSES.includes(active.candidate_health_status)) {
         abortReason = `candidate health ${active.candidate_health_status}${active.candidate_health_reason ? `: ${active.candidate_health_reason}` : ""}`;
       } else if (typeof row.sla_target === "number" && Number.isFinite(row.sla_target)) {
-        const sla = candidateSlaWindow(row, active.candidate_version, now());
+        const sla = candidateSlaWindow(row, active.candidate_version, t);
         if (sla.calls > 0 && sla.availability != null && sla.availability < row.sla_target) {
           abortReason = `candidate 24h SLA ${sla.availability} below target ${row.sla_target} (${sla.ok}/${sla.calls} ok)`;
         }
       }
     }
-    if (!abortReason) return { aborted: false, reason: null, rollout: rolloutView(row, active, now()) };
-    const res = abortRollout(workloadId, { actor: "system", reason: `auto (${source}): ${abortReason}`, auto: true });
-    if (!res.ok) return { aborted: false, reason: null, rollout: null };
-    log(`workload rollout auto-aborted for ${workloadId}: ${abortReason}`);
-    return { aborted: true, reason: abortReason, rollout: res.rollout };
+    if (abortReason) {
+      const res = abortRollout(workloadId, { actor: "system", reason: `auto (${source}): ${abortReason}`, auto: true });
+      if (!res.ok) return { aborted: false, promoted: false, reason: null, rollout: null };
+      log(`workload rollout auto-aborted for ${workloadId}: ${abortReason}`);
+      return { aborted: true, promoted: false, reason: abortReason, rollout: res.rollout };
+    }
+    if (active.auto_promote_after_secs != null) {
+      const afterSecs = Number(active.auto_promote_after_secs);
+      const minCalls = Math.max(0, Number(active.auto_promote_min_calls ?? 1) || 0);
+      const dueAt = Number(active.started_at) + afterSecs * 1000;
+      if (t >= dueAt) {
+        let waitReason = null;
+        const sla = candidateSlaWindow(row, active.candidate_version, t);
+        const hasSlaTarget = typeof row.sla_target === "number" && Number.isFinite(row.sla_target);
+        const requiredCalls = hasSlaTarget ? Math.max(1, minCalls) : minCalls;
+        if (active.candidate_health_status !== "healthy") {
+          waitReason = `candidate health ${active.candidate_health_status || "no_data"} is not healthy`;
+        } else if (sla.calls < requiredCalls) {
+          waitReason = `candidate calls ${sla.calls} < required ${requiredCalls}`;
+        } else if (hasSlaTarget && (sla.availability == null || sla.availability < row.sla_target)) {
+          waitReason = `candidate 24h SLA ${sla.availability} below target ${row.sla_target} (${sla.ok}/${sla.calls} ok)`;
+        }
+        if (waitReason) {
+          return { aborted: false, promoted: false, reason: waitReason, rollout: rolloutView(row, active, t) };
+        }
+        const autoReason = `auto (${source}): candidate ${active.candidate_version} healthy, ${sla.calls} calls after ${afterSecs}s${hasSlaTarget ? `, availability ${sla.availability} >= target ${row.sla_target}` : ""}`;
+        const res = promoteRollout(workloadId, { actor: "system", reason: autoReason, auto: true });
+        if (!res.ok) {
+          return { aborted: false, promoted: false, reason: res.error?.error?.message || "promote_failed", rollout: rolloutView(row, active, t) };
+        }
+        log(`workload rollout auto-promoted for ${workloadId}: ${autoReason}`);
+        return { aborted: false, promoted: true, reason: autoReason, rollout: res.rollout };
+      }
+    }
+    return { aborted: false, promoted: false, reason: null, rollout: rolloutView(row, active, t) };
   }
 
   function maybeEvaluateRollout(workloadId, source) {
@@ -1264,7 +1360,7 @@ export function createWorkloadPlane({
       }
       if (existing.version === activeVersionOf(row)) {
         const fresh = store.runtimeWorkloadGet(workloadId);
-        const pins = store.runtimeWorkloadKeysPinned(workloadId, version).length;
+        const pins = activeKeysPinned(workloadId, version).length;
         return { ok: true, status: 200, changed: false, active_version: activeVersionOf(fresh), version: versionView(fresh, existing, pins), workload: viewOf(fresh, { events: true }) };
       }
       const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
@@ -1274,7 +1370,7 @@ export function createWorkloadPlane({
         id: `evt_${ulid()}`, workload_id: workloadId, action: "version_published", actor: actorStr,
         reason: `re-activated version ${version}`, at: t,
       });
-      const pins = store.runtimeWorkloadKeysPinned(workloadId, version).length;
+      const pins = activeKeysPinned(workloadId, version).length;
       return { ok: true, status: 200, changed: true, active_version: version, version: versionView(updated, store.runtimeWorkloadVersionGet(workloadId, version), pins), workload: viewOf(updated, { events: true }) };
     }
     const added = store.runtimeWorkloadVersionAdd({
@@ -1320,7 +1416,7 @@ export function createWorkloadPlane({
         }),
       };
     }
-    const pinned = store.runtimeWorkloadKeysPinned(workloadId, v);
+    const pinned = activeKeysPinned(workloadId, v);
     if (pinned.length) {
       return {
         ok: false, status: 409,
@@ -1362,7 +1458,7 @@ export function createWorkloadPlane({
     if (ver.status === "retired" || ver.retired_at != null) {
       return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `version ${v} is retired; publish a new version tag to roll back`, { version: v }) };
     }
-    const pins = store.runtimeWorkloadKeysPinned(workloadId, v).length;
+    const pins = activeKeysPinned(workloadId, v).length;
     if (v === activeNow) {
       return {
         ok: true, status: 200, changed: false,
@@ -1412,8 +1508,9 @@ export function createWorkloadPlane({
     }
     const errors = [];
     for (const k of Object.keys(input)) {
-      if (!["label", "tenant", "pinned_version", "permissions"].includes(k)) errors.push(`unsupported field "${k}"`);
+      if (!["label", "tenant", "pinned_version", "permissions", "expires_at", "rate_limit_per_minute"].includes(k)) errors.push(`unsupported field "${k}"`);
     }
+    const t = now();
     const label = typeof input.label === "string" ? input.label.trim() : "";
     if (!label || !LABEL_RE.test(label)) errors.push("label must be a non-empty string (<=100 chars, no control characters)");
     let tenant = row.tenant;
@@ -1438,6 +1535,21 @@ export function createWorkloadPlane({
       if (!parsed.ok) errors.push(...parsed.errors);
       else permissions = parsed.value;
     }
+    let expiresAt = null;
+    if (input.expires_at !== undefined && input.expires_at !== null) {
+      const raw = input.expires_at;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n <= t) errors.push("expires_at must be an integer epoch-ms timestamp in the future");
+      else if (n > 4102444800000) errors.push("expires_at is too far in the future");
+      else expiresAt = n;
+    }
+    let rateLimit = null;
+    if (input.rate_limit_per_minute !== undefined && input.rate_limit_per_minute !== null) {
+      const raw = input.rate_limit_per_minute;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > 100000) errors.push("rate_limit_per_minute must be an integer 1..100000");
+      else rateLimit = n;
+    }
     if (errors.length) {
       return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key request", { details: errors }) };
     }
@@ -1445,7 +1557,6 @@ export function createWorkloadPlane({
       const verRes = resolveVersionSpec(row, pinnedVersion);
       if (!verRes.ok) return { ok: false, status: verRes.status, error: verRes.error };
     }
-    const t = now();
     const secret = `${KEY_PREFIX}${randomBytes(24).toString("base64url")}`;
     const key = store.runtimeWorkloadKeyAdd({
       key_id: `wkey_${ulid()}`,
@@ -1456,6 +1567,8 @@ export function createWorkloadPlane({
       tenant,
       pinned_version: pinnedVersion,
       permissions,
+      expires_at: expiresAt,
+      rate_limit_per_minute: rateLimit,
       created_at: t,
       created_by: String(actor || "service").slice(0, 200),
     });
@@ -1466,7 +1579,7 @@ export function createWorkloadPlane({
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "key_created",
       actor: String(actor || "service").slice(0, 200),
-      reason: `issued caller key ${label} (${key.key_prefix})${pinnedVersion ? ` pinned ${pinnedVersion}` : ""}${scopeNote}`, at: t,
+      reason: `issued caller key ${label} (${key.key_prefix})${pinnedVersion ? ` pinned ${pinnedVersion}` : ""}${scopeNote}${expiresAt != null ? ` expires_at ${new Date(expiresAt).toISOString()}` : ""}${rateLimit != null ? ` rate_limit ${rateLimit}/min` : ""}`, at: t,
     });
     return { ok: true, status: 201, key: { ...keyView(key), key: secret } };
   }
@@ -1513,10 +1626,21 @@ export function createWorkloadPlane({
       if (!key || key.revoked_at != null || key.workload_id !== workloadId) {
         return { ok: false, status: 401, errorCode: "INVALID_CALLER_KEY" };
       }
+      const t = now();
+      if (key.expires_at != null && Number(key.expires_at) <= t) {
+        return {
+          ok: false, status: 401, errorCode: "CALLER_KEY_EXPIRED",
+          keyId: key.key_id, label: key.label, tenant: key.tenant,
+          requestedVersion: key.pinned_version || headerVersion || null,
+          expiredAt: Number(key.expires_at),
+        };
+      }
       return {
         ok: true, kind: "workload-key", label: key.label, tenant: key.tenant,
         pinnedVersion: key.pinned_version || null, keyId: key.key_id,
         permissions: key.permissions ?? {},
+        expiresAt: key.expires_at == null ? null : Number(key.expires_at),
+        rateLimitPerMinute: key.rate_limit_per_minute == null ? null : Number(key.rate_limit_per_minute),
         requestedVersion: key.pinned_version || headerVersion || null,
       };
     }
@@ -1549,7 +1673,7 @@ export function createWorkloadPlane({
       existing.entry_url !== decl.entry_url
       || JSON.stringify(existing.requirements) !== JSON.stringify(decl.requirements)
     );
-    const activePins = existing && entryChanged ? store.runtimeWorkloadKeysPinned(decl.id, activeVersion) : [];
+    const activePins = existing && entryChanged ? activeKeysPinned(decl.id, activeVersion) : [];
     if (activePins.length) {
       return {
         ok: false, status: 409,
@@ -3010,6 +3134,11 @@ export function createWorkloadPlane({
       caller = headerHolder || credential.label || "entry-invocation";
       tenant = headerTenant || row.tenant;
       callerKind = "platform";
+    } else if (errorCode === "CALLER_KEY_EXPIRED" && credential?.keyId) {
+      caller = credential.label || headerHolder || "expired-key";
+      tenant = credential.tenant || row.tenant;
+      callerKind = "workload-key";
+      keyId = credential.keyId;
     } else if (errorCode === "AUTH_REQUIRED") {
       caller = headerHolder || "unauthenticated";
       tenant = headerTenant || "unauthenticated";
@@ -3164,6 +3293,20 @@ export function createWorkloadPlane({
         entry_url: row.entry_url,
         requirements: row.requirements,
       };
+    }
+    if (isKey && credential.rateLimitPerMinute != null) {
+      const rl = keyRateLimitCheck(keyId, credential.rateLimitPerMinute, now());
+      if (!rl.ok) {
+        recordRejected({
+          workloadId, tenant: tenant || row.tenant, caller, callerKind, keyId,
+          version: versionSpec.version, method: req.method, path: req.originalUrl,
+          httpStatus: 429, errorCode: "KEY_RATE_LIMITED",
+        });
+        res.set("Retry-After", String(rl.retryAfterSecs));
+        return res.status(429).json(errorBody("KEY_RATE_LIMITED", `caller key exceeded ${rl.limit} accepted calls per minute`, {
+          key_id: keyId, limit_per_minute: rl.limit, retry_after_secs: rl.retryAfterSecs,
+        }));
+      }
     }
     const begun = beginInvocation({
       workloadId, tenant, holder, caller, callerKind, keyId,

@@ -245,6 +245,9 @@ function mapRolloutRow(r) {
     ended_by: r.ended_by ?? null,
     end_reason: r.end_reason ?? null,
     auto_aborted: Number(r.auto_aborted) !== 0,
+    auto_promoted: Number(r.auto_promoted) !== 0,
+    auto_promote_after_secs: r.auto_promote_after_secs == null ? null : Number(r.auto_promote_after_secs),
+    auto_promote_min_calls: Number(r.auto_promote_min_calls ?? 1),
     candidate_health_status: r.candidate_health_status || "no_data",
     candidate_health_reason: r.candidate_health_reason ?? null,
     candidate_health_probed_at: r.candidate_health_probed_at == null ? null : Number(r.candidate_health_probed_at),
@@ -496,10 +499,22 @@ export function createEventStore({ file, pgUri } = {}) {
     ended_by TEXT,
     end_reason TEXT,
     auto_aborted INTEGER NOT NULL DEFAULT 0,
+    auto_promoted INTEGER NOT NULL DEFAULT 0,
+    auto_promote_after_secs INTEGER,
+    auto_promote_min_calls INTEGER NOT NULL DEFAULT 1,
     candidate_health_status TEXT NOT NULL DEFAULT 'no_data',
     candidate_health_reason TEXT,
     candidate_health_probed_at INTEGER
   )`);
+  for (const [col, ddl] of [
+    ["auto_promoted", "INTEGER NOT NULL DEFAULT 0"],
+    ["auto_promote_after_secs", "INTEGER"],
+    ["auto_promote_min_calls", "INTEGER NOT NULL DEFAULT 1"],
+  ]) {
+    if (!db.prepare("PRAGMA table_info(runtime_workload_rollouts)").all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE runtime_workload_rollouts ADD COLUMN ${col} ${ddl}`);
+    }
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_wl ON runtime_workload_rollouts(workload_id, started_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_status ON runtime_workload_rollouts(workload_id, status)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_keys (
@@ -513,10 +528,18 @@ export function createEventStore({ file, pgUri } = {}) {
     created_at INTEGER NOT NULL,
     created_by TEXT NOT NULL DEFAULT '',
     revoked_at INTEGER,
-    permissions_json TEXT NOT NULL DEFAULT '{}'
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    expires_at INTEGER,
+    rate_limit_per_minute INTEGER
   )`);
-  if (!db.prepare("PRAGMA table_info(runtime_workload_keys)").all().some((c) => c.name === "permissions_json")) {
-    db.exec("ALTER TABLE runtime_workload_keys ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '{}'");
+  for (const [col, ddl] of [
+    ["permissions_json", "TEXT NOT NULL DEFAULT '{}'"],
+    ["expires_at", "INTEGER"],
+    ["rate_limit_per_minute", "INTEGER"],
+  ]) {
+    if (!db.prepare("PRAGMA table_info(runtime_workload_keys)").all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE runtime_workload_keys ADD COLUMN ${col} ${ddl}`);
+    }
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON runtime_workload_keys(workload_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON runtime_workload_keys(key_hash)`);
@@ -686,6 +709,7 @@ export function createEventStore({ file, pgUri } = {}) {
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON runtime_invocations(workload_id, started_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON runtime_invocations(tenant, started_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_invocations_key_started ON runtime_invocations(key_id, started_at)`);
   if (!db.prepare("PRAGMA table_info(runtime_invocations)").all().some((c) => c.name === "caller")) {
     db.exec("ALTER TABLE runtime_invocations ADD COLUMN caller TEXT NOT NULL DEFAULT ''");
   }
@@ -805,6 +829,8 @@ export function createEventStore({ file, pgUri } = {}) {
     created_at: Number(r.created_at),
     created_by: r.created_by ?? "",
     revoked_at: r.revoked_at == null ? null : Number(r.revoked_at),
+    expires_at: r.expires_at == null ? null : Number(r.expires_at),
+    rate_limit_per_minute: r.rate_limit_per_minute == null ? null : Number(r.rate_limit_per_minute),
     permissions: (() => {
       try {
         const parsed = JSON.parse(r.permissions_json || "{}");
@@ -1370,12 +1396,16 @@ export function createEventStore({ file, pgUri } = {}) {
     runtimeWorkloadRolloutAdd(r) {
       db.prepare(`INSERT INTO runtime_workload_rollouts
         (id, workload_id, stable_version, candidate_version, weight_percent, status, reason,
-         started_at, started_by, ended_at, ended_by, end_reason, auto_aborted,
+         started_at, started_by, ended_at, ended_by, end_reason, auto_aborted, auto_promoted,
+         auto_promote_after_secs, auto_promote_min_calls,
          candidate_health_status, candidate_health_reason, candidate_health_probed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         r.id, r.workload_id, r.stable_version, r.candidate_version, Number(r.weight_percent),
         r.status ?? "active", String(r.reason ?? ""), Number(r.started_at), String(r.started_by ?? ""),
         r.ended_at ?? null, r.ended_by ?? null, r.end_reason ?? null, r.auto_aborted ? 1 : 0,
+        r.auto_promoted ? 1 : 0,
+        r.auto_promote_after_secs == null ? null : Number(r.auto_promote_after_secs),
+        Number(r.auto_promote_min_calls ?? 1),
         r.candidate_health_status ?? "no_data", r.candidate_health_reason ?? null,
         r.candidate_health_probed_at == null ? null : Number(r.candidate_health_probed_at),
       );
@@ -1398,11 +1428,11 @@ export function createEventStore({ file, pgUri } = {}) {
         .all(workloadId, n).map(mapRolloutRow);
     },
 
-    runtimeWorkloadRolloutEnd(id, { status, endedAt, endedBy = "", endReason = null, autoAborted = false }) {
+    runtimeWorkloadRolloutEnd(id, { status, endedAt, endedBy = "", endReason = null, autoAborted = false, autoPromoted = false }) {
       db.prepare(`UPDATE runtime_workload_rollouts SET
-        status = ?, ended_at = ?, ended_by = ?, end_reason = ?, auto_aborted = ?
+        status = ?, ended_at = ?, ended_by = ?, end_reason = ?, auto_aborted = ?, auto_promoted = ?
         WHERE id = ? AND status = 'active'`).run(
-        status, Number(endedAt), String(endedBy ?? ""), endReason ?? null, autoAborted ? 1 : 0, id,
+        status, Number(endedAt), String(endedBy ?? ""), endReason ?? null, autoAborted ? 1 : 0, autoPromoted ? 1 : 0, id,
       );
       return this.runtimeWorkloadRolloutGet(id);
     },
@@ -1416,11 +1446,13 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeWorkloadKeyAdd(k) {
       db.prepare(`INSERT INTO runtime_workload_keys
-        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`).run(
+        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json, expires_at, rate_limit_per_minute)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`).run(
         k.key_id, k.workload_id, k.label, k.key_prefix, k.key_hash, k.tenant,
         k.pinned_version ?? null, Number(k.created_at), k.created_by ?? "",
         JSON.stringify(k.permissions ?? {}),
+        k.expires_at == null ? null : Number(k.expires_at),
+        k.rate_limit_per_minute == null ? null : Number(k.rate_limit_per_minute),
       );
       return this.runtimeWorkloadKeyGet(k.key_id);
     },
@@ -1574,6 +1606,22 @@ export function createEventStore({ file, pgUri } = {}) {
         ? db.prepare("SELECT * FROM runtime_alert_deliveries WHERE webhook_id = ? ORDER BY attempted_at DESC, id DESC LIMIT ?").all(webhookId, n)
         : db.prepare("SELECT * FROM runtime_alert_deliveries ORDER BY attempted_at DESC, id DESC LIMIT ?").all(n);
       return rows.map(mapAlertDeliveryRow);
+    },
+
+    // Runtime plane v13: unreplayed dead letters for a webhook, oldest first.
+    // Legacy failed rows (retry_state='done' and status!='delivered') count as
+    // dead letters just like deliveryView does; retrying/superseded rows and
+    // dead letters that already spawned a replay job (replay_of) are skipped.
+    runtimeAlertDeliveryDeadLetters(webhookId, limit = 20) {
+      const n = Math.max(1, Math.min(Number(limit) || 20, 100));
+      return db.prepare(`SELECT d.* FROM runtime_alert_deliveries d
+        WHERE d.webhook_id = ?
+          AND ((d.status != 'delivered' AND d.retry_state NOT IN ('scheduled', 'superseded')) OR d.retry_state = 'dead_letter')
+          AND NOT EXISTS (
+            SELECT 1 FROM runtime_alert_deliveries r
+            WHERE r.webhook_id = d.webhook_id AND r.replay_of = COALESCE(d.job_id, d.id)
+          )
+        ORDER BY d.attempted_at ASC, d.id ASC LIMIT ?`).all(webhookId, n).map(mapAlertDeliveryRow);
     },
 
     runtimeAlertLastAttemptAt(webhookId, alertKey) {
@@ -1924,6 +1972,15 @@ export function createEventStore({ file, pgUri } = {}) {
         });
       }
       return out;
+    },
+
+    // Runtime plane v13: trailing-window accepted calls per caller key for
+    // per-key rate limiting. Rejected attempts never consume the key quota.
+    runtimeInvocationKeyWindow(keyId, sinceMs) {
+      const r = db.prepare(`SELECT COUNT(*) AS n, MIN(started_at) AS oldest
+        FROM runtime_invocations WHERE key_id = ? AND started_at > ? AND outcome != 'rejected'`)
+        .get(String(keyId), Number(sinceMs));
+      return { count: Number(r?.n) || 0, oldest: r?.oldest == null ? null : Number(r.oldest) };
     },
 
     // SLA window: success/failure counts plus latency percentiles over accepted

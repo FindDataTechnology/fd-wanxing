@@ -182,10 +182,17 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_rollouts (
   ended_by TEXT,
   end_reason TEXT,
   auto_aborted BIGINT NOT NULL DEFAULT 0,
+  auto_promoted BIGINT NOT NULL DEFAULT 0,
+  auto_promote_after_secs BIGINT,
+  auto_promote_min_calls BIGINT NOT NULL DEFAULT 1,
   candidate_health_status TEXT NOT NULL DEFAULT 'no_data',
   candidate_health_reason TEXT,
   candidate_health_probed_at BIGINT
 );
+-- v13 rollout auto-promote policy: optional auto_promote_after_secs/min_calls + outcome flag.
+ALTER TABLE observer.runtime_workload_rollouts ADD COLUMN IF NOT EXISTS auto_promoted BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE observer.runtime_workload_rollouts ADD COLUMN IF NOT EXISTS auto_promote_after_secs BIGINT;
+ALTER TABLE observer.runtime_workload_rollouts ADD COLUMN IF NOT EXISTS auto_promote_min_calls BIGINT NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_wl ON observer.runtime_workload_rollouts(workload_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_status ON observer.runtime_workload_rollouts(workload_id, status);
 
@@ -202,10 +209,15 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_keys (
   created_at BIGINT NOT NULL,
   created_by TEXT NOT NULL DEFAULT '',
   revoked_at BIGINT,
-  permissions_json TEXT NOT NULL DEFAULT '{}'
+  permissions_json TEXT NOT NULL DEFAULT '{}',
+  expires_at BIGINT,
+  rate_limit_per_minute BIGINT
 );
 -- v8 caller credential scope: allowed methods + path prefixes, stored as JSON.
 ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS permissions_json TEXT NOT NULL DEFAULT '{}';
+-- v13 caller key expiry + per-key accepted-call rate limit (trailing 60s).
+ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS expires_at BIGINT;
+ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS rate_limit_per_minute BIGINT;
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON observer.runtime_workload_keys(workload_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON observer.runtime_workload_keys(key_hash);
 
@@ -373,6 +385,8 @@ CREATE TABLE IF NOT EXISTS observer.runtime_invocations (
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_invocations_wl_started ON observer.runtime_invocations(workload_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_runtime_invocations_tenant_started ON observer.runtime_invocations(tenant, started_at);
+-- v13 per-key rate limit window lookup.
+CREATE INDEX IF NOT EXISTS idx_runtime_invocations_key_started ON observer.runtime_invocations(key_id, started_at);
 -- v3 call trace: caller identity is also recorded for rejected entry calls (no lease).
 ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller TEXT NOT NULL DEFAULT '';
 -- v4 call trace: credential kind, key id and resolved workload version.

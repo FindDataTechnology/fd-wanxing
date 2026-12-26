@@ -754,6 +754,29 @@ export function OpsView() {
     }
   };
 
+  // Runtime plane v13: batch replay all unreplayed dead letters for one
+  // webhook (oldest first, server skips already replayed jobs).
+  const replayAlertWebhookDeadLetters = async (webhookId) => {
+    setAlertBusy(`replay-dead:${webhookId}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(webhookId)}/replay-dead-letters`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setAlertMsg(`批量重放完成：发现 ${d.found ?? 0} 条未重放死信，成功 ${d.replayed ?? 0} 条${d.failed ? `，失败 ${d.failed} 条` : ""}`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
   // Runtime plane v11: alert silences (maintenance windows). A silence skips
   // matching alerts at dispatch time; test deliveries bypass silence.
   const createAlertSilence = async (e) => {
@@ -1182,13 +1205,27 @@ export function OpsView() {
     setWorkloadMetaBusy(`${id}:rollout-start`);
     setWorkloadMetaErr("");
     try {
-      const draft = rolloutDrafts[id] || { candidate_version: "", weight_percent: "10", reason: "" };
+      const draft = rolloutDrafts[id] || { candidate_version: "", weight_percent: "10", reason: "", auto_promote_after_secs: "", auto_promote_min_calls: "" };
       const candidate = String(draft.candidate_version || fallbackCandidate || "").trim();
       if (!candidate) throw new Error("请选择灰度候选版本");
       const weight = Number(draft.weight_percent);
       if (!Number.isInteger(weight) || weight < 1 || weight > 99) throw new Error("灰度权重必须是 1–99 的整数");
       const body = { candidate_version: candidate, weight_percent: weight };
       if (String(draft.reason || "").trim()) body.reason = String(draft.reason).trim();
+      const autoSecsRaw = String(draft.auto_promote_after_secs ?? "").trim();
+      const autoCallsRaw = String(draft.auto_promote_min_calls ?? "").trim();
+      if (autoSecsRaw) {
+        const secs = Number(autoSecsRaw);
+        if (!Number.isInteger(secs) || secs < 30 || secs > 86400) throw new Error("自动晋级等待秒数必须是 30–86400 的整数");
+        body.auto_promote_after_secs = secs;
+        if (autoCallsRaw) {
+          const calls = Number(autoCallsRaw);
+          if (!Number.isInteger(calls) || calls < 0 || calls > 100000) throw new Error("最少候选调用数必须是 0–100000 的整数");
+          body.auto_promote_min_calls = calls;
+        }
+      } else if (autoCallsRaw) {
+        throw new Error("填写最少候选调用数前需先填写自动晋级等待秒数");
+      }
       const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/rollout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1200,7 +1237,7 @@ export function OpsView() {
         const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
       }
-      setRolloutDrafts((prev) => ({ ...prev, [id]: { candidate_version: "", weight_percent: "10", reason: "" } }));
+      setRolloutDrafts((prev) => ({ ...prev, [id]: { candidate_version: "", weight_percent: "10", reason: "", auto_promote_after_secs: "", auto_promote_min_calls: "" } }));
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -1252,10 +1289,22 @@ export function OpsView() {
     setWorkloadMetaBusy(`${id}:key-create`);
     setWorkloadMetaErr("");
     try {
-      const draft = keyDrafts[id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
+      const draft = keyDrafts[id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "", expires_in_secs: "", rate_limit_per_minute: "" };
       const body = { label: draft.label.trim() };
       if (draft.pinned_version.trim()) body.pinned_version = draft.pinned_version.trim();
       if (draft.tenant.trim()) body.tenant = draft.tenant.trim();
+      const expiresSecsRaw = String(draft.expires_in_secs ?? "").trim();
+      if (expiresSecsRaw) {
+        const secs = Number(expiresSecsRaw);
+        if (!Number.isInteger(secs) || secs < 1 || secs > 31536000) throw new Error("有效期秒数必须是 1–31536000 的整数");
+        body.expires_at = Date.now() + secs * 1000;
+      }
+      const keyRateRaw = String(draft.rate_limit_per_minute ?? "").trim();
+      if (keyRateRaw) {
+        const limit = Number(keyRateRaw);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100000) throw new Error("每分钟调用上限必须是 1–100000 的整数");
+        body.rate_limit_per_minute = limit;
+      }
       const scopeMethods = String(draft.methods ?? "").split(/[,\s]+/).map((m) => m.trim().toUpperCase()).filter(Boolean);
       const scopePrefixes = String(draft.path_prefixes ?? "").split(/[,\s]+/).map((m) => m.trim()).filter(Boolean);
       if (scopeMethods.length || scopePrefixes.length) {
@@ -1274,8 +1323,11 @@ export function OpsView() {
         const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
       }
-      setIssuedWorkloadKey({ workload_id: id, label: d.label, key: d.key, pinned_version: d.pinned_version, key_prefix: d.key_prefix });
-      setKeyDrafts((prev) => ({ ...prev, [id]: { label: "", pinned_version: draft.pinned_version, tenant: draft.tenant, methods: draft.methods ?? "", path_prefixes: draft.path_prefixes ?? "" } }));
+      setIssuedWorkloadKey({
+        workload_id: id, label: d.label, key: d.key, pinned_version: d.pinned_version, key_prefix: d.key_prefix,
+        expires_at: d.expires_at ?? null, rate_limit_per_minute: d.rate_limit_per_minute ?? null,
+      });
+      setKeyDrafts((prev) => ({ ...prev, [id]: { label: "", pinned_version: draft.pinned_version, tenant: draft.tenant, methods: draft.methods ?? "", path_prefixes: draft.path_prefixes ?? "", expires_in_secs: "", rate_limit_per_minute: "" } }));
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -2587,14 +2639,14 @@ export function OpsView() {
                 const rolloutData = meta.data?.rollout || null;
                 const activeRollout = rolloutData?.active_rollout || null;
                 const rolloutHistory = Array.isArray(rolloutData?.rollouts) ? rolloutData.rollouts : [];
-                const rolloutDraft = rolloutDrafts[w.id] || { candidate_version: "", weight_percent: "10", reason: "" };
+                const rolloutDraft = rolloutDrafts[w.id] || { candidate_version: "", weight_percent: "10", reason: "", auto_promote_after_secs: "", auto_promote_min_calls: "" };
                 const rolloutCandidates = versions.filter((v) => !v.active && v.status !== "retired");
                 return (
                   <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-meta-${w.id}`}>
                     {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
                     {issuedWorkloadKey?.workload_id === w.id && (
                       <div data-testid={`workload-key-issued-${w.id}`} className="rounded border border-amber-200 dark:border-amber-800 p-2 text-xs space-y-1">
-                        <div>新签发调用方凭据（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}</div>
+                        <div>新签发调用方凭据（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}{issuedWorkloadKey.expires_at ? ` · ${fmtWhen(issuedWorkloadKey.expires_at)} 过期` : ""}{issuedWorkloadKey.rate_limit_per_minute != null ? ` · ${issuedWorkloadKey.rate_limit_per_minute} 次/分` : ""}</div>
                         <code className="block break-all font-mono">{issuedWorkloadKey.key}</code>
                       </div>
                     )}
@@ -2690,6 +2742,12 @@ export function OpsView() {
                                   {" · "}候选 24h SLA：{activeRollout.candidate_sla_window?.availability != null ? `${activeRollout.candidate_sla_window.availability}（${activeRollout.candidate_sla_window.ok}/${activeRollout.candidate_sla_window.calls}）` : "无已接受调用"}
                                   {activeRollout.candidate_sla_window?.target != null ? ` · 目标 ${activeRollout.candidate_sla_window.target}` : ""}
                                 </div>
+                                {activeRollout.auto_promote && (
+                                  <div className="text-slate-500" data-testid={`workload-rollout-auto-${w.id}`}>
+                                    自动晋级策略：{activeRollout.auto_promote.after_secs}s 后且候选健康为 healthy + 至少 {activeRollout.auto_promote.min_calls} 次候选调用
+                                    {activeRollout.candidate_sla_window?.target != null ? " + 候选 24h SLA 不低于目标" : ""} → 自动提升（actor=system）· 到期 {fmtWhen(activeRollout.auto_promote.due_at)}
+                                  </div>
+                                )}
                                 <div className="flex flex-wrap gap-1">
                                   <button
                                     type="button"
@@ -2730,6 +2788,26 @@ export function OpsView() {
                                     onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, weight_percent: e.target.value } }))}
                                   />
                                 </label>
+                                <label className="text-xs space-y-1 w-24">
+                                  <span className="block text-slate-500">自动晋级秒数</span>
+                                  <input
+                                    data-testid={`workload-rollout-auto-secs-${w.id}`}
+                                    className={wInputCls}
+                                    value={rolloutDraft.auto_promote_after_secs ?? ""}
+                                    placeholder="空=关闭"
+                                    onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, auto_promote_after_secs: e.target.value } }))}
+                                  />
+                                </label>
+                                <label className="text-xs space-y-1 w-24">
+                                  <span className="block text-slate-500">最少候选调用</span>
+                                  <input
+                                    data-testid={`workload-rollout-auto-calls-${w.id}`}
+                                    className={wInputCls}
+                                    value={rolloutDraft.auto_promote_min_calls ?? ""}
+                                    placeholder="默认 1"
+                                    onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, auto_promote_min_calls: e.target.value } }))}
+                                  />
+                                </label>
                                 <label className="text-xs space-y-1 flex-1 min-w-32">
                                   <span className="block text-slate-500">原因（可空）</span>
                                   <input
@@ -2749,10 +2827,10 @@ export function OpsView() {
                             )}
                             {rolloutHistory.length > 0 && (
                               <div className="text-xs text-slate-400" data-testid={`workload-rollout-history-${w.id}`}>
-                                历史：{rolloutHistory.slice(0, 3).map((r) => `${r.id.slice(-6)} ${r.status}${r.auto_aborted ? "(auto)" : ""} ${r.candidate_version}@${r.weight_percent}%`).join(" · ")}
+                                历史：{rolloutHistory.slice(0, 3).map((r) => `${r.id.slice(-6)} ${r.status}${r.auto_promoted ? "(auto)" : r.auto_aborted ? "(auto-abort)" : ""} ${r.candidate_version}@${r.weight_percent}%`).join(" · ")}
                               </div>
                             )}
-                            <div className="text-xs text-slate-400">候选健康为 unhealthy/unreachable 或候选 24h SLA 低于目标时自动中止（actor=system）；灰度期间暂停发布/激活/退役候选版本。</div>
+                            <div className="text-xs text-slate-400">候选健康为 unhealthy/unreachable 或候选 24h SLA 低于目标时自动中止（actor=system）；填写自动晋级秒数后，到期且自动中止条件未触发、候选健康为 healthy、候选调用数达标（声明 SLA 目标时还需可用率达标）会自动提升（actor=system，auto_promoted=true）；灰度期间暂停发布/激活/退役候选版本。</div>
                           </div>
                         </div>
                         <div className="space-y-1.5">
@@ -2766,13 +2844,14 @@ export function OpsView() {
                                   <th className="px-2 py-1 font-normal">租户</th>
                                   <th className="px-2 py-1 font-normal">锁定版本</th>
                                   <th className="px-2 py-1 font-normal">作用域权限</th>
+                                  <th className="px-2 py-1 font-normal">有效期 / 限速</th>
                                   <th className="px-2 py-1 font-normal">状态</th>
                                   <th className="px-2 py-1 font-normal">操作</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {keys.length === 0 && (
-                                  <tr><td colSpan={7} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本/作用域权限。</td></tr>
+                                  <tr><td colSpan={8} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本/作用域权限/有效期/每分钟限速。</td></tr>
                                 )}
                                 {keys.map((k) => (
                                   <tr key={k.key_id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
@@ -2781,7 +2860,11 @@ export function OpsView() {
                                     <td className="px-2 py-1">{k.tenant}</td>
                                     <td className="px-2 py-1 font-mono">{k.pinned_version || "跟随 active"}</td>
                                     <td className="px-2 py-1 font-mono" data-testid={`workload-key-scope-${w.id}-${k.key_id}`}>{keyScopeLabel(k.permissions)}</td>
-                                    <td className="px-2 py-1">{k.active ? "有效" : "已吊销"}</td>
+                                    <td className="px-2 py-1 text-slate-500" data-testid={`workload-key-limits-${w.id}-${k.key_id}`}>
+                                      {k.expires_at ? `${fmtWhen(k.expires_at)} ${k.expired ? "已过期" : "过期"}` : "长期"}
+                                      {" · "}{k.rate_limit_per_minute != null ? `${k.rate_limit_per_minute} 次/分` : "不限速"}
+                                    </td>
+                                    <td className="px-2 py-1">{k.revoked_at != null ? "已吊销" : k.expired ? "已过期" : "有效"}</td>
                                     <td className="px-2 py-1">
                                       {k.active ? (
                                         <button
@@ -2849,6 +2932,26 @@ export function OpsView() {
                                 onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, path_prefixes: e.target.value } }))}
                               />
                             </label>
+                            <label className="text-xs space-y-1 w-28">
+                              <span className="block text-slate-500">有效秒数（可空）</span>
+                              <input
+                                data-testid={`workload-key-expires-${w.id}`}
+                                className={wInputCls}
+                                value={kd.expires_in_secs ?? ""}
+                                placeholder="空=长期"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, expires_in_secs: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1 w-28">
+                              <span className="block text-slate-500">每分钟调用上限</span>
+                              <input
+                                data-testid={`workload-key-rate-${w.id}`}
+                                className={wInputCls}
+                                value={kd.rate_limit_per_minute ?? ""}
+                                placeholder="空=不限"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, rate_limit_per_minute: e.target.value } }))}
+                              />
+                            </label>
                             <button
                               type="submit"
                               data-testid={`workload-key-create-${w.id}`}
@@ -2856,7 +2959,7 @@ export function OpsView() {
                               className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
                             >{workloadMetaBusy === `${w.id}:key-create` ? "签发中…" : "签发凭据"}</button>
                           </form>
-                          <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定/作用域权限以凭据为准；越权入口调用返回 403 KEY_SCOPE_DENIED 并记入拒绝轨迹（不建租约、不计费）。</div>
+                          <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定/作用域权限以凭据为准；越权入口调用返回 403 KEY_SCOPE_DENIED，过期凭据返回 401 CALLER_KEY_EXPIRED（不再阻塞旧版本退役），超过每分钟上限返回 429 KEY_RATE_LIMITED（带 Retry-After，只统计已接受调用）；均记入拒绝轨迹（不建租约、不计费）。</div>
                         </div>
                       </div>
                     )}
@@ -3238,6 +3341,13 @@ export function OpsView() {
                 <span className="ml-auto flex items-center gap-1">
                   <button
                     type="button"
+                    data-testid={`alert-webhook-replay-dead-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => replayAlertWebhookDeadLetters(w.id)}
+                    className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                  >{alertBusy === `replay-dead:${w.id}` ? "批量重放中…" : "重放死信"}</button>
+                  <button
+                    type="button"
                     data-testid={`alert-webhook-test-${w.id}`}
                     disabled={Boolean(alertBusy)}
                     onClick={() => testAlertWebhook(w.id)}
@@ -3257,7 +3367,7 @@ export function OpsView() {
         )}
         {alertDeliveries.length > 0 && (
           <div className="space-y-1" data-testid="alert-deliveries-list">
-            <div className="text-xs font-medium text-slate-500">最近投递（含测试；失败按指数退避自动重试，超限进入死信可手动重放）</div>
+            <div className="text-xs font-medium text-slate-500">最近投递（含测试；失败按指数退避自动重试，超限进入死信可单条或按 Webhook 批量重放，已重放死信不会重复发送）</div>
             {alertDeliveries.map((d) => {
               const state = d.state || (d.status === "delivered" ? "delivered" : "dead_letter");
               const stateLabel = state === "delivered" ? "送达" : state === "retrying" ? "重试中" : state === "superseded" ? "历史尝试" : "死信";

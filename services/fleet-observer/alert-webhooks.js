@@ -702,6 +702,63 @@ export function createAlertNotifier({
     return { ok: true, status: 200, replayed_from: originalJob, delivery };
   }
 
+  // Runtime plane v13: replay every unreplayed dead letter of one webhook
+  // (oldest first, bounded by limit 1..100, default 20). Each item reuses
+  // replayDelivery so payload/signature/replay_of semantics stay identical.
+  // Dead letters that already spawned a replay job are excluded by the store
+  // query, so repeated calls never duplicate sends.
+  async function replayDeadLetters(webhookId, { limit, actor = "service" } = {}) {
+    const wid = String(webhookId || "").trim();
+    let lim = 20;
+    if (limit !== undefined && limit !== null && limit !== "") {
+      const n = Number(limit);
+      if (!Number.isInteger(n) || n < 1 || n > 100) {
+        return { ok: false, status: 400, error: errorBody("INVALID_REPLAY_REQUEST", "limit must be an integer 1..100") };
+      }
+      lim = n;
+    }
+    const hook = store.runtimeAlertWebhookGet(wid);
+    if (!hook || !hook.enabled) {
+      return { ok: false, status: 404, error: errorBody("ALERT_WEBHOOK_NOT_FOUND", `alert webhook not found or disabled: ${wid}`) };
+    }
+    const candidates = store.runtimeAlertDeliveryDeadLetters(wid, lim);
+    const jobs = [];
+    const failures = [];
+    for (const raw of candidates) {
+      const res = await replayDelivery(raw.id, { actor });
+      if (res.ok) {
+        jobs.push({
+          delivery_id: raw.id,
+          replayed_from: res.replayed_from,
+          job_id: res.delivery?.job_id || res.delivery?.id || null,
+          state: res.delivery?.state || null,
+        });
+      } else {
+        failures.push({
+          delivery_id: raw.id,
+          job_id: raw.job_id || raw.id,
+          status: res.status,
+          error: res.error,
+        });
+      }
+    }
+    const t = now();
+    log(`alert webhook ${wid}: batch replay found=${candidates.length} replayed=${jobs.length} failed=${failures.length}`);
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        generated_at: t,
+        webhook_id: wid,
+        found: candidates.length,
+        replayed: jobs.length,
+        failed: failures.length,
+        jobs,
+        failures,
+      },
+    };
+  }
+
   function deliveries({ limit = 50, webhookId = null } = {}) {
     const n = Math.max(1, Math.min(Number(limit) || 50, 500));
     const wid = webhookId ? String(webhookId).trim() : null;
@@ -713,7 +770,7 @@ export function createAlertNotifier({
   }
 
   return {
-    listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, replayDelivery, deliveries,
+    listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, replayDelivery, replayDeadLetters, deliveries,
     collectAlerts, listSilences, createSilence, cancelSilence,
   };
 }

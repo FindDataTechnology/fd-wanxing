@@ -424,6 +424,17 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1" && init.method === "DELETE") {
         return new Response(JSON.stringify({ removed: true, id: "wxwh_1" }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/replay-dead-letters" && init.method === "POST") {
+        const body = init.body ? JSON.parse(init.body) : {};
+        return new Response(JSON.stringify({
+          generated_at: 3, webhook_id: "wxwh_1", found: 2, replayed: 2, failed: 0,
+          jobs: [
+            { delivery_id: "wxad_10", replayed_from: "wxad_10", job_id: "wxad_20", state: "delivered" },
+            { delivery_id: "wxad_11", replayed_from: "wxad_11", job_id: "wxad_21", state: "delivered" },
+          ],
+          failures: [], echo_limit: body.limit ?? null,
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url === "https://obs.internal/api/fleet/v1/alert-deliveries/wxad_1/replay" && init.method === "POST") {
         return new Response(JSON.stringify({
           replayed_from: "wxad_1",
@@ -1975,5 +1986,33 @@ test("runtime plane v12: console gate forwards canary rollout read/start/promote
     await new Promise((res) => srv.close(res));
     packsSrv.closeAllConnections?.();
     await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v13: batch dead-letter replay console forwarding ──
+test("runtime plane v13: console gate forwards alert webhook dead-letter batch replay with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/replay-dead-letters`, { method: "POST" })).status, 401);
+    const res = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/replay-dead-letters`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ limit: 2 }),
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.found, 2);
+    assert.equal(j.replayed, 2);
+    assert.equal(j.echo_limit, 2);
+    const callRec = obsCalls.at(-1);
+    assert.equal(callRec.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/replay-dead-letters");
+    assert.equal(callRec.method, "POST");
+    assert.equal(callRec.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(callRec.body), { limit: 2 });
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
   }
 });

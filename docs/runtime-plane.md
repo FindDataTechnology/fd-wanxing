@@ -282,6 +282,30 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 告警 webhook 事件集合扩为 `budget | managed_infra | workload_health | sla_breach | managed_sla_breach | managed_cost_threshold`（默认订阅仍为 `budget + managed_infra`，新事件须显式订阅）；被管对象 `threshold_status.sla.state=breached` 生成 `managed_sla_breach`（key `managed_sla_breach:<id>`，payload 带 `availability/threshold`），`cost.state=breached` 生成 `managed_cost_threshold`（key `managed_cost_threshold:<id>:<period>`，payload 带 `cost_usd/threshold_usd/period`），复用签名、冷却、重试/死信与静默（静默目标可按对象 id 匹配）。
 - 控制台：登记表单新增可选 SLA/成本阈值与成本周期；对象行展示阈值评估状态；Webhook 事件勾选与静默下拉新增两项；`OpsView` 汇总仍显示 `sla_reported/cost_reported`。契约错误码与字段见 `contracts/wanxing-runtime.v1.json`（`rollout`、`alert_delivery` 新字段、`VERSION_IN_ROLLOUT / INVALID_ROLLOUT / ROLLOUT_ACTIVE / ROLLOUT_NOT_ACTIVE / ROLLOUT_SAME_VERSION / ALERT_DELIVERY_NOT_FOUND / ALERT_DELIVERY_NOT_REPLAYABLE / ALERT_DELIVERY_RETRY_PENDING`）。
 
+### 2.12 灰度自动晋级、调用方凭据过期与按 key 限速、死信批量重放（v13）
+
+**灰度自动晋级（auto-promote，能力 `workloads`）**
+
+- `POST /api/fleet/v1/workloads/:id/rollout` 新增可选策略字段：`auto_promote_after_secs`（整数 30..86400）与 `auto_promote_min_calls`（整数 0..100000，默认 1；提供时必须同时提供 `auto_promote_after_secs`，否则 `400 INVALID_ROLLOUT`）。未提供 `auto_promote_after_secs` 时行为与 v12 完全一致。
+- `runtime_workload_rollouts` 新增列 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`（PG 幂等 `ADD COLUMN IF NOT EXISTS`，SQLite `CREATE TABLE` + `PRAGMA table_info` 迁移）。rollout 视图新增 `auto_promote`（未配置为 `null`，配置后 `{after_secs, min_calls, due_at}`）与 `auto_promoted` 布尔值。
+- 评估仍在入口调用后与健康探测后（`evaluateRollout`，含每 60s 的定时 health probe）执行，**先判自动回滚**：任何自动中止条件成立时仍按 v12 规则中止，不会晋级。无中止条件且到达 `due_at`（`started_at + after_secs*1000`）时，只有以下条件全部满足才自动提升：候选健康 `candidate_health.status === "healthy"`；候选近 24h 已接受调用数达到所需下限（声明数值 `sla_target` 时下限为 `max(1, min_calls)`，未声明时为 `min_calls`）；声明了 `sla_target` 时还要求候选 24h `availability >= sla_target`。任一条件不满足保持 active，不写审计；不推断 SLA 或健康。
+- 自动晋级走与手动 promote 相同的 active_version 切换（稳定版本留在历史中可回滚），结束 rollout `status=promoted / auto_promoted=true / ended_by=system`，写 `rollout_promoted` 审计（`actor=system`，reason 以 `auto (<source>):` 开头）。手动 promote 的 `auto_promoted=false`。
+- 控制台 `OpsView` 灰度表单新增「自动晋级秒数」「最少候选调用」输入；活动灰度显示策略与到期时间（`workload-rollout-auto-*`），历史列表用 `(auto)` 标注自动晋级、`(auto-abort)` 标注自动回滚。
+
+**调用方凭据过期与按 key 速率限制（能力 `workloads`）**
+
+- `runtime_workload_keys` 新增列 `expires_at`（epoch ms，可空）与 `rate_limit_per_minute`（整数，可空）；PG 幂等 `ADD COLUMN IF NOT EXISTS` 与 SQLite 迁移同步。`POST .../keys` 新增可选字段 `expires_at`（必须为未来时间且不晚于 2100-01-01，否则 `400 INVALID_KEY_REQUEST`）与 `rate_limit_per_minute`（整数 1..100000）。key 视图新增 `expires_at / expired / rate_limit_per_minute`；`active` 仅当未吊销且未过期时为 true；过期凭据不再阻塞旧版本退役或 `VERSION_PINNED` 检查（`activeKeysPinned`）。
+- 入口鉴权：过期 key 返回 `401 CALLER_KEY_EXPIRED`（响应 error 带 `expired_at`），写入拒绝轨迹（`caller_kind=workload-key`、保留 `key_id`、`error_code=CALLER_KEY_EXPIRED`），不建租约、不计费。
+- 按 key 限速：对配置了 `rate_limit_per_minute` 的凭据，在入口鉴权/版本解析通过后、建租约之前统计该 key 最近 60s 的已接受调用（`outcome != 'rejected'`，含 pending/ok/failed，新增索引 `(key_id, started_at)`）；达到上限返回 `429 KEY_RATE_LIMITED` 与 `Retry-After`（按窗口内最早一次已接受调用计算秒数，向上取整且至少 1s），error details 带 `key_id / limit_per_minute / retry_after_secs`，写拒绝轨迹（不消耗配额、不建租约、不计费）。平台服务凭据不受 key 限速影响。
+- 控制台 `OpsView` 凭据表新增「有效期 / 限速」列（`workload-key-limits-*`）与状态「有效 / 已过期 / 已吊销」，签发表单新增「有效秒数」「每分钟调用上限」，签发结果与说明同步展示 `CALLER_KEY_EXPIRED`/`KEY_RATE_LIMITED`。
+
+**死信批量重放（能力 `alert_webhooks`）**
+
+- `POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters`（service credential；控制台转发 `POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters`）请求体可选 `{limit}`（整数 1..100，默认 20；非法 `400 INVALID_REPLAY_REQUEST`）。webhook 不存在或禁用 → `404 ALERT_WEBHOOK_NOT_FOUND`。
+- 选出该 webhook 未重放的死信行（含旧版无重试调度 failed 行；排除 `scheduled` 重试中与 `superseded` 历史尝试），按 `attempted_at ASC, id ASC` 最早优先，最多 `limit` 条；已经存在 `replay_of = 原 job` 的投递行视为已重放并跳过，因此重复调用不会重复发送。
+- 每条复用单条 `replayDelivery` 语义（新 job id、重新签名、`replay_of` 追溯、首投失败照常进入重试阶梯）；返回 `{generated_at, webhook_id, found, replayed, failed, jobs:[{delivery_id, replayed_from, job_id, state}], failures:[]}`。
+- 控制台 `OpsView` 每个 Webhook 行新增「重放死信」按钮（`alert-webhook-replay-dead-*`），调用后提示发现/成功/失败数量并刷新投递列表。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -310,7 +334,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`；v13 增 `expires_at / rate_limit_per_minute`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布；v13 增 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -342,3 +366,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-alert-delivery-retry` | 告警投递失败按 60s/120s/240s 退避重试最多 4 次后进死信，每次尝试留痕 attempt/job/状态，dispatch 摘要含 retried/retry_delivered/retry_failed/dead_lettered；死信可手动重放生成新 job 并带 replay_of/replayed_from，已送达与重试中 409；控制台 OpsView 显示送达/重试中/死信并可手动重放 | 本文件 §2.11；`scripts/test-runtime-v12.mjs`；`test-wanxing-console.mjs`；`OpsView` 投递记录；生产实测见 change tasks |
 | `us-wx-canary-rollout` | 灰度发布支持按 tenant+holder 哈希稳定权重分流、响应头标注 stable/candidate、pin/显式版本绕过；支持提升与中止并写审计；活动期间禁止发布/激活/退役候选；候选健康劣化或候选 24h SLA 低于 sla_target 自动回滚（actor=system），未声明 sla_target 不推断；控制台面板可读可控 | 本文件 §2.11；`scripts/test-runtime-v12.mjs`；`test-wanxing-console.mjs`；`OpsView` 灰度面板；生产实测见 change tasks |
 | `us-wx-managed-infra-thresholds` | 被管对象可声明 SLA/成本阈值（rev 4），仅「已声明 + 读数 ok + 字段合法」才判定 breach，no_data/周期不匹配/未声明不告警；breach 生成 managed_sla_breach / managed_cost_threshold 事件复用签名/冷却/重试/静默；控制台与契约可见阈值与 threshold_status | 本文件 §2.11；`docs/managed-infra-plane.md`；`scripts/test-runtime-v12.mjs`；`OpsView` 阈值表单/读数；生产实测见 change tasks |
+| `us-wx-rollout-auto-promote` | 灰度可在启动时声明到期自动晋级策略（30..86400s + 最少候选调用），到期且自动回滚条件未触发、候选健康 healthy、候选调用数达标（声明 SLA 目标时可用率亦达标）才自动提升，actor=system、auto_promoted=true，未达标保持灰度不误晋级；控制台可配可见 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 灰度自动晋级；生产实测见 change tasks |
+| `us-wx-caller-key-lifecycle` | 调用方凭据可设过期时间与每分钟调用上限；过期 key 401 CALLER_KEY_EXPIRED 记拒绝轨迹且不再阻塞旧版本退役；超限 429 KEY_RATE_LIMITED + Retry-After 不建租约不计费，拒绝不消耗配额，窗口滑出后恢复；控制台可配可见 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据有效期/限速；生产实测见 change tasks |
+| `us-wx-alert-dead-letter-batch-replay` | 按 Webhook 批量重放未重放死信（最早优先、limit 1..100 默认 20），跳过已重放死信避免重复发送，条目复用单条重放签名/replay_of/重试阶梯；控制台按钮可见并汇总结果 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 重放死信；生产实测见 change tasks |

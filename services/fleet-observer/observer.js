@@ -1325,11 +1325,19 @@ export function createObserver({
   const entryHandler = (req, res) => {
     const credential = workloadPlane.resolveEntryCredential(req, req.params.id, { platformToken: ingestToken });
     if (!credential.ok) {
-      workloadPlane.recordEntryRejection(req, { httpStatus: credential.status, errorCode: credential.errorCode });
+      workloadPlane.recordEntryRejection(req, { httpStatus: credential.status, errorCode: credential.errorCode, credential });
       const message = credential.errorCode === "INVALID_CALLER_KEY"
         ? "workload credential is invalid, revoked, or belongs to another workload"
-        : "fleet service credential required";
-      res.status(credential.status).json({ error: { code: credential.errorCode, message } });
+        : credential.errorCode === "CALLER_KEY_EXPIRED"
+          ? "workload caller key has expired"
+          : "fleet service credential required";
+      res.status(credential.status).json({
+        error: {
+          code: credential.errorCode,
+          message,
+          ...(credential.errorCode === "CALLER_KEY_EXPIRED" ? { expired_at: credential.expiredAt ?? null } : {}),
+        },
+      });
       return;
     }
     if (!workloadPlane.capabilityEnabled("workloads")) {
@@ -1414,6 +1422,19 @@ export function createObserver({
       const result = await alertNotifier.replayDelivery(req.params.id, { actor: actorFrom(req) });
       if (!result.ok) return res.status(result.status).json(result.error);
       res.json({ replayed_from: result.replayed_from, delivery: result.delivery });
+    } catch (e) {
+      res.status(500).json({ error: { code: "ALERT_DISPATCH_FAILED", message: String(e?.message ?? e) } });
+    }
+  });
+
+  // v13: batch replay unreplayed dead letters for one webhook (oldest first,
+  // bounded by limit 1..100, default 20; rows already replayed are skipped).
+  app.post("/api/fleet/v1/alert-webhooks/:id/replay-dead-letters", capGate("alert_webhooks"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const result = await alertNotifier.replayDeadLetters(req.params.id, { limit: req.body?.limit, actor: actorFrom(req) });
+      if (!result.ok) return res.status(result.status).json(result.error);
+      res.json(result.body);
     } catch (e) {
       res.status(500).json({ error: { code: "ALERT_DISPATCH_FAILED", message: String(e?.message ?? e) } });
     }
