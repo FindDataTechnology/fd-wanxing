@@ -358,6 +358,15 @@ test("runtime plane v7: daily budget caps spend with 429 WORKLOAD_BUDGET_EXCEEDE
     assert.equal(board.status, 200);
     assert.equal(board.json.workloads.summary.budgets_configured, 1);
     assert.equal(board.json.workloads.summary.admission_allowlist, 0);
+
+    // Retired workloads no longer serve, so their leftover guard config must not inflate the board counters.
+    const retired = await call(h.base, "POST", "/api/fleet/v1/workloads/wx-v7-budget/retire", { reason: "v7 smoke cleanup" });
+    assert.equal(retired.status, 200, retired.text);
+    const boardAfterRetire = await call(h.base, "GET", "/api/fleet/v1/board");
+    assert.equal(boardAfterRetire.status, 200);
+    assert.equal(boardAfterRetire.json.workloads.summary.budgets_configured, 0);
+    assert.equal(boardAfterRetire.json.workloads.summary.budgets_exceeded, 0);
+    assert.equal(boardAfterRetire.json.workloads.summary.admission_allowlist, 0);
   } finally {
     await h.close();
     await up.close();

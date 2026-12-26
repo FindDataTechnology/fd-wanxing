@@ -638,9 +638,11 @@ export function createWorkloadPlane({
       out.calls_ok += v.usage.calls_ok;
       out.calls_failed += v.usage.calls_failed;
       out.calls_rejected += v.usage.calls_rejected ?? 0;
-      if (v.admission?.mode === "allowlist") out.admission_allowlist += 1;
-      if (v.budget?.configured) out.budgets_configured += 1;
-      if (v.budget?.exceeded) out.budgets_exceeded += 1;
+      if (v.status !== "retired") {
+        if (v.admission?.mode === "allowlist") out.admission_allowlist += 1;
+        if (v.budget?.configured) out.budgets_configured += 1;
+        if (v.budget?.exceeded) out.budgets_exceeded += 1;
+      }
     }
     return out;
   }

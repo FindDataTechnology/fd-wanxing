@@ -1177,15 +1177,15 @@
                 },
                 "admission_allowlist": {
                   "type": "number",
-                  "description": "Runtime plane v7: workloads with an allowlist admission policy configured."
+                  "description": "Runtime plane v7: non-retired workloads with an allowlist admission policy configured."
                 },
                 "budgets_configured": {
                   "type": "number",
-                  "description": "Runtime plane v7: workloads with a spend budget configured."
+                  "description": "Runtime plane v7: non-retired workloads with a spend budget configured."
                 },
                 "budgets_exceeded": {
                   "type": "number",
-                  "description": "Runtime plane v7: priced workloads whose next call would exceed the configured budget."
+                  "description": "Runtime plane v7: non-retired priced workloads whose next call would exceed the configured budget."
                 }
               }
             },
