@@ -45,18 +45,27 @@
     "version_publish": "POST /api/fleet/v1/workloads/:id/versions {version, entry_url}",
     "version_retire": "POST /api/fleet/v1/workloads/:id/versions/:version/retire",
     "keys_list": "GET /api/fleet/v1/workloads/:id/keys",
-    "key_create": "POST /api/fleet/v1/workloads/:id/keys {label, tenant?, pinned_version?}",
+    "key_create": "POST /api/fleet/v1/workloads/:id/keys {label, tenant?, pinned_version?, permissions?: {methods?: string[], path_prefixes?: string[]}}",
     "key_revoke": "POST /api/fleet/v1/workloads/:id/keys/:keyId/revoke",
     "console_version_publish": "POST /api/wanxing/v1/console/workloads/:id/versions (console gate)",
     "console_version_retire": "POST /api/wanxing/v1/console/workloads/:id/versions/:version/retire (console gate)",
     "console_key_create": "POST /api/wanxing/v1/console/workloads/:id/keys (console gate)",
     "console_key_revoke": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke (console gate)",
     "admission_set": "POST /api/fleet/v1/workloads/:id/admission {mode: \"open\"|\"allowlist\", allowed_tenants?: string[]}",
-    "budget_set": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period: \"daily\"|\"monthly\"}",
+    "budget_set": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period: \"daily\"|\"monthly\", alert_percent?}",
     "budget_clear": "POST /api/fleet/v1/workloads/:id/budget/clear",
     "console_admission_set": "POST /api/wanxing/v1/console/workloads/:id/admission (console gate)",
     "console_budget_set": "POST /api/wanxing/v1/console/workloads/:id/budget (console gate)",
-    "console_budget_clear": "POST /api/wanxing/v1/console/workloads/:id/budget/clear (console gate)"
+    "console_budget_clear": "POST /api/wanxing/v1/console/workloads/:id/budget/clear (console gate)",
+    "tenant_budgets_list": "GET /api/fleet/v1/tenant-budgets",
+    "tenant_budget_get": "GET /api/fleet/v1/tenants/:tenant/budget",
+    "tenant_budget_set": "PUT /api/fleet/v1/tenants/:tenant/budget {limit_usd, period: \"daily\"|\"monthly\", alert_percent?}",
+    "tenant_budget_clear": "POST /api/fleet/v1/tenants/:tenant/budget/clear",
+    "budget_alerts": "GET /api/fleet/v1/budget-alerts",
+    "console_tenant_budget_set": "POST /api/wanxing/v1/console/tenants/:tenant/budget (console gate)",
+    "console_tenant_budget_clear": "POST /api/wanxing/v1/console/tenants/:tenant/budget/clear (console gate)",
+    "console_managed_infra_register": "POST /api/wanxing/v1/console/managed-infra (console gate; re-post same id re-points endpoints)",
+    "console_managed_infra_probe": "POST /api/wanxing/v1/console/managed-infra/:id/probe (console gate)"
   },
   "declaration": {
     "required": [
@@ -309,7 +318,9 @@
     "CALLER_NOT_ALLOWED",
     "INVALID_ADMISSION",
     "INVALID_BUDGET",
-    "WORKLOAD_BUDGET_EXCEEDED"
+    "WORKLOAD_BUDGET_EXCEEDED",
+    "TENANT_BUDGET_EXCEEDED",
+    "KEY_SCOPE_DENIED"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -348,12 +359,19 @@
         "created_at",
         "created_by",
         "revoked_at",
-        "active"
+        "active",
+        "permissions"
       ],
       "issue_response": "the create response additionally carries key (raw wxk_... secret) exactly once; list/detail never returns the raw key or hash",
       "entry_auth": "Authorization: Bearer <platform ingest token> OR Authorization: Bearer wxk_...; a workload key is scoped to one workload and binds caller=label, tenant and optional pinned version. An invalid/revoked/foreign workload key -> 401 INVALID_CALLER_KEY (recorded as rejected with caller_kind=invalid-key)",
       "platform_version_select": "platform-token calls may pass x-wanxing-version: <version> per call; default is the workload active_version; unknown -> 404 VERSION_NOT_FOUND, retired -> 410 VERSION_RETIRED, bad format -> 400 INVALID_VERSION",
-      "upstream_headers": "entry forwards x-wanxing-version and returns X-Wanxing-Version alongside X-Wanxing-Workload/X-Wanxing-Lease-Id/X-Wanxing-Invocation-Id"
+      "upstream_headers": "entry forwards x-wanxing-version and returns X-Wanxing-Version alongside X-Wanxing-Workload/X-Wanxing-Lease-Id/X-Wanxing-Invocation-Id",
+      "permissions": {
+        "request": "optional permissions {methods?: HTTP method[], path_prefixes?: string[]} at issue time; omitted/{} = unrestricted; methods normalize to uppercase from GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS; path_prefixes are absolute paths (at most 20, no query/fragment/..); normalized view {restricted, methods: array|null, path_prefixes: array|null}",
+        "view": "key views always carry permissions; legacy keys report {restricted:false, methods:null, path_prefixes:null}",
+        "enforcement": "on the entry path a workload-key whose scope disallows the request method or path -> 403 KEY_SCOPE_DENIED, recorded as rejected (outcome=rejected, error_code=KEY_SCOPE_DENIED), no lease, no metering, no cost; error carries method, path, allowed_methods, allowed_path_prefixes. Platform-token calls are never scope-limited. Path prefix /a matches /a and /a/... but not /ab.",
+        "validation": "malformed permissions -> 400 INVALID_KEY_REQUEST with details[]"
+      }
     },
     "caller_kinds": [
       "platform",
@@ -504,7 +522,7 @@
       "audit": "each change writes a workload event action=admission_updated with actor and allowlist summary"
     },
     "budget": {
-      "request": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period}; period=daily|monthly in UTC calendar windows; limit_usd must be > 0 and >= unit_price_usd; requires unit_price_usd > 0",
+      "request": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period, alert_percent?}; period=daily|monthly in UTC calendar windows; limit_usd must be > 0 and >= unit_price_usd; requires unit_price_usd > 0; alert_percent (1..100, default 80; preserved on update when omitted)",
       "clear": "POST /api/fleet/v1/workloads/:id/budget/clear removes the cap and writes event action=budget_cleared",
       "view_fields": [
         "workload_id",
@@ -522,6 +540,8 @@
         "period_end",
         "resets_at",
         "exceeded",
+        "alert_percent",
+        "alert",
         "updated_at",
         "updated_by",
         "source"
@@ -529,8 +549,39 @@
       "accounting": "spent_usd counts accepted invocations (outcome != 'rejected', including pending/ok/failed) started in the current UTC period at the workload's current unit_price_usd, rounded to 6 decimals; rejected calls never consume budget.",
       "enforcement": "before creating a lease, if spent_usd + unit_price_usd > limit_usd then 429 WORKLOAD_BUDGET_EXCEEDED + Retry-After seconds until resets_at; the error carries period, limit_usd, spent_usd, unit_price_usd, calls_in_period, period_start, period_end, resets_at, retry_after_sec. The entry path records a rejected trace entry; no lease, no metering, no bill.",
       "audit": "each change writes a workload event action=budget_set with actor and period/limit summary",
-      "redeclare_guard": "a workload with a configured budget cannot be redeclared without a positive unit_price_usd (400 INVALID_DECLARATION)"
+      "redeclare_guard": "a workload with a configured budget cannot be redeclared without a positive unit_price_usd (400 INVALID_DECLARATION)",
+      "alert": "alert = {level: none|unknown|ok|warning|exceeded, threshold_percent, percent_used}; none when not configured, unknown when configured but unpriced, exceeded when the next priced call would exceed the limit, warning when percent_used >= threshold_percent."
     },
-    "capability": "admission_budgets (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on write routes and skip enforcement; view fields remain present)"
+    "capability": "admission_budgets (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on write routes and skip enforcement; view fields remain present)",
+    "tenant_budget": {
+      "request": "PUT /api/fleet/v1/tenants/:tenant/budget {limit_usd, period, alert_percent?}; clear with POST /api/fleet/v1/tenants/:tenant/budget/clear; list with GET /api/fleet/v1/tenant-budgets; read with GET /api/fleet/v1/tenants/:tenant/budget",
+      "view_fields": [
+        "tenant",
+        "configured",
+        "period",
+        "limit_usd",
+        "alert_percent",
+        "calls_in_period",
+        "spent_usd",
+        "remaining_usd",
+        "period_start",
+        "period_end",
+        "resets_at",
+        "exceeded",
+        "alert",
+        "by_workload",
+        "updated_at",
+        "updated_by",
+        "source"
+      ],
+      "accounting": "spent_usd sums accepted (outcome != 'rejected') invocations of the tenant in the current UTC period, grouped by workload and priced at each workload's CURRENT positive unit_price_usd; unpriced workloads contribute 0 and are not blocked; rejected calls never consume budget.",
+      "enforcement": "in acquireLease, after the workload budget: for a priced workload, if tenant spent_usd + unit_price_usd > limit_usd -> 429 TENANT_BUDGET_EXCEEDED + Retry-After seconds until resets_at; error carries tenant, workload_id, period, limit_usd, spent_usd, unit_price_usd, projected_usd, calls_in_period, period_start, period_end, resets_at, retry_after_sec, alert_percent. No lease; on the entry path a rejected trace is recorded and no budget is consumed.",
+      "exceeded": "tenant budget view exceeded=true when spent_usd >= limit_usd (no room for another priced call); alert level then exceeded."
+    },
+    "alerts": {
+      "endpoint": "GET /api/fleet/v1/budget-alerts",
+      "shape": "{generated_at, alerts:[{scope: workload|tenant, id, display_name, tenant, level: warning|exceeded, period, limit_usd, spent_usd, remaining_usd, percent_used, threshold_percent, resets_at, updated_at}], summary:{total, warning, exceeded}}",
+      "honesty": "only configured budgets that crossed the threshold or are exceeded are listed; no configured budgets => alerts=[] and zero summary (never fabricated alerts). Retired workloads are excluded from workload alerts."
+    }
   }
 }

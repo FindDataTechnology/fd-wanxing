@@ -59,6 +59,10 @@ export const PLAYGROUND_METHODS = ["GET", "POST"];
 export const ADMISSION_MODES = ["open", "allowlist"];
 export const BUDGET_PERIODS = ["daily", "monthly"];
 export const BUDGET_MAX_LIMIT_USD = 1_000_000_000;
+export const BUDGET_ALERT_LEVELS = ["none", "ok", "warning", "exceeded", "unknown"];
+export const DEFAULT_ALERT_PERCENT = 80;
+export const KEY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+export const KEY_SCOPE_MAX_PREFIXES = 20;
 const BUDGET_EPSILON = 1e-9;
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -261,6 +265,109 @@ function periodWindow(period, t) {
   return { start, end };
 }
 
+// Runtime plane v8: caller-key permission scopes. Absent/empty permissions
+// mean "unrestricted" (legacy keys unchanged). A configured scope narrows the
+// key to an explicit method allowlist and/or path-prefix allowlist on entry.
+function normalizeKeyPermissions(raw) {
+  if (raw === undefined || raw === null) return { ok: true, value: {} };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, errors: ["permissions must be an object"] };
+  }
+  const errors = [];
+  for (const k of Object.keys(raw)) {
+    if (k !== "methods" && k !== "path_prefixes") errors.push(`permissions.${k} is not supported`);
+  }
+  const out = {};
+  if (raw.methods !== undefined && raw.methods !== null) {
+    if (!Array.isArray(raw.methods) || raw.methods.length === 0) {
+      errors.push("permissions.methods must be a non-empty array");
+    } else {
+      const methods = [];
+      for (const rawMethod of raw.methods) {
+        if (typeof rawMethod !== "string") {
+          errors.push("permissions.methods entries must be strings");
+          continue;
+        }
+        const m = rawMethod.trim().toUpperCase();
+        if (!KEY_METHODS.includes(m)) errors.push(`permissions.methods entry "${String(rawMethod).slice(0, 20)}" is not a supported HTTP method`);
+        else if (!methods.includes(m)) methods.push(m);
+      }
+      if (methods.length && !errors.some((e) => e.startsWith("permissions.methods entry"))) out.methods = methods;
+    }
+  }
+  if (raw.path_prefixes !== undefined && raw.path_prefixes !== null) {
+    if (!Array.isArray(raw.path_prefixes) || raw.path_prefixes.length === 0) {
+      errors.push("permissions.path_prefixes must be a non-empty array");
+    } else if (raw.path_prefixes.length > KEY_SCOPE_MAX_PREFIXES) {
+      errors.push(`permissions.path_prefixes supports at most ${KEY_SCOPE_MAX_PREFIXES} prefixes`);
+    } else {
+      const prefixes = [];
+      for (const rawPrefix of raw.path_prefixes) {
+        if (typeof rawPrefix !== "string") {
+          errors.push("permissions.path_prefixes entries must be strings");
+          continue;
+        }
+        let pref = rawPrefix.trim();
+        if (!pref.startsWith("/") || pref.startsWith("//") || pref.length > 200 || /[\s?#]/.test(pref) || pref.split("/").includes("..")) {
+          errors.push(`permissions.path_prefixes entry "${String(rawPrefix).slice(0, 40)}" must be an absolute path prefix (no query, fragment, whitespace or ..)`);
+          continue;
+        }
+        if (pref.length > 1) pref = pref.replace(/\/+$/, "");
+        if (!pref) pref = "/";
+        if (!prefixes.includes(pref)) prefixes.push(pref);
+      }
+      if (prefixes.length) out.path_prefixes = prefixes;
+    }
+  }
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, value: out };
+}
+
+function permissionView(perms) {
+  const p = perms && typeof perms === "object" && !Array.isArray(perms) ? perms : {};
+  const methods = Array.isArray(p.methods) && p.methods.length ? p.methods.map(String) : null;
+  const prefixes = Array.isArray(p.path_prefixes) && p.path_prefixes.length ? p.path_prefixes.map(String) : null;
+  return { restricted: Boolean(methods || prefixes), methods, path_prefixes: prefixes };
+}
+
+function entryPathOf(req) {
+  const sub = req?.params?.[0];
+  if (typeof sub === "string") return `/${sub.replace(/^\/+/, "")}`;
+  return "/";
+}
+
+function keyScopeDenied(credential, req) {
+  if (credential?.kind !== "workload-key") return null;
+  const perms = permissionView(credential.permissions);
+  if (!perms.restricted) return null;
+  const method = String(req?.method || "GET").toUpperCase();
+  const path = entryPathOf(req);
+  const methodOk = !perms.methods || perms.methods.includes(method);
+  const pathOk = !perms.path_prefixes || perms.path_prefixes.some(
+    (pre) => pre === "/" || path === pre || path.startsWith(`${pre}/`),
+  );
+  if (methodOk && pathOk) return null;
+  return {
+    ok: false, status: 403,
+    error: errorBody("KEY_SCOPE_DENIED", "caller key permissions do not allow this request", {
+      method, path, allowed_methods: perms.methods, allowed_path_prefixes: perms.path_prefixes,
+    }),
+  };
+}
+
+// v8 budget alert level: none (not configured) / unknown (configured but
+// unpriced, so spend cannot be computed) / exceeded / warning / ok.
+function budgetAlertView({ configured, enforceable, spentUsd, limitUsd, alertPercent, exceeded }) {
+  if (!configured) return { level: "none", threshold_percent: null, percent_used: null };
+  const threshold = alertPercent == null ? DEFAULT_ALERT_PERCENT : Number(alertPercent);
+  if (!enforceable || spentUsd == null || !(limitUsd > 0)) {
+    return { level: "unknown", threshold_percent: threshold, percent_used: null };
+  }
+  const percentUsed = round4((spentUsd / limitUsd) * 100);
+  const level = exceeded ? "exceeded" : (percentUsed >= threshold ? "warning" : "ok");
+  return { level, threshold_percent: threshold, percent_used: percentUsed };
+}
+
 export const DEFAULT_MIGRATION_ADVICE = "该服务已下架，请迁移到目录中的替代服务，或联系服务提供方获取迁移方案。";
 
 function listingOf(row) {
@@ -364,7 +471,7 @@ export function createWorkloadPlane({
           "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
-        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "created_at", "created_by", "revoked_at", "active"],
+        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
       },
@@ -379,6 +486,8 @@ export function createWorkloadPlane({
         actions: WORKLOAD_ACTIONS,
         admission_mode: ADMISSION_MODES,
         budget_period: BUDGET_PERIODS,
+        budget_alert_level: BUDGET_ALERT_LEVELS,
+        key_methods: KEY_METHODS,
       },
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
@@ -391,6 +500,7 @@ export function createWorkloadPlane({
         "CATALOG_WORKLOAD_NOT_FOUND", "INVALID_RETIREMENT",
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
         "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
+        "TENANT_BUDGET_EXCEEDED", "KEY_SCOPE_DENIED",
       ],
       generated_at: now(),
     };
@@ -447,6 +557,8 @@ export function createWorkloadPlane({
         period_end: null,
         resets_at: null,
         exceeded: false,
+        alert_percent: null,
+        alert: { level: "none", threshold_percent: null, percent_used: null },
         updated_at: null,
         updated_by: "",
         source: "none",
@@ -473,6 +585,11 @@ export function createWorkloadPlane({
       period_end: w.end,
       resets_at: w.end,
       exceeded,
+      alert_percent: b.alert_percent ?? DEFAULT_ALERT_PERCENT,
+      alert: budgetAlertView({
+        configured: true, enforceable: priced, spentUsd: spent, limitUsd: b.limit_usd,
+        alertPercent: b.alert_percent, exceeded,
+      }),
       updated_at: b.updated_at,
       updated_by: b.updated_by ?? "",
       source: "configured",
@@ -683,6 +800,7 @@ export function createWorkloadPlane({
       key_prefix: k.key_prefix,
       tenant: k.tenant,
       pinned_version: k.pinned_version ?? null,
+      permissions: permissionView(k.permissions),
       created_at: k.created_at,
       created_by: k.created_by ?? "",
       revoked_at: k.revoked_at ?? null,
@@ -896,7 +1014,7 @@ export function createWorkloadPlane({
     }
     const errors = [];
     for (const k of Object.keys(input)) {
-      if (!["label", "tenant", "pinned_version"].includes(k)) errors.push(`unsupported field "${k}"`);
+      if (!["label", "tenant", "pinned_version", "permissions"].includes(k)) errors.push(`unsupported field "${k}"`);
     }
     const label = typeof input.label === "string" ? input.label.trim() : "";
     if (!label || !LABEL_RE.test(label)) errors.push("label must be a non-empty string (<=100 chars, no control characters)");
@@ -916,6 +1034,12 @@ export function createWorkloadPlane({
         pinnedVersion = input.pinned_version.trim();
       }
     }
+    let permissions = {};
+    if (input.permissions !== undefined) {
+      const parsed = normalizeKeyPermissions(input.permissions);
+      if (!parsed.ok) errors.push(...parsed.errors);
+      else permissions = parsed.value;
+    }
     if (errors.length) {
       return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key request", { details: errors }) };
     }
@@ -933,13 +1057,18 @@ export function createWorkloadPlane({
       key_hash: sha256Hex(secret),
       tenant,
       pinned_version: pinnedVersion,
+      permissions,
       created_at: t,
       created_by: String(actor || "service").slice(0, 200),
     });
+    const pv = permissionView(permissions);
+    const scopeNote = pv.restricted
+      ? ` scoped ${pv.methods ? pv.methods.join(",") : "ANY"} ${pv.path_prefixes ? pv.path_prefixes.join(",") : "/*"}`
+      : "";
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "key_created",
       actor: String(actor || "service").slice(0, 200),
-      reason: `issued caller key ${label} (${key.key_prefix})${pinnedVersion ? ` pinned ${pinnedVersion}` : ""}`, at: t,
+      reason: `issued caller key ${label} (${key.key_prefix})${pinnedVersion ? ` pinned ${pinnedVersion}` : ""}${scopeNote}`, at: t,
     });
     return { ok: true, status: 201, key: { ...keyView(key), key: secret } };
   }
@@ -989,6 +1118,7 @@ export function createWorkloadPlane({
       return {
         ok: true, kind: "workload-key", label: key.label, tenant: key.tenant,
         pinnedVersion: key.pinned_version || null, keyId: key.key_id,
+        permissions: key.permissions ?? {},
         requestedVersion: key.pinned_version || headerVersion || null,
       };
     }
@@ -1628,7 +1758,7 @@ export function createWorkloadPlane({
     }
     const errors = [];
     for (const k of Object.keys(input)) {
-      if (k !== "limit_usd" && k !== "period") errors.push(`unsupported field "${k}"`);
+      if (k !== "limit_usd" && k !== "period" && k !== "alert_percent") errors.push(`unsupported field "${k}"`);
     }
     const limitRaw = input.limit_usd;
     let limitUsd = null;
@@ -1642,6 +1772,15 @@ export function createWorkloadPlane({
     }
     const period = typeof input.period === "string" ? input.period.trim() : "";
     if (!BUDGET_PERIODS.includes(period)) errors.push(`period must be one of: ${BUDGET_PERIODS.join(", ")}`);
+    const existingBudget = store.runtimeWorkloadBudgetGet(workloadId);
+    let alertPercent = existingBudget?.alert_percent ?? DEFAULT_ALERT_PERCENT;
+    if (input.alert_percent !== undefined) {
+      if (typeof input.alert_percent !== "number" || !Number.isFinite(input.alert_percent) || input.alert_percent < 1 || input.alert_percent > 100) {
+        errors.push("alert_percent must be a number between 1 and 100");
+      } else {
+        alertPercent = round4(input.alert_percent);
+      }
+    }
     if (errors.length) {
       return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "spend budget rejected", { details: errors }) };
     }
@@ -1665,11 +1804,11 @@ export function createWorkloadPlane({
     const t = now();
     const actorStr = String(actor || "service").slice(0, 200);
     store.runtimeWorkloadBudgetSet({
-      workload_id: workloadId, limit_usd: limitUsd, period, updated_by: actorStr,
+      workload_id: workloadId, limit_usd: limitUsd, period, alert_percent: alertPercent, updated_by: actorStr,
     }, t);
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "budget_set", actor: actorStr,
-      reason: `${period} budget $${limitUsd}`, at: t,
+      reason: `${period} budget $${limitUsd} (alert >= ${alertPercent}%)`, at: t,
     });
     const updated = store.runtimeWorkloadGet(workloadId);
     return { ok: true, status: 200, budget: budgetView(updated, t), workload: viewOf(updated, { events: true }) };
@@ -1692,6 +1831,232 @@ export function createWorkloadPlane({
     }
     const updated = store.runtimeWorkloadGet(workloadId);
     return { ok: true, status: 200, changed: removed, budget: budgetView(updated, t), workload: viewOf(updated, { events: true }) };
+  }
+
+  // ── Tenant spend budget + budget alerts (Runtime Plane v8) ─────────────────
+  // A tenant budget caps the aggregate spend across every workload of the
+  // tenant in the current UTC window, priced at each workload's CURRENT
+  // unit_price_usd for accepted (non-rejected) calls. Unpriced workloads have
+  // no cost and neither consume nor are blocked by a spend budget. Rejected
+  // calls never count toward spend.
+  function tenantSpendDetail(tenant, sinceMs, untilMs) {
+    const rows = store.runtimeTenantAcceptedByWorkload(tenant, sinceMs, untilMs);
+    let calls = 0;
+    let spent = 0;
+    const byWorkload = [];
+    for (const r of rows) {
+      const w = store.runtimeWorkloadGet(r.workload_id);
+      const price = w && typeof w.unit_price_usd === "number" && Number.isFinite(w.unit_price_usd) && w.unit_price_usd > 0 ? w.unit_price_usd : null;
+      const amount = price == null ? 0 : round6(r.calls * price);
+      calls += r.calls;
+      spent = round6(spent + amount);
+      byWorkload.push({
+        workload_id: r.workload_id,
+        display_name: w?.display_name ?? r.workload_id,
+        calls: r.calls,
+        priced: price != null,
+        unit_price_usd: price,
+        spent_usd: price == null ? null : amount,
+      });
+    }
+    byWorkload.sort((a, b) => (b.spent_usd ?? -1) - (a.spent_usd ?? -1) || a.workload_id.localeCompare(b.workload_id));
+    return {
+      calls_in_period: calls,
+      spent_usd: spent,
+      priced_workloads: byWorkload.filter((x) => x.priced).length,
+      by_workload: byWorkload,
+    };
+  }
+
+  function tenantBudgetView(tenant, t = now()) {
+    const b = store.runtimeTenantBudgetGet(tenant);
+    if (!b) {
+      return {
+        tenant,
+        configured: false,
+        period: null,
+        limit_usd: null,
+        alert_percent: null,
+        calls_in_period: null,
+        spent_usd: null,
+        remaining_usd: null,
+        period_start: null,
+        period_end: null,
+        resets_at: null,
+        exceeded: false,
+        alert: { level: "none", threshold_percent: null, percent_used: null },
+        by_workload: [],
+        updated_at: null,
+        updated_by: "",
+        source: "none",
+      };
+    }
+    const w = periodWindow(b.period, t);
+    const detail = tenantSpendDetail(tenant, w.start, w.end);
+    // No remaining room for another priced call once spend reaches the limit.
+    const exceeded = detail.spent_usd >= b.limit_usd - BUDGET_EPSILON;
+    return {
+      tenant,
+      configured: true,
+      period: b.period,
+      limit_usd: b.limit_usd,
+      alert_percent: b.alert_percent ?? DEFAULT_ALERT_PERCENT,
+      calls_in_period: detail.calls_in_period,
+      spent_usd: detail.spent_usd,
+      remaining_usd: round6(Math.max(0, b.limit_usd - detail.spent_usd)),
+      period_start: w.start,
+      period_end: w.end,
+      resets_at: w.end,
+      exceeded,
+      alert: budgetAlertView({
+        configured: true, enforceable: true, spentUsd: detail.spent_usd, limitUsd: b.limit_usd,
+        alertPercent: b.alert_percent, exceeded,
+      }),
+      by_workload: detail.by_workload,
+      updated_at: b.updated_at,
+      updated_by: b.updated_by ?? "",
+      source: "configured",
+    };
+  }
+
+  function tenantBudgetDenied(row, tenant, t) {
+    if (!capabilityEnabled("admission_budgets")) return null;
+    const priced = typeof row.unit_price_usd === "number" && Number.isFinite(row.unit_price_usd) && row.unit_price_usd > 0;
+    if (!priced) return null;
+    const b = store.runtimeTenantBudgetGet(tenant);
+    if (!b) return null;
+    const w = periodWindow(b.period, t);
+    const detail = tenantSpendDetail(tenant, w.start, w.end);
+    const projected = round6(detail.spent_usd + row.unit_price_usd);
+    if (!(projected > b.limit_usd + BUDGET_EPSILON)) return null;
+    const retryAfterSec = Math.max(1, Math.ceil((w.end - t) / 1000));
+    return {
+      ok: false, status: 429,
+      headers: { "Retry-After": String(retryAfterSec) },
+      error: errorBody("TENANT_BUDGET_EXCEEDED", `tenant spend budget exceeded for the current ${b.period} period`, {
+        tenant,
+        workload_id: row.id,
+        period: b.period,
+        limit_usd: b.limit_usd,
+        spent_usd: detail.spent_usd,
+        unit_price_usd: row.unit_price_usd,
+        projected_usd: projected,
+        calls_in_period: detail.calls_in_period,
+        period_start: w.start,
+        period_end: w.end,
+        resets_at: w.end,
+        retry_after_sec: retryAfterSec,
+        alert_percent: b.alert_percent ?? DEFAULT_ALERT_PERCENT,
+      }),
+    };
+  }
+
+  function validateTenantBudgetInput(tenantRaw, input) {
+    const errors = [];
+    const tenant = typeof tenantRaw === "string" ? tenantRaw.trim() : "";
+    if (!TENANT_RE.test(tenant)) errors.push("tenant must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$");
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "tenant budget body must be an object", { details: ["body must be an object"] }) };
+    }
+    for (const k of Object.keys(input)) {
+      if (k !== "limit_usd" && k !== "period" && k !== "alert_percent") errors.push(`unsupported field "${k}"`);
+    }
+    let limitUsd = null;
+    if (typeof input.limit_usd !== "number" || !Number.isFinite(input.limit_usd)) {
+      errors.push("limit_usd must be a finite number");
+    } else {
+      limitUsd = round6(input.limit_usd);
+      if (!(limitUsd > 0) || limitUsd > BUDGET_MAX_LIMIT_USD) errors.push(`limit_usd must be > 0 and <= ${BUDGET_MAX_LIMIT_USD}`);
+    }
+    const period = typeof input.period === "string" ? input.period.trim() : "";
+    if (!BUDGET_PERIODS.includes(period)) errors.push(`period must be one of: ${BUDGET_PERIODS.join(", ")}`);
+    let alertPercent = null;
+    if (input.alert_percent !== undefined) {
+      if (typeof input.alert_percent !== "number" || !Number.isFinite(input.alert_percent) || input.alert_percent < 1 || input.alert_percent > 100) {
+        errors.push("alert_percent must be a number between 1 and 100");
+      } else {
+        alertPercent = round4(input.alert_percent);
+      }
+    }
+    if (errors.length) return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "tenant budget rejected", { details: errors }) };
+    return { ok: true, value: { tenant, limit_usd: limitUsd, period, alert_percent: alertPercent } };
+  }
+
+  function setTenantBudget(tenantRaw, input, { actor = "service" } = {}) {
+    if (!capabilityEnabled("admission_budgets")) {
+      return { ok: false, status: 501, error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 admission_budgets 能力", { capability: "admission_budgets" }) };
+    }
+    const parsed = validateTenantBudgetInput(tenantRaw, input);
+    if (!parsed.ok) return parsed;
+    const { tenant, limit_usd: limitUsd, period } = parsed.value;
+    const existing = store.runtimeTenantBudgetGet(tenant);
+    const alertPercent = parsed.value.alert_percent ?? existing?.alert_percent ?? DEFAULT_ALERT_PERCENT;
+    const t = now();
+    store.runtimeTenantBudgetSet({
+      tenant, limit_usd: limitUsd, period, alert_percent: alertPercent,
+      updated_by: String(actor || "service").slice(0, 200),
+    }, t);
+    return { ok: true, status: 200, tenant, budget: tenantBudgetView(tenant, t) };
+  }
+
+  function clearTenantBudget(tenantRaw, { actor = "service" } = {}) {
+    if (!capabilityEnabled("admission_budgets")) {
+      return { ok: false, status: 501, error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 admission_budgets 能力", { capability: "admission_budgets" }) };
+    }
+    const tenant = typeof tenantRaw === "string" ? tenantRaw.trim() : "";
+    if (!TENANT_RE.test(tenant)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "tenant budget rejected", { details: ["tenant must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"] }) };
+    }
+    const t = now();
+    const changed = store.runtimeTenantBudgetClear(tenant);
+    return { ok: true, status: 200, changed, tenant, budget: tenantBudgetView(tenant, t) };
+  }
+
+  function listTenantBudgets() {
+    const t = now();
+    return {
+      generated_at: t,
+      budgets: store.runtimeTenantBudgetList().map((b) => tenantBudgetView(b.tenant, t)),
+    };
+  }
+
+  // Alert read face: configured budgets whose spend crossed the warning
+  // threshold (warning) or left no room for another priced call (exceeded).
+  // Unconfigured budgets are never listed — absence stays honest.
+  function budgetAlerts() {
+    const t = now();
+    const alerts = [];
+    if (capabilityEnabled("admission_budgets")) {
+      for (const row of store.runtimeWorkloadList()) {
+        if (row.status === "retired") continue;
+        const b = budgetView(row, t);
+        if (!b.configured) continue;
+        if (b.alert.level !== "warning" && b.alert.level !== "exceeded") continue;
+        alerts.push({
+          scope: "workload", id: row.id, display_name: row.display_name, tenant: row.tenant,
+          level: b.alert.level, period: b.period, limit_usd: b.limit_usd, spent_usd: b.spent_usd,
+          remaining_usd: b.remaining_usd, percent_used: b.alert.percent_used,
+          threshold_percent: b.alert.threshold_percent, resets_at: b.resets_at, updated_at: b.updated_at,
+        });
+      }
+      for (const b of store.runtimeTenantBudgetList()) {
+        const v = tenantBudgetView(b.tenant, t);
+        if (v.alert.level !== "warning" && v.alert.level !== "exceeded") continue;
+        alerts.push({
+          scope: "tenant", id: b.tenant, display_name: b.tenant, tenant: b.tenant,
+          level: v.alert.level, period: v.period, limit_usd: v.limit_usd, spent_usd: v.spent_usd,
+          remaining_usd: v.remaining_usd, percent_used: v.alert.percent_used,
+          threshold_percent: v.alert.threshold_percent, resets_at: v.resets_at, updated_at: v.updated_at,
+        });
+      }
+    }
+    alerts.sort((a, b) => {
+      const rank = (l) => (l === "exceeded" ? 0 : 1);
+      return rank(a.level) - rank(b.level) || (b.percent_used ?? -1) - (a.percent_used ?? -1) || a.scope.localeCompare(b.scope) || a.id.localeCompare(b.id);
+    });
+    const summary = { total: alerts.length, warning: 0, exceeded: 0 };
+    for (const a of alerts) summary[a.level] = (summary[a.level] ?? 0) + 1;
+    return { generated_at: t, alerts, summary };
   }
 
   function sweepLeases() {
@@ -1738,6 +2103,8 @@ export function createWorkloadPlane({
     if (deniedByAdmission) return deniedByAdmission;
     const deniedByBudget = budgetDenied(row, t);
     if (deniedByBudget) return deniedByBudget;
+    const deniedByTenantBudget = tenantBudgetDenied(row, tenant, t);
+    if (deniedByTenantBudget) return deniedByTenantBudget;
 
     if (capabilityEnabled("tenant_quotas")) {
       const q = effectiveQuota(tenant);
@@ -2261,6 +2628,16 @@ export function createWorkloadPlane({
     const callerKind = isKey ? "workload-key" : "platform";
     const keyId = isKey ? credential.keyId ?? null : null;
     const requestedVersion = credential.pinnedVersion || headerVersion || null;
+    const scopeDenied = isKey ? keyScopeDenied(credential, req) : null;
+    if (scopeDenied) {
+      recordRejected({
+        workloadId, tenant: tenant || row.tenant, caller, callerKind, keyId,
+        version: requestedVersion || row.active_version || "v1",
+        method: req.method, path: req.originalUrl,
+        httpStatus: scopeDenied.status, errorCode: scopeDenied.error.error.code,
+      });
+      return res.status(scopeDenied.status).json(scopeDenied.error);
+    }
     let versionSpec;
     if (row.status === "online") {
       versionSpec = resolveVersionSpec(row, requestedVersion);
@@ -2450,6 +2827,11 @@ export function createWorkloadPlane({
     setAdmission,
     setBudget,
     clearBudget,
+    setTenantBudget,
+    clearTenantBudget,
+    getTenantBudget: (tenant) => tenantBudgetView(String(tenant || "").trim()),
+    listTenantBudgets,
+    budgetAlerts,
     sweepLeases,
     acquireLease,
     heartbeatLease,
@@ -2469,6 +2851,6 @@ export function createWorkloadPlane({
     refreshHealthAll,
     activeLeaseCount,
     // exposed for tests/contract checks
-    _internals: { effectiveQuota, defaults, ttlDefault, ttlMin, ttlMax, periodWindow, budgetView },
+    _internals: { effectiveQuota, defaults, ttlDefault, ttlMin, ttlMax, periodWindow, budgetView, tenantBudgetView, normalizeKeyPermissions },
   };
 }

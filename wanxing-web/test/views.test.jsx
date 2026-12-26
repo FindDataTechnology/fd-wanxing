@@ -1193,3 +1193,52 @@ test("runtime plane v7: OpsView exposes admission allowlist and spend budget pan
     assert.ok(src.includes(needle), `OpsView missing v7 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v8: tenant budget/alerts, key scopes, managed-infra O3 UI ──
+test("runtime plane v8: OpsView exposes tenant budget, budget alerts, key scope and managed-infra register/readings markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "budget-alerts-panel",
+    "budget-alert-",
+    "tenant-budget-panel",
+    "tenant-budget-form",
+    "tenant-budget-tenant",
+    "tenant-budget-limit",
+    "tenant-budget-period",
+    "tenant-budget-alert",
+    "tenant-budget-save",
+    "tenant-budget-row-",
+    "tenant-budget-clear-",
+    "saveTenantBudget",
+    "clearTenantBudget",
+    "loadTenantBudgets",
+    "TENANT_BUDGET_EXCEEDED",
+    "BUDGET_ALERT_LABEL",
+    "workload-budget-alert-input-",
+    "workload-budget-alert-",
+    "workload-key-methods-",
+    "workload-key-prefixes-",
+    "workload-key-scope-",
+    "KEY_SCOPE_DENIED",
+    "keyScopeLabel",
+    "managed-infra-form-toggle",
+    "managed-infra-form",
+    "managed-infra-id",
+    "managed-infra-kind",
+    "managed-infra-health",
+    "managed-infra-capacity",
+    "managed-infra-usage",
+    "managed-infra-submit",
+    "managed-infra-probe-",
+    "managed-infra-readings-",
+    "managed-infra-refresh",
+    "capacity_reported",
+    "usage_reported",
+    "loadManagedInfra",
+    "submitManagedInfra",
+    "probeManagedInfra",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v8 surface marker: ${needle}`);
+  }
+});

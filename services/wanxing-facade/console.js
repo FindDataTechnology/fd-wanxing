@@ -311,10 +311,10 @@ export function registerConsoleRoutes(app, {
       const q = new URL(req.originalUrl, "http://local").search;
       return `/api/fleet/v1/cell-fleets${q}`;
     }));
-    // Managed infra plane (契约纳管 v0): read-only list/detail under the console
-    // gate. Registration and probing stay on the service credential at the
-    // observer, so the browser read drops any `refresh` query — a panel opening
-    // must never turn into upstream probes.
+    // Managed infra plane (契约纳管 v0): list/detail under the console gate.
+    // The browser read drops any `refresh` query — a panel opening must never
+    // turn into upstream probes; v8 adds explicit console register/re-point and
+    // probe writes below (observer stays the single validator/auditor).
     app.get("/api/fleet/v1/managed-infra", fleetForward(() => "/api/fleet/v1/managed-infra"));
     app.get("/api/fleet/v1/managed-infra/:id", fleetForward((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}`));
 
@@ -430,6 +430,20 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget`));
     app.post("/api/wanxing/v1/console/workloads/:id/budget/clear", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget/clear`));
+    // Runtime plane v8: tenant spend budget + budget-alert read + console
+    // managed-infra registration/re-pointing and probe. Observer stays the
+    // single validator/auditor; writes carry the console identity as actor.
+    app.get("/api/fleet/v1/budget-alerts", fleetForward(() => "/api/fleet/v1/budget-alerts"));
+    app.get("/api/fleet/v1/tenant-budgets", fleetForward(() => "/api/fleet/v1/tenant-budgets"));
+    app.get("/api/fleet/v1/tenants/:tenant/budget", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`));
+    app.post("/api/wanxing/v1/console/tenants/:tenant/budget", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`));
+    app.post("/api/wanxing/v1/console/tenants/:tenant/budget/clear", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget/clear`));
+    app.post("/api/wanxing/v1/console/managed-infra", express.json({ limit: "16kb" }),
+      workloadConsolePost(() => "/api/fleet/v1/managed-infra"));
+    app.post("/api/wanxing/v1/console/managed-infra/:id/probe", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}/probe`));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

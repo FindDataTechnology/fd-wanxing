@@ -10,7 +10,7 @@
 
 ## 1. 声明
 
-`POST /api/fleet/v1/managed-infra` 提交一份声明（`contracts/managed-infra.v1.json`，`x-contract-rev: 1`）：
+`POST /api/fleet/v1/managed-infra` 提交一份声明（`contracts/managed-infra.v1.json`，`x-contract-rev: 2`）：
 
 ```json
 {
@@ -48,7 +48,7 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/api/fleet/v1/managed-infra` | 注册（201）或重指向（200）一个被管对象；不现场探测 |
-| `GET` | `/api/fleet/v1/managed-infra` | 快照：`{generated_at, ownership:"owner-kept", reads_only:true, objects:[...], summary:{total,healthy,unhealthy,unreachable,unknown,no_data}}`；`?refresh=1` 先现场探测全部对象 |
+| `GET` | `/api/fleet/v1/managed-infra` | 快照：`{generated_at, ownership:"owner-kept", reads_only:true, objects:[...], summary:{total,healthy,unhealthy,unreachable,unknown,no_data,capacity_reported,usage_reported}}`；`capacity_reported/usage_reported` 统计最近一次已存读数中对应端点 `state="ok"` 的对象数（v2，不推断、不编造）；`?refresh=1` 先现场探测全部对象 |
 | `GET` | `/api/fleet/v1/managed-infra/:id` | 单个对象；`?refresh=1` 现场探测该对象；未知 id 404 |
 | `POST` | `/api/fleet/v1/managed-infra/:id/probe` | 立即探测一次并落读数；未知 id 404 |
 
@@ -78,9 +78,7 @@
   启动后 8 秒先探一次；页面读到的 `probed_at` 不再依赖有人手动 `?refresh=1`。
 - **看板**：`GET /api/fleet/v1/board` 新增 `managed_infra` 段（`summary` 计数 + 每个对象的
   `id/kind/display_name/owner/status/status_reason/probed_at`）。该段只读**已存读数**，不触发探测。
-- **控制台**：`#/console/ops`「运维面」有「被管基础设施」只读面板（状态、归属、最近探测时间、原因）。
-  浏览器读走 facade 的 console gate（`GET /api/fleet/v1/managed-infra[/:id]`），转发时**丢弃 `refresh` 参数**；
-  注册与探测只留观测面服务凭据。
+- **控制台（v8）**：`#/console/ops`「运维面」的「被管基础设施」面板展示状态、归属、最近探测时间、原因，以及各对象最近一次 health / capacity / usage 读数（`ok` 原样展示 JSON，`no_data`/`unreachable` 明示原因）与汇总里的容量/用量读数数量。面板内提供「登记 / 重指向被管对象」表单（id/kind/display_name/owner + health/capacity/usage URL）与每对象「重新探测」按钮；浏览器读走 facade console gate（`GET /api/fleet/v1/managed-infra[/:id]`，转发时**丢弃 `refresh` 参数**，打开页面不触发探测）；写操作走 console gate `POST /api/wanxing/v1/console/managed-infra` 与 `POST /api/wanxing/v1/console/managed-infra/:id/probe`，由控制台记录操作者身份转发到 observer，observer 仍是唯一校验/审计点。
 
 ## 5. 持久化
 
@@ -95,4 +93,4 @@
 - 不做写操作、不代管对象：不改归属、不改实现、不复制对象业务数据（只读契约读数）。
 - 未做凭据下发：被管端点假定内网可达；URL 禁嵌凭据、凭据不落库。
 - 成本 / SLA 字段：暂由 capacity / usage 返回体自带，平面不改写不重算。
-- 尚未在控制台提供注册/重指向入口（经服务凭据 `POST /api/fleet/v1/managed-infra` 声明）。
+- 控制台可见面（v8 起）已提供注册/重指向与显式探测入口；不自动把 health 推断成 capacity/usage，没有读数就是 `no_data`。

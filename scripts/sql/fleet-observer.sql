@@ -175,8 +175,11 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_keys (
   pinned_version TEXT,
   created_at BIGINT NOT NULL,
   created_by TEXT NOT NULL DEFAULT '',
-  revoked_at BIGINT
+  revoked_at BIGINT,
+  permissions_json TEXT NOT NULL DEFAULT '{}'
 );
+-- v8 caller credential scope: allowed methods + path prefixes, stored as JSON.
+ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS permissions_json TEXT NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON observer.runtime_workload_keys(workload_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON observer.runtime_workload_keys(key_hash);
 
@@ -211,6 +214,19 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_budgets (
   workload_id TEXT PRIMARY KEY,
   limit_usd DOUBLE PRECISION NOT NULL,
   period TEXT NOT NULL,
+  alert_percent DOUBLE PRECISION NOT NULL DEFAULT 80,
+  updated_at BIGINT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT ''
+);
+-- v8 budget alerts: configured warning threshold (percent of limit).
+ALTER TABLE observer.runtime_workload_budgets ADD COLUMN IF NOT EXISTS alert_percent DOUBLE PRECISION NOT NULL DEFAULT 80;
+
+-- v8 runtime plane: tenant-level spend budget across every workload of the tenant.
+CREATE TABLE IF NOT EXISTS observer.runtime_tenant_budgets (
+  tenant TEXT PRIMARY KEY,
+  limit_usd DOUBLE PRECISION NOT NULL,
+  period TEXT NOT NULL,
+  alert_percent DOUBLE PRECISION NOT NULL DEFAULT 80,
   updated_at BIGINT NOT NULL,
   updated_by TEXT NOT NULL DEFAULT ''
 );

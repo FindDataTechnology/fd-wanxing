@@ -288,6 +288,43 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           summary: { active: 1, released: 2, expired: 1, leaked_active: 0, total: 4 }, leases: [],
         }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url === "https://obs.internal/api/fleet/v1/budget-alerts") {
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          alerts: [{ scope: "tenant", id: "tenant-a", display_name: "tenant-a", tenant: "tenant-a", level: "warning", period: "daily", limit_usd: 1, spent_usd: 0.8, remaining_usd: 0.2, percent_used: 80, threshold_percent: 80, resets_at: 2, updated_at: 1 }],
+          summary: { total: 1, warning: 1, exceeded: 0 },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/tenant-budgets") {
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          budgets: [{ tenant: "tenant-a", configured: true, period: "daily", limit_usd: 1, spent_usd: 0.8, remaining_usd: 0.2, alert: { level: "warning", threshold_percent: 80, percent_used: 80 } }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/tenants/") && url.endsWith("/budget")) {
+        if ((init.method || "GET") === "GET") {
+          return new Response(JSON.stringify({
+            tenant: decodeURIComponent(url.split("/tenants/")[1].split("/")[0]),
+            budget: { tenant: "tenant-a", configured: true, period: "monthly", limit_usd: 5, spent_usd: 1, remaining_usd: 4, alert: { level: "ok", threshold_percent: 80, percent_used: 20 } },
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        const body = JSON.parse(init.body || "{}");
+        if (url.includes("/tenants/bad") && !(body.limit_usd > 0)) {
+          return new Response(JSON.stringify({ error: { code: "INVALID_BUDGET", message: "tenant budget rejected", details: ["limit_usd must be > 0"] } }), {
+            status: 400, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({
+          tenant: "tenant-a",
+          budget: { tenant: "tenant-a", configured: true, period: body.period || "monthly", limit_usd: body.limit_usd, spent_usd: 0, source: "configured" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/tenants/") && url.endsWith("/budget/clear") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          tenant: "tenant-a", changed: true,
+          budget: { tenant: "tenant-a", configured: false, source: "none" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       return new Response("{}", { status: 404 });
     };
     const app = express();
@@ -1430,6 +1467,79 @@ test("runtime plane v7: console gate covers admission/budget writes with actor a
     const cc = obsCalls.at(-1);
     assert.equal(cc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/budget/clear");
     assert.equal(cc.headers["x-wanxing-actor"], "console");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v8: tenant budgets, alerts, managed-infra console writes ───
+test("runtime plane v8: console gate forwards tenant budget, budget alerts and managed-infra register/probe with actor attribution", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    for (const p of ["/api/wanxing/v1/console/tenants/tenant-a/budget", "/api/wanxing/v1/console/tenants/tenant-a/budget/clear", "/api/wanxing/v1/console/managed-infra", "/api/wanxing/v1/console/managed-infra/wx-infra/probe"]) {
+      assert.equal((await fetch(`${base}${p}`, { method: "POST" })).status, 401, p);
+    }
+    for (const p of ["/api/fleet/v1/budget-alerts", "/api/fleet/v1/tenant-budgets", "/api/fleet/v1/tenants/tenant-a/budget"]) {
+      assert.equal((await fetch(`${base}${p}`)).status, 401, p);
+    }
+
+    const alerts = await fetch(`${base}/api/fleet/v1/budget-alerts`, { headers: H });
+    assert.equal(alerts.status, 200);
+    assert.equal((await alerts.json()).summary.warning, 1);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/budget-alerts");
+
+    const tbs = await fetch(`${base}/api/fleet/v1/tenant-budgets`, { headers: H });
+    assert.equal(tbs.status, 200);
+    assert.equal((await tbs.json()).budgets[0].tenant, "tenant-a");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/tenant-budgets");
+
+    const tbGet = await fetch(`${base}/api/fleet/v1/tenants/tenant-a/budget`, { headers: H });
+    assert.equal(tbGet.status, 200);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/tenants/tenant-a/budget");
+
+    const save = await fetch(`${base}/api/wanxing/v1/console/tenants/tenant-a/budget`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ limit_usd: 5, period: "daily", alert_percent: 70 }),
+    });
+    assert.equal(save.status, 200);
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/tenants/tenant-a/budget");
+    assert.equal(sc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(sc.body), { limit_usd: 5, period: "daily", alert_percent: 70 });
+
+    const clear = await fetch(`${base}/api/wanxing/v1/console/tenants/tenant-a/budget/clear`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: "{}",
+    });
+    assert.equal(clear.status, 200);
+    assert.equal((await clear.json()).changed, true);
+    const cc = obsCalls.at(-1);
+    assert.equal(cc.url, "https://obs.internal/api/fleet/v1/tenants/tenant-a/budget/clear");
+    assert.equal(cc.headers["x-wanxing-actor"], "console");
+
+    const reg = await fetch(`${base}/api/wanxing/v1/console/managed-infra`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ id: "wx-infra", kind: "runner-fleet", display_name: "Runner", owner: "platform", endpoints: { health: "http://fleet/health", capacity: "http://fleet/capacity" } }),
+    });
+    assert.equal(reg.status, 200);
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/managed-infra");
+    assert.equal(rc.method, "POST");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(rc.body).endpoints, { health: "http://fleet/health", capacity: "http://fleet/capacity" });
+
+    const probe = await fetch(`${base}/api/wanxing/v1/console/managed-infra/wx-infra/probe`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: "{}",
+    });
+    assert.equal(probe.status, 200);
+    const pc = obsCalls.at(-1);
+    assert.equal(pc.url, "https://obs.internal/api/fleet/v1/managed-infra/wx-infra/probe");
+    assert.equal(pc.method, "POST");
+    assert.equal(pc.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

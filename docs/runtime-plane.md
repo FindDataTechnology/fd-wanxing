@@ -169,6 +169,27 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 控制台接口：`POST /api/wanxing/v1/console/workloads/:id/budget`、`POST .../budget/clear`；`OpsView` 每个 workload 行新增「准入与预算」展开面板（白名单租户、预算上限/周期/已用/剩余/可调次数/重置时间/触顶提示、保存与清除）与摘要徽标。
 - 能力开关 `admission_budgets`：被禁用的私有化部署写入路由返回 `501 CAPABILITY_NOT_AVAILABLE` 且不启用执行；视图字段仍按默认/未配置返回（同形交付）。
 
+### 2.7 租户预算、预算告警与调用方凭据作用域（v8）
+
+**租户级花费预算**
+
+- `PUT /api/fleet/v1/tenants/:tenant/budget` `{limit_usd, period:"daily"|"monthly", alert_percent?}` 设置跨该租户所有 workload 的 UTC 周期花费上限；`GET /api/fleet/v1/tenants/:tenant/budget` 读视图，`GET /api/fleet/v1/tenant-budgets` 列出已配置的租户预算，`POST /api/fleet/v1/tenants/:tenant/budget/clear` 清除。`limit_usd` 为有限数字、>0、≤1e9；`alert_percent` 1–100，默认 80（省略时保留已有阈值）；非法 → `400 INVALID_BUDGET` + `details`。
+- `spent_usd` = 该租户当前 UTC 周期内已接受调用（`outcome != "rejected"`）按 workload 当前正单价汇总；未定价 workload 成本记 0 且不受租户预算拦截；拒绝调用不消耗预算。
+- 执行点在 `acquireLease`（workload 预算之后、租户配额之前）：对已定价 workload，若 `spent_usd + unit_price_usd > limit_usd` → `429 TENANT_BUDGET_EXCEEDED` + `Retry-After`（至 `resets_at`），错误体携带 `{tenant, workload_id, period, limit_usd, spent_usd, unit_price_usd, projected_usd, calls_in_period, period_start, period_end, resets_at, retry_after_sec, alert_percent}`；不创建租约，入口路径记 `outcome="rejected"` 且无成本。`exceeded=true` 表示已无剩余额度供下一次已定价调用。
+- 视图字段：`{tenant, configured, period, limit_usd, alert_percent, calls_in_period, spent_usd, remaining_usd, period_start, period_end, resets_at, exceeded, alert:{level, threshold_percent, percent_used}, by_workload:[{workload_id, display_name, calls, priced, unit_price_usd, spent_usd}], updated_at, updated_by, source}`；未配置时 `configured:false, spent_usd:null, alert.level:"none"`（不编造数字）。
+
+**预算告警**
+
+- workload 与租户预算均可带 `alert_percent`（1–100，默认 80）；视图返回 `alert:{level:"none"|"unknown"|"ok"|"warning"|"exceeded", threshold_percent, percent_used}`：未配置 `none`；已配置但无法计价 `unknown`；下一次调用会被拒或租户已无剩余额度 `exceeded`；`percent_used >= threshold_percent` 为 `warning`；否则 `ok`。
+- `GET /api/fleet/v1/budget-alerts`：`{generated_at, alerts:[{scope:"workload"|"tenant", id, display_name, tenant, level:"warning"|"exceeded", period, limit_usd, spent_usd, remaining_usd, percent_used, threshold_percent, resets_at, updated_at}], summary:{total, warning, exceeded}}`；只列出已配置且越过阈值/超限的预算，已退役 workload 不计入，未配置时 `alerts:[]`、summary 全 0。
+
+**调用方凭据作用域权限**
+
+- `POST /api/fleet/v1/workloads/:id/keys` 支持可选 `permissions:{methods?: string[], path_prefixes?: string[]}`；省略或 `{}` 表示不限（既有 key 同形：`permissions:{restricted:false, methods:null, path_prefixes:null}`）。`methods` 非空数组，归一化为大写并限定 `GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS`；`path_prefixes` 为最多 20 个绝对路径前缀（以 `/` 开头、≤200 字符、无 query/fragment/空白/`..`，尾部 `/` 归一化）；非法 → `400 INVALID_KEY_REQUEST` + `details`。
+- 视图返回 `permissions:{restricted, methods, path_prefixes}`，`key_created` 审计事件记录作用域摘要。
+- 入口路径对 workload-key 校验方法与路径：前缀 `/a` 匹配 `/a` 与 `/a/...`，不匹配 `/ab`；越权 → `403 KEY_SCOPE_DENIED`，错误体携带 `{method, path, allowed_methods, allowed_path_prefixes}`，记 `outcome="rejected"`（带 `key_id`）且不建租约、不计量、不计费。平台服务凭据不受作用域限制。
+- 控制台接口：`POST /api/wanxing/v1/console/tenants/:tenant/budget`、`POST .../budget/clear`；`GET /api/fleet/v1/budget-alerts`、`/tenant-budgets`、`/tenants/:tenant/budget` 走 console gate 读面。`OpsView` 新增：workload 预算告警阈值输入与告警徽标、「租户级花费预算」表单/列表（编辑/清除）、预算告警条、凭据表单的方法/路径前缀输入与列表作用域列。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -197,7 +218,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -218,3 +239,5 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-retire-service` | 下架后目录不再列出；在调返回结构化已下架 + 迁移建议；存量订阅者收到迁移提示；历史用量结算可查 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 3 组；`OpsView` 上架与退役面板；生产实测见 change tasks |
 | `us-wx-listing-review` | 提交上架审核通过才进目录；未过审目录不可见；提供者可见未过审原因；通过后目录字段与提交一致 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 1 组；`OpsView`/`CatalogView`；生产实测见 change tasks |
 | `us-wx-admission-budget` | 白名单外租户调用 403 无租约/计量；预算触顶 429 + Retry-After 无租约/计量/结算，跨周期/清除后恢复 | 本文件 §2.6；`scripts/test-runtime-v7.mjs`；`OpsView` 准入与预算面板；生产实测见 change tasks |
+| `us-wx-tenant-budget-alerts` | 租户级预算跨 workload 聚合生效，超限 429 TENANT_BUDGET_EXCEEDED 无租约/无消耗；预算告警阈值返回 warning/exceeded 且读面只列已越过阈值的预算 | 本文件 §2.7；`scripts/test-runtime-v8.mjs`；`OpsView` 租户预算/告警条/告警阈值；生产实测见 change tasks |
+| `us-wx-caller-key-scope` | 带 permissions 的调用方凭据只允许指定方法与路径前缀；越权 403 KEY_SCOPE_DENIED 记拒绝轨迹、不建租约/不计费；未配置作用域的旧凭据不受影响 | 本文件 §2.7；`scripts/test-runtime-v8.mjs`；`OpsView` 凭据作用域表单/列；生产实测见 change tasks |

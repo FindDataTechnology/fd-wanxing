@@ -1430,6 +1430,38 @@ export function createObserver({
     res.status(result.status).json({ workload_id: req.params.id, changed: result.changed, budget: result.budget, workload: result.workload });
   });
 
+  // Runtime plane v8: tenant-level spend budget (aggregate across all
+  // workloads of the tenant) and the budget-alert read face. Same
+  // admission_budgets capability gate as the workload budget it extends.
+  app.get("/api/fleet/v1/tenant-budgets", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(workloadPlane.listTenantBudgets());
+  });
+
+  app.get("/api/fleet/v1/budget-alerts", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(workloadPlane.budgetAlerts());
+  });
+
+  app.get("/api/fleet/v1/tenants/:tenant/budget", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json({ tenant: req.params.tenant, budget: workloadPlane.getTenantBudget(req.params.tenant) });
+  });
+
+  app.put("/api/fleet/v1/tenants/:tenant/budget", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setTenantBudget(req.params.tenant, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ tenant: req.params.tenant, budget: result.budget });
+  });
+
+  app.post("/api/fleet/v1/tenants/:tenant/budget/clear", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.clearTenantBudget(req.params.tenant, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ tenant: req.params.tenant, changed: result.changed, budget: result.budget });
+  });
+
   // Runtime plane v4: immutable versions + caller credentials.
   app.get("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;

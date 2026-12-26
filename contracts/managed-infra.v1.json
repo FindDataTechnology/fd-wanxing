@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wanxing.finddatatech.cloud/contracts/managed-infra.v1.json",
   "title": "Wanxing managed-infrastructure plane — declaration & reading contract",
-  "x-contract-rev": "1",
+  "x-contract-rev": "2",
   "x-ownership": "owner-kept",
   "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
   "$defs": {
@@ -112,14 +112,16 @@
         "objects": { "type": "array", "items": { "$ref": "#/$defs/objectView" } },
         "summary": {
           "type": "object",
-          "required": ["total", "healthy", "unhealthy", "unreachable", "unknown", "no_data"],
+          "required": ["total", "healthy", "unhealthy", "unreachable", "unknown", "no_data", "capacity_reported", "usage_reported"],
           "properties": {
             "total": { "type": "integer", "minimum": 0 },
             "healthy": { "type": "integer", "minimum": 0 },
             "unhealthy": { "type": "integer", "minimum": 0 },
             "unreachable": { "type": "integer", "minimum": 0 },
             "unknown": { "type": "integer", "minimum": 0 },
-            "no_data": { "type": "integer", "minimum": 0 }
+            "no_data": { "type": "integer", "minimum": 0 },
+            "capacity_reported": { "type": "integer", "minimum": 0, "description": "objects whose last stored capacity reading is state=ok (never inferred)" },
+            "usage_reported": { "type": "integer", "minimum": 0, "description": "objects whose last stored usage reading is state=ok (never inferred)" }
           }
         }
       }

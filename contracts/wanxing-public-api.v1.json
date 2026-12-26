@@ -1046,7 +1046,9 @@
                 "unhealthy",
                 "unreachable",
                 "unknown",
-                "no_data"
+                "no_data",
+                "capacity_reported",
+                "usage_reported"
               ],
               "properties": {
                 "total": {
@@ -1066,6 +1068,14 @@
                 },
                 "no_data": {
                   "type": "number"
+                },
+                "capacity_reported": {
+                  "type": "number",
+                  "description": "Runtime plane v8: managed-infra objects whose last stored capacity reading has state=ok."
+                },
+                "usage_reported": {
+                  "type": "number",
+                  "description": "Runtime plane v8: managed-infra objects whose last stored usage reading has state=ok."
                 }
               }
             },
@@ -1310,7 +1320,7 @@
                   },
                   "budget": {
                     "type": "object",
-                    "description": "Runtime plane v7: spend guard readout {configured, enforceable, period, limit_usd, unit_price_usd, priced, calls_in_period, spent_usd, remaining_usd, remaining_calls, exceeded, period_start, period_end, resets_at, ...}."
+                    "description": "Runtime plane v7/v8: spend guard readout {configured, enforceable, period, limit_usd, unit_price_usd, priced, calls_in_period, spent_usd, remaining_usd, remaining_calls, exceeded, alert_percent, alert:{level,threshold_percent,percent_used}, period_start, period_end, resets_at, ...}."
                   }
                 }
               }

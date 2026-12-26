@@ -125,7 +125,19 @@ export function OpsView() {
   const [workloadGuardBusy, setWorkloadGuardBusy] = useState(null); // `${id}:admission|budget|budget/clear`
   const [workloadGuardErr, setWorkloadGuardErr] = useState("");
   const [admissionDrafts, setAdmissionDrafts] = useState({}); // id -> {mode, tenants}
-  const [budgetDrafts, setBudgetDrafts] = useState({}); // id -> {limit_usd, period}
+  const [budgetDrafts, setBudgetDrafts] = useState({}); // id -> {limit_usd, period, alert_percent}
+  // Runtime plane v8: tenant-level budget, budget alerts, key permission scopes
+  // and console managed-infra register/re-point + probe.
+  const [tenantBudgets, setTenantBudgets] = useState([]);
+  const [budgetAlerts, setBudgetAlerts] = useState(null); // {alerts, summary}
+  const [tenantBudgetDrafts, setTenantBudgetDrafts] = useState({ tenant: "", limit_usd: "", period: "monthly", alert_percent: "80" });
+  const [tenantBudgetBusy, setTenantBudgetBusy] = useState(null); // "save" | `clear:${tenant}`
+  const [tenantBudgetErr, setTenantBudgetErr] = useState("");
+  const [managedDetail, setManagedDetail] = useState({ loading: false, error: "", data: null });
+  const [managedFormOpen, setManagedFormOpen] = useState(false);
+  const [managedBusy, setManagedBusy] = useState(null); // "register" | `probe:${id}`
+  const [managedErr, setManagedErr] = useState("");
+  const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "" });
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -147,11 +159,14 @@ export function OpsView() {
         .then((d) => live && (setBoard(d), setBoardErr(null)))
         .catch((e) => live && setBoardErr(String(e?.message || e)));
     load();
+    loadTenantBudgets();
+    loadManagedInfra();
     const t = setInterval(load, 30_000);
     return () => {
       live = false;
       clearInterval(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 壹座舰队镜像 (add-fleet-cockpit-projection): read-only projection from the
@@ -170,11 +185,14 @@ export function OpsView() {
         .then((d) => live && setMirror(typeof d?.cells === "object" && d.cells !== null ? d.cells : {}))
         .catch(() => live && setMirror(null));
     load();
+    loadTenantBudgets();
+    loadManagedInfra();
     const t = setInterval(load, 30_000);
     return () => {
       live = false;
       clearInterval(t);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -365,6 +383,149 @@ export function OpsView() {
     if (b.ok) setBoard(await b.json());
   };
 
+  // Runtime plane v8: configured tenant budgets + active budget alerts. Both
+  // are read-only console faces; absence/zero alerts stays honest (empty list).
+  const loadTenantBudgets = async () => {
+    try {
+      const [br, ar] = await Promise.all([
+        authFetch("/api/fleet/v1/tenant-budgets"),
+        authFetch("/api/fleet/v1/budget-alerts"),
+      ]);
+      if (br.ok) {
+        const d = await br.json().catch(() => null);
+        if (d) setTenantBudgets(Array.isArray(d.budgets) ? d.budgets : []);
+      }
+      if (ar.ok) {
+        const d = await ar.json().catch(() => null);
+        if (d) setBudgetAlerts(d);
+      }
+    } catch { /* quiet: the panel simply keeps its last readout */ }
+  };
+
+  const loadManagedInfra = async () => {
+    setManagedDetail((prev) => ({ loading: true, error: "", data: prev?.data ?? null }));
+    try {
+      const r = await authFetch("/api/fleet/v1/managed-infra");
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        // Non-ops identities have no console gate; leave the board fallback in place.
+        if (r.status === 401 || r.status === 403) {
+          setManagedDetail({ loading: false, error: "", data: null });
+          return;
+        }
+        throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      }
+      setManagedDetail({ loading: false, error: "", data: d });
+    } catch (err) {
+      setManagedDetail((prev) => ({ loading: false, error: String(err?.message || err), data: prev?.data ?? null }));
+    }
+  };
+
+  const submitManagedInfra = async (e) => {
+    e.preventDefault();
+    setManagedBusy("register");
+    setManagedErr("");
+    try {
+      const d = managedDraft;
+      const endpoints = { health: d.health.trim() };
+      if (d.capacity.trim()) endpoints.capacity = d.capacity.trim();
+      if (d.usage.trim()) endpoints.usage = d.usage.trim();
+      const r = await authFetch("/api/wanxing/v1/console/managed-infra", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: d.id.trim(), kind: d.kind, display_name: d.display_name.trim(), owner: d.owner.trim(), endpoints }),
+      });
+      const body = await r.json().catch(() => null);
+      if (!r.ok) {
+        const details = Array.isArray(body?.details) ? `：${body.details.join("；")}` : "";
+        throw new Error(`${body?.error?.message || body?.error || `HTTP ${r.status}`}${details}`);
+      }
+      setManagedDraft({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "" });
+      await loadManagedInfra();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setManagedErr(String(err?.message || err));
+    } finally {
+      setManagedBusy(null);
+    }
+  };
+
+  const probeManagedInfra = async (id) => {
+    setManagedBusy(`probe:${id}`);
+    setManagedErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/managed-infra/${encodeURIComponent(id)}/probe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await loadManagedInfra();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setManagedErr(String(err?.message || err));
+    } finally {
+      setManagedBusy(null);
+    }
+  };
+
+  const saveTenantBudget = async (e) => {
+    e.preventDefault();
+    setTenantBudgetBusy("save");
+    setTenantBudgetErr("");
+    try {
+      const d = tenantBudgetDrafts;
+      const tenant = String(d.tenant ?? "").trim();
+      if (!tenant) throw new Error("请填写租户 ID");
+      const limit = Number(d.limit_usd);
+      if (!Number.isFinite(limit)) throw new Error("租户预算上限必须是数字（USD）");
+      const body = { limit_usd: limit, period: d.period || "monthly" };
+      if (String(d.alert_percent ?? "").trim()) {
+        const pct = Number(d.alert_percent);
+        if (!Number.isFinite(pct)) throw new Error("告警阈值必须是 1–100 的数字");
+        body.alert_percent = pct;
+      }
+      const r = await authFetch(`/api/wanxing/v1/console/tenants/${encodeURIComponent(tenant)}/budget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      await loadTenantBudgets();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setTenantBudgetErr(String(err?.message || err));
+    } finally {
+      setTenantBudgetBusy(null);
+    }
+  };
+
+  const clearTenantBudget = async (tenant) => {
+    setTenantBudgetBusy(`clear:${tenant}`);
+    setTenantBudgetErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/tenants/${encodeURIComponent(tenant)}/budget/clear`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await loadTenantBudgets();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setTenantBudgetErr(String(err?.message || err));
+    } finally {
+      setTenantBudgetBusy(null);
+    }
+  };
+
   const listingDraftFor = (w) => listingDrafts[w.id] || {
     description: w.listing?.description ?? "",
     category: w.listing?.category ?? "",
@@ -451,7 +612,11 @@ export function OpsView() {
     }));
     setBudgetDrafts((prev) => (prev[w.id] ? prev : {
       ...prev,
-      [w.id]: { limit_usd: w.budget?.configured ? String(w.budget.limit_usd) : "", period: w.budget?.period ?? "monthly" },
+      [w.id]: {
+        limit_usd: w.budget?.configured ? String(w.budget.limit_usd) : "",
+        period: w.budget?.period ?? "monthly",
+        alert_percent: w.budget?.configured && w.budget?.alert_percent != null ? String(w.budget.alert_percent) : "80",
+      },
     }));
     setWorkloadGuardId(w.id);
   };
@@ -480,13 +645,14 @@ export function OpsView() {
       if (path === "budget" && d?.budget?.configured) {
         setBudgetDrafts((prev) => ({
           ...prev,
-          [id]: { limit_usd: String(d.budget.limit_usd), period: d.budget.period },
+          [id]: { limit_usd: String(d.budget.limit_usd), period: d.budget.period, alert_percent: d.budget.alert_percent != null ? String(d.budget.alert_percent) : "80" },
         }));
       }
       if (path === "budget/clear") {
-        setBudgetDrafts((prev) => ({ ...prev, [id]: { limit_usd: "", period: prev[id]?.period ?? "monthly" } }));
+        setBudgetDrafts((prev) => ({ ...prev, [id]: { limit_usd: "", period: prev[id]?.period ?? "monthly", alert_percent: prev[id]?.alert_percent ?? "80" } }));
       }
       await reloadWorkloadBoard();
+      await loadTenantBudgets();
       return d;
     } catch (err) {
       setWorkloadGuardErr(String(err?.message || err));
@@ -506,13 +672,22 @@ export function OpsView() {
 
   const saveBudget = async (e, id) => {
     e.preventDefault();
-    const draft = budgetDrafts[id] || { limit_usd: "", period: "monthly" };
+    const draft = budgetDrafts[id] || { limit_usd: "", period: "monthly", alert_percent: "" };
     const limit = Number(draft.limit_usd);
     if (!Number.isFinite(limit)) {
       setWorkloadGuardErr("预算上限必须是数字（USD）");
       return;
     }
-    await postGuardAction(id, "budget", { limit_usd: limit, period: draft.period || "monthly" });
+    const body = { limit_usd: limit, period: draft.period || "monthly" };
+    if (String(draft.alert_percent ?? "").trim()) {
+      const pct = Number(draft.alert_percent);
+      if (!Number.isFinite(pct)) {
+        setWorkloadGuardErr("告警阈值必须是 1–100 的数字");
+        return;
+      }
+      body.alert_percent = pct;
+    }
+    await postGuardAction(id, "budget", body);
   };
 
   const clearBudget = (id) => postGuardAction(id, "budget/clear", {});
@@ -608,10 +783,17 @@ export function OpsView() {
     setWorkloadMetaBusy(`${id}:key-create`);
     setWorkloadMetaErr("");
     try {
-      const draft = keyDrafts[id] || { label: "", pinned_version: "", tenant: "" };
+      const draft = keyDrafts[id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
       const body = { label: draft.label.trim() };
       if (draft.pinned_version.trim()) body.pinned_version = draft.pinned_version.trim();
       if (draft.tenant.trim()) body.tenant = draft.tenant.trim();
+      const scopeMethods = String(draft.methods ?? "").split(/[,\s]+/).map((m) => m.trim().toUpperCase()).filter(Boolean);
+      const scopePrefixes = String(draft.path_prefixes ?? "").split(/[,\s]+/).map((m) => m.trim()).filter(Boolean);
+      if (scopeMethods.length || scopePrefixes.length) {
+        body.permissions = {};
+        if (scopeMethods.length) body.permissions.methods = scopeMethods;
+        if (scopePrefixes.length) body.permissions.path_prefixes = scopePrefixes;
+      }
       const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -624,7 +806,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
       }
       setIssuedWorkloadKey({ workload_id: id, label: d.label, key: d.key, pinned_version: d.pinned_version, key_prefix: d.key_prefix });
-      setKeyDrafts((prev) => ({ ...prev, [id]: { label: "", pinned_version: draft.pinned_version, tenant: draft.tenant } }));
+      setKeyDrafts((prev) => ({ ...prev, [id]: { label: "", pinned_version: draft.pinned_version, tenant: draft.tenant, methods: draft.methods ?? "", path_prefixes: draft.path_prefixes ?? "" } }));
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -837,9 +1019,24 @@ export function OpsView() {
   const lag = board?.ingest_lag ?? [];
   const pending = board?.settled_pending ?? {};
   const wake = board?.wake_ms ?? {};
-  // 被管基础设施 (契约纳管 v0): board.managed_infra rides the board snapshot —
-  // no extra fetch, no probing on read. Ownership stays with the object's owner.
-  const managedInfra = board?.managed_infra ?? null;
+  // 被管基础设施 (契约纳管 v0/v8): the full console detail (readings included)
+  // comes from GET /managed-infra; board.managed_infra is the summary fallback.
+  // Opening the panel never triggers probes — only the explicit 探测 button does.
+  const managedInfra = managedDetail?.data ?? board?.managed_infra ?? null;
+  const MANAGED_SUMMARY_STATUS_KEYS = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
+  const MANAGED_KIND_OPTIONS = ["runner-fleet", "model-gateway", "registry", "memory", "shared-workspace", "sandbox", "crawl-data", "other"];
+  const BUDGET_ALERT_LABEL = { none: "未配置", ok: "正常", warning: "接近上限", exceeded: "已超预算", unknown: "暂无读数" };
+  const budgetAlertCls = (level) =>
+    level === "exceeded" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
+      : level === "warning" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+        : level === "ok" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
+  const keyScopeLabel = (p) => {
+    if (!p?.restricted) return "不限";
+    const methods = p.methods ? p.methods.join(",") : "ANY";
+    const prefixes = p.path_prefixes ? p.path_prefixes.join(",") : "/*";
+    return `${methods} ${prefixes}`;
+  };
   const MANAGED_STATUS_LABEL = {
     healthy: "健康",
     unhealthy: "异常",
@@ -1018,35 +1215,137 @@ export function OpsView() {
           {managedInfra?.summary && (
             <div className="text-xs text-slate-500">
               共 <b>{managedInfra.summary.total ?? 0}</b> 个
-              {Object.entries(managedInfra.summary)
-                .filter(([k]) => k !== "total")
-                .map(([k, v]) => (
-                  <span key={k} className="ml-2">{MANAGED_STATUS_LABEL[k] ?? k} <b>{Number(v)}</b></span>
-                ))}
+              {MANAGED_SUMMARY_STATUS_KEYS.map((k) => (
+                <span key={k} className="ml-2">{MANAGED_STATUS_LABEL[k] ?? k} <b>{Number(managedInfra.summary[k] ?? 0)}</b></span>
+              ))}
+              {managedInfra.summary.capacity_reported != null && (
+                <span className="ml-2">容量读数 <b>{Number(managedInfra.summary.capacity_reported)}</b></span>
+              )}
+              {managedInfra.summary.usage_reported != null && (
+                <span className="ml-2">用量读数 <b>{Number(managedInfra.summary.usage_reported)}</b></span>
+              )}
             </div>
           )}
         </div>
-        {board?.managed_infra === undefined && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="managed-infra-form-toggle"
+            onClick={() => { setManagedFormOpen((v) => !v); setManagedErr(""); }}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+          >{managedFormOpen ? "收起登记" : "＋ 登记 / 重指向被管对象"}</button>
+          <button
+            type="button"
+            data-testid="managed-infra-refresh"
+            disabled={managedDetail?.loading}
+            onClick={() => loadManagedInfra()}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+          >{managedDetail?.loading ? "刷新中…" : "刷新读数"}</button>
+          <span className="text-xs text-slate-400">只读契约端点（health 必选 · capacity/usage 可选）；同一 id 再提交即重指向；探测需显式点击</span>
+        </div>
+        {managedErr && <div className="text-xs text-rose-600 dark:text-rose-400" data-testid="managed-infra-error">操作失败：{managedErr}</div>}
+        {managedDetail?.error && <div className="text-xs text-rose-600 dark:text-rose-400">读数加载失败：{managedDetail.error}</div>}
+        {managedFormOpen && (
+          <form onSubmit={submitManagedInfra} data-testid="managed-infra-form" className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">对象 ID *</span>
+                <input data-testid="managed-infra-id" className={wInputCls} value={managedDraft.id} placeholder="例如 runner-fleet-prod"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, id: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">类型</span>
+                <select data-testid="managed-infra-kind" className={wInputCls} value={managedDraft.kind}
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, kind: e.target.value }))}>
+                  {MANAGED_KIND_OPTIONS.map((k) => <option key={k} value={k}>{k}</option>)}
+                </select>
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">名称 *</span>
+                <input data-testid="managed-infra-name" className={wInputCls} value={managedDraft.display_name} placeholder="Runner Fleet"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, display_name: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">归属（原主）*</span>
+                <input data-testid="managed-infra-owner" className={wInputCls} value={managedDraft.owner} placeholder="platform"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, owner: e.target.value }))} />
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">health URL *</span>
+                <input data-testid="managed-infra-health" className={wInputCls} value={managedDraft.health} placeholder="http://svc:8080/health"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, health: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">capacity URL（可空）</span>
+                <input data-testid="managed-infra-capacity" className={wInputCls} value={managedDraft.capacity} placeholder="http://svc:8080/capacity"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, capacity: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">usage URL（可空）</span>
+                <input data-testid="managed-infra-usage" className={wInputCls} value={managedDraft.usage} placeholder="http://svc:8080/usage"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, usage: e.target.value }))} />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="submit" data-testid="managed-infra-submit" disabled={Boolean(managedBusy)}
+                className="px-2 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+              >{managedBusy === "register" ? "提交中…" : "登记 / 重指向"}</button>
+              <span className="text-xs text-slate-400">只发 GET · 只存最近一次读数 · 不改对象归属与实现</span>
+            </div>
+          </form>
+        )}
+        {board?.managed_infra === undefined && !managedInfra && (
           <div className="text-slate-500">此段不可用（observer 未升级到携带 managed_infra）——升级 observer 后自动出现。</div>
         )}
         {managedInfra && (managedInfra.objects ?? []).length === 0 && (
-          <div className="text-slate-500">尚未登记被管对象——经服务凭据向观测面声明被管对象的契约端点后，这里按最近一次探测显示状态。</div>
+          <div className="text-slate-500">尚未登记被管对象——点上方「登记 / 重指向被管对象」声明契约端点后，这里按最近一次探测显示状态与容量/用量读数。</div>
         )}
-        {(managedInfra?.objects ?? []).map((o) => (
-          <div key={o.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`px-1.5 rounded text-xs ${managedStatusCls(o.status)}`}>{MANAGED_STATUS_LABEL[o.status] ?? o.status}</span>
-              <span className="font-medium">{o.display_name}</span>
-              <span className="text-xs text-slate-400 font-mono">{o.id}</span>
-              <span className="text-xs text-slate-500">{o.kind}</span>
-              <span className="text-xs text-slate-400 ml-auto">{o.probed_at ? `探测于 ${fmtAgo(Date.now() - Number(o.probed_at))} 前` : "尚未探测"}</span>
+        {(managedInfra?.objects ?? []).map((o) => {
+          const rd = o.readings ?? null;
+          const readingLine = (key) => {
+            const r = rd?.[key];
+            if (!r) return null;
+            if (r.state === "ok") {
+              let text = "";
+              try { text = JSON.stringify(r.data); } catch { text = String(r.data); }
+              if (text.length > 180) text = `${text.slice(0, 180)}…`;
+              return <span className="text-slate-600 dark:text-slate-300 break-all">:{key} <code className="font-mono">{text}</code></span>;
+            }
+            if (r.state === "no_data") return <span className="text-slate-400">:{key} 暂无数据{r.reason ? `（${r.reason}）` : ""}</span>;
+            return <span className="text-rose-600 dark:text-rose-400">:{key} 不可达{r.reason ? `（${r.reason}）` : ""}</span>;
+          };
+          return (
+            <div key={o.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1" data-testid={`managed-infra-item-${o.id}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-1.5 rounded text-xs ${managedStatusCls(o.status)}`}>{MANAGED_STATUS_LABEL[o.status] ?? o.status}</span>
+                <span className="font-medium">{o.display_name}</span>
+                <span className="text-xs text-slate-400 font-mono">{o.id}</span>
+                <span className="text-xs text-slate-500">{o.kind}</span>
+                <span className="text-xs text-slate-400 ml-auto">{o.probed_at ? `探测于 ${fmtAgo(Date.now() - Number(o.probed_at))} 前` : "尚未探测"}</span>
+                <button
+                  type="button"
+                  data-testid={`managed-infra-probe-${o.id}`}
+                  disabled={Boolean(managedBusy)}
+                  onClick={() => probeManagedInfra(o.id)}
+                  className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                >{managedBusy === `probe:${o.id}` ? "探测中…" : "重新探测"}</button>
+              </div>
+              <div className="text-xs text-slate-500">
+                归属：{o.owner}（不改归属 · 只读契约读数）
+                {o.status_reason ? ` · 原因：${o.status_reason}` : ""}
+              </div>
+              {rd && (
+                <div className="text-xs flex flex-wrap gap-x-3 gap-y-1" data-testid={`managed-infra-readings-${o.id}`}>
+                  {readingLine("health")}
+                  {readingLine("capacity")}
+                  {readingLine("usage")}
+                </div>
+              )}
             </div>
-            <div className="text-xs text-slate-500">
-              归属：{o.owner}（不改归属 · 只读契约读数）
-              {o.status_reason ? ` · 原因：${o.status_reason}` : ""}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="runtime-workloads-panel">
@@ -1065,6 +1364,121 @@ export function OpsView() {
                   / 泄漏 <b>{runtimePlane.leases.leaked_active ?? 0}</b>
                 </span>
               )}
+            </div>
+          )}
+        </div>
+        {budgetAlerts && (budgetAlerts.summary?.total ?? 0) > 0 && (
+          <div data-testid="budget-alerts-panel" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/10 p-2 text-xs space-y-1">
+            <div className="font-medium">
+              预算告警：超限 <b>{budgetAlerts.summary.exceeded ?? 0}</b> · 接近上限 <b>{budgetAlerts.summary.warning ?? 0}</b>
+              <span className="ml-2 font-normal text-slate-400">超限后后续已定价调用将被 429 拒绝；告警只列出已配置且越过阈值的预算</span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(budgetAlerts.alerts ?? []).map((a) => (
+                <span
+                  key={`${a.scope}:${a.id}`}
+                  data-testid={`budget-alert-${a.scope}-${a.id}`}
+                  className={`px-1.5 py-0.5 rounded ${budgetAlertCls(a.level)}`}
+                >
+                  {a.scope === "tenant" ? "租户" : "workload"} {a.display_name} · {BUDGET_ALERT_LABEL[a.level] ?? a.level}
+                  {a.percent_used != null ? ` ${a.percent_used}%` : ""}
+                  {" "}（{a.spent_usd}/{a.limit_usd}，阈值 {a.threshold_percent}%）
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div data-testid="tenant-budget-panel" className="rounded-lg border border-slate-100 dark:border-slate-900 p-2 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">租户级花费预算</span>
+            <span className="text-xs text-slate-400">跨该租户所有已定价 workload 聚合（UTC 日/月）· 超限返回 429 TENANT_BUDGET_EXCEEDED + Retry-After · 未定价 workload 不计费也不受拦</span>
+          </div>
+          <form onSubmit={saveTenantBudget} data-testid="tenant-budget-form" className="flex flex-wrap gap-2 items-end">
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">租户 ID *</span>
+              <input
+                data-testid="tenant-budget-tenant"
+                className={wInputCls}
+                value={tenantBudgetDrafts.tenant}
+                placeholder="例如 tenant-a"
+                onChange={(e) => setTenantBudgetDrafts((d) => ({ ...d, tenant: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">上限 USD *</span>
+              <input
+                data-testid="tenant-budget-limit"
+                className={wInputCls}
+                value={tenantBudgetDrafts.limit_usd}
+                placeholder="例如 5"
+                onChange={(e) => setTenantBudgetDrafts((d) => ({ ...d, limit_usd: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">周期（UTC）</span>
+              <select
+                data-testid="tenant-budget-period"
+                className={wInputCls}
+                value={tenantBudgetDrafts.period}
+                onChange={(e) => setTenantBudgetDrafts((d) => ({ ...d, period: e.target.value }))}
+              >
+                <option value="monthly">每月</option>
+                <option value="daily">每日</option>
+              </select>
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">告警阈值 %（1–100）</span>
+              <input
+                data-testid="tenant-budget-alert"
+                className={wInputCls}
+                value={tenantBudgetDrafts.alert_percent}
+                placeholder="80"
+                onChange={(e) => setTenantBudgetDrafts((d) => ({ ...d, alert_percent: e.target.value }))}
+              />
+            </label>
+            <button
+              type="submit"
+              data-testid="tenant-budget-save"
+              disabled={Boolean(tenantBudgetBusy)}
+              className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+            >{tenantBudgetBusy === "save" ? "保存中…" : "保存租户预算"}</button>
+          </form>
+          {tenantBudgetErr && <div data-testid="tenant-budget-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{tenantBudgetErr}</div>}
+          {tenantBudgets.length > 0 && (
+            <div className="space-y-1">
+              {tenantBudgets.map((tb) => (
+                <div key={tb.tenant} data-testid={`tenant-budget-row-${tb.tenant}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
+                  <span className="font-mono font-medium">{tb.tenant}</span>
+                  <span className={`px-1.5 rounded ${budgetAlertCls(tb.alert?.level)}`} data-testid={`tenant-budget-alert-badge-${tb.tenant}`}>
+                    {BUDGET_ALERT_LABEL[tb.alert?.level] ?? tb.alert?.level ?? "—"}
+                    {tb.alert?.percent_used != null ? ` ${tb.alert.percent_used}%` : ""}
+                  </span>
+                  <span className="text-slate-500">
+                    已用 <b>${tb.spent_usd}</b> / ${tb.limit_usd} · 剩余 ${tb.remaining_usd} · {tb.calls_in_period} 次 · {tb.period === "daily" ? "每日" : "每月"} UTC
+                    {tb.alert?.threshold_percent != null ? ` · 告警线 ${tb.alert.threshold_percent}%` : ""}
+                    {tb.exceeded ? " · 已触顶" : ""}
+                  </span>
+                  {tb.resets_at && <span className="text-slate-400">重置 {fmtWhen(tb.resets_at)}</span>}
+                  <span className="ml-auto flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid={`tenant-budget-edit-${tb.tenant}`}
+                      onClick={() => setTenantBudgetDrafts({
+                        tenant: tb.tenant, limit_usd: String(tb.limit_usd), period: tb.period,
+                        alert_percent: String(tb.alert_percent ?? 80),
+                      })}
+                      className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700"
+                    >编辑</button>
+                    <button
+                      type="button"
+                      data-testid={`tenant-budget-clear-${tb.tenant}`}
+                      disabled={Boolean(tenantBudgetBusy)}
+                      onClick={() => clearTenantBudget(tb.tenant)}
+                      className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                    >{tenantBudgetBusy === `clear:${tb.tenant}` ? "清除中…" : "清除"}</button>
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -1445,6 +1859,7 @@ export function OpsView() {
                 const bd = budgetDrafts[w.id] || {
                   limit_usd: w.budget?.configured ? String(w.budget.limit_usd) : "",
                   period: w.budget?.period ?? "monthly",
+                  alert_percent: w.budget?.configured && w.budget?.alert_percent != null ? String(w.budget.alert_percent) : "80",
                 };
                 const budget = w.budget ?? {};
                 const guardBusy = (p) => workloadGuardBusy === `${w.id}:${p}`;
@@ -1453,7 +1868,7 @@ export function OpsView() {
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-medium">准入与预算护栏</span>
                       <span className="text-slate-400">谁可以被调 · 本期还能花多少</span>
-                      <span className="text-slate-400">拒绝调用返回 403 CALLER_NOT_ALLOWED / 429 WORKLOAD_BUDGET_EXCEEDED，并记入调用轨迹（不计费）</span>
+                      <span className="text-slate-400">拒绝调用返回 403 CALLER_NOT_ALLOWED / 429 WORKLOAD_BUDGET_EXCEEDED / TENANT_BUDGET_EXCEEDED / 403 KEY_SCOPE_DENIED，并记入调用轨迹（不计费）</span>
                     </div>
                     {workloadGuardErr && (
                       <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-guard-error-${w.id}`}>操作失败：{workloadGuardErr}</div>
@@ -1507,12 +1922,17 @@ export function OpsView() {
                             {budget.remaining_calls != null ? ` · 还可调用 ${budget.remaining_calls} 次` : ""}
                             {budget.resets_at ? ` · 重置 ${fmtWhen(budget.resets_at)}（UTC ${budget.period === "daily" ? "每日" : "每月"}）` : ""}
                             {budget.exceeded ? " · 已触顶，后续调用将被拒" : ""}
+                            <span className="ml-1" data-testid={`workload-budget-alert-${w.id}`}>
+                              <span className={`px-1.5 rounded ${budgetAlertCls(budget.alert?.level)}`}>{BUDGET_ALERT_LABEL[budget.alert?.level] ?? budget.alert?.level ?? "—"}</span>
+                              {budget.alert?.percent_used != null ? ` ${budget.alert.percent_used}%` : ""}
+                              {budget.alert?.threshold_percent != null ? ` / 告警线 ${budget.alert.threshold_percent}%` : ""}
+                            </span>
                           </div>
                         )}
                         {!budget.priced && (
                           <div className="text-xs text-amber-600 dark:text-amber-400">该 workload 未设置正的 unit_price_usd，无法配置花费预算。</div>
                         )}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                           <label className="text-xs space-y-1">
                             <span className="block text-slate-500">上限 USD *</span>
                             <input
@@ -1534,6 +1954,16 @@ export function OpsView() {
                               <option value="monthly">每月</option>
                               <option value="daily">每日</option>
                             </select>
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">告警阈值 %（1–100，默认 80）</span>
+                            <input
+                              data-testid={`workload-budget-alert-input-${w.id}`}
+                              className={wInputCls}
+                              value={bd.alert_percent ?? "80"}
+                              placeholder="80"
+                              onChange={(e) => setBudgetDrafts((prev) => ({ ...prev, [w.id]: { ...bd, alert_percent: e.target.value } }))}
+                            />
                           </label>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -1565,7 +1995,7 @@ export function OpsView() {
                 const versions = meta.data?.versions?.versions ?? [];
                 const keys = meta.data?.keys?.keys ?? [];
                 const vd = versionDrafts[w.id] || { version: "", entry_url: "" };
-                const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "" };
+                const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
                 return (
                   <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-meta-${w.id}`}>
                     {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
@@ -1655,13 +2085,14 @@ export function OpsView() {
                                   <th className="px-2 py-1 font-normal">前缀</th>
                                   <th className="px-2 py-1 font-normal">租户</th>
                                   <th className="px-2 py-1 font-normal">锁定版本</th>
+                                  <th className="px-2 py-1 font-normal">作用域权限</th>
                                   <th className="px-2 py-1 font-normal">状态</th>
                                   <th className="px-2 py-1 font-normal">操作</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {keys.length === 0 && (
-                                  <tr><td colSpan={6} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本。</td></tr>
+                                  <tr><td colSpan={7} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本/作用域权限。</td></tr>
                                 )}
                                 {keys.map((k) => (
                                   <tr key={k.key_id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
@@ -1669,6 +2100,7 @@ export function OpsView() {
                                     <td className="px-2 py-1 font-mono">{k.key_prefix}…</td>
                                     <td className="px-2 py-1">{k.tenant}</td>
                                     <td className="px-2 py-1 font-mono">{k.pinned_version || "跟随 active"}</td>
+                                    <td className="px-2 py-1 font-mono" data-testid={`workload-key-scope-${w.id}-${k.key_id}`}>{keyScopeLabel(k.permissions)}</td>
                                     <td className="px-2 py-1">{k.active ? "有效" : "已吊销"}</td>
                                     <td className="px-2 py-1">
                                       {k.active ? (
@@ -1717,6 +2149,26 @@ export function OpsView() {
                                 onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, tenant: e.target.value } }))}
                               />
                             </label>
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">允许方法（可空，逗号分隔）</span>
+                              <input
+                                data-testid={`workload-key-methods-${w.id}`}
+                                className={wInputCls}
+                                value={kd.methods ?? ""}
+                                placeholder="GET, POST（空=不限）"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, methods: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">允许路径前缀（可空，逗号分隔）</span>
+                              <input
+                                data-testid={`workload-key-prefixes-${w.id}`}
+                                className={wInputCls}
+                                value={kd.path_prefixes ?? ""}
+                                placeholder="/health, /docs（空=不限）"
+                                onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [w.id]: { ...kd, path_prefixes: e.target.value } }))}
+                              />
+                            </label>
                             <button
                               type="submit"
                               data-testid={`workload-key-create-${w.id}`}
@@ -1724,7 +2176,7 @@ export function OpsView() {
                               className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
                             >{workloadMetaBusy === `${w.id}:key-create` ? "签发中…" : "签发凭据"}</button>
                           </form>
-                          <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定以凭据为准。</div>
+                          <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定/作用域权限以凭据为准；越权入口调用返回 403 KEY_SCOPE_DENIED 并记入拒绝轨迹（不建租约、不计费）。</div>
                         </div>
                       </div>
                     )}

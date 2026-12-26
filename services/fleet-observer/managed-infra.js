@@ -230,7 +230,16 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
   function summarize(objects) {
     const summary = Object.fromEntries(MANAGED_INFRA_STATUSES.map((s) => [s, 0]));
     summary.total = objects.length;
-    for (const o of objects) summary[o.status] = (summary[o.status] ?? 0) + 1;
+    // v8: how many objects currently carry a last reading for the optional
+    // capacity / usage endpoints (state === "ok"). Absence is reported as 0,
+    // never inferred from health.
+    summary.capacity_reported = 0;
+    summary.usage_reported = 0;
+    for (const o of objects) {
+      summary[o.status] = (summary[o.status] ?? 0) + 1;
+      if (o.readings?.capacity?.state === "ok") summary.capacity_reported += 1;
+      if (o.readings?.usage?.state === "ok") summary.usage_reported += 1;
+    }
     return summary;
   }
 

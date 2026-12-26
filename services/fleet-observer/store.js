@@ -402,8 +402,12 @@ export function createEventStore({ file, pgUri } = {}) {
     pinned_version TEXT,
     created_at INTEGER NOT NULL,
     created_by TEXT NOT NULL DEFAULT '',
-    revoked_at INTEGER
+    revoked_at INTEGER,
+    permissions_json TEXT NOT NULL DEFAULT '{}'
   )`);
+  if (!db.prepare("PRAGMA table_info(runtime_workload_keys)").all().some((c) => c.name === "permissions_json")) {
+    db.exec("ALTER TABLE runtime_workload_keys ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '{}'");
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON runtime_workload_keys(workload_id)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON runtime_workload_keys(key_hash)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_events (
@@ -436,6 +440,20 @@ export function createEventStore({ file, pgUri } = {}) {
     workload_id TEXT PRIMARY KEY,
     limit_usd REAL NOT NULL,
     period TEXT NOT NULL,
+    alert_percent REAL NOT NULL DEFAULT 80,
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+  )`);
+  if (!db.prepare("PRAGMA table_info(runtime_workload_budgets)").all().some((c) => c.name === "alert_percent")) {
+    db.exec("ALTER TABLE runtime_workload_budgets ADD COLUMN alert_percent REAL NOT NULL DEFAULT 80");
+  }
+  // Runtime plane v8: tenant-level spend budget across every workload of the
+  // tenant, plus a configured alert threshold on tenant and workload budgets.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_tenant_budgets (
+    tenant TEXT PRIMARY KEY,
+    limit_usd REAL NOT NULL,
+    period TEXT NOT NULL,
+    alert_percent REAL NOT NULL DEFAULT 80,
     updated_at INTEGER NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
   )`);
@@ -593,6 +611,12 @@ export function createEventStore({ file, pgUri } = {}) {
     created_at: Number(r.created_at),
     created_by: r.created_by ?? "",
     revoked_at: r.revoked_at == null ? null : Number(r.revoked_at),
+    permissions: (() => {
+      try {
+        const parsed = JSON.parse(r.permissions_json || "{}");
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch { return {}; }
+    })(),
   } : null;
 
   const mapLease = (r) => r ? {
@@ -1148,10 +1172,11 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeWorkloadKeyAdd(k) {
       db.prepare(`INSERT INTO runtime_workload_keys
-        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`).run(
+        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`).run(
         k.key_id, k.workload_id, k.label, k.key_prefix, k.key_hash, k.tenant,
         k.pinned_version ?? null, Number(k.created_at), k.created_by ?? "",
+        JSON.stringify(k.permissions ?? {}),
       );
       return this.runtimeWorkloadKeyGet(k.key_id);
     },
@@ -1269,6 +1294,7 @@ export function createEventStore({ file, pgUri } = {}) {
         workload_id: r.workload_id,
         limit_usd: Number(r.limit_usd),
         period: r.period === "daily" ? "daily" : "monthly",
+        alert_percent: r.alert_percent == null ? 80 : Number(r.alert_percent),
         updated_at: Number(r.updated_at),
         updated_by: r.updated_by ?? "",
       };
@@ -1276,13 +1302,14 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeWorkloadBudgetSet(b, nowMs) {
       db.prepare(`INSERT INTO runtime_workload_budgets
-        (workload_id, limit_usd, period, updated_at, updated_by)
-        VALUES (?, ?, ?, ?, ?)
+        (workload_id, limit_usd, period, alert_percent, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(workload_id) DO UPDATE SET limit_usd = excluded.limit_usd,
-          period = excluded.period, updated_at = excluded.updated_at,
-          updated_by = excluded.updated_by`).run(
-        b.workload_id, Number(b.limit_usd), b.period, Number(nowMs),
-        String(b.updated_by ?? "").slice(0, 200),
+          period = excluded.period, alert_percent = excluded.alert_percent,
+          updated_at = excluded.updated_at, updated_by = excluded.updated_by`).run(
+        b.workload_id, Number(b.limit_usd), b.period,
+        b.alert_percent == null ? 80 : Number(b.alert_percent),
+        Number(nowMs), String(b.updated_by ?? "").slice(0, 200),
       );
       return this.runtimeWorkloadBudgetGet(b.workload_id);
     },
@@ -1290,6 +1317,56 @@ export function createEventStore({ file, pgUri } = {}) {
     runtimeWorkloadBudgetClear(workloadId) {
       const res = db.prepare("DELETE FROM runtime_workload_budgets WHERE workload_id = ?").run(workloadId);
       return Number(res?.changes ?? 0) > 0;
+    },
+
+    runtimeTenantBudgetGet(tenant) {
+      const r = db.prepare("SELECT * FROM runtime_tenant_budgets WHERE tenant = ?").get(tenant);
+      if (!r) return null;
+      return {
+        tenant: r.tenant,
+        limit_usd: Number(r.limit_usd),
+        period: r.period === "daily" ? "daily" : "monthly",
+        alert_percent: r.alert_percent == null ? 80 : Number(r.alert_percent),
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      };
+    },
+
+    runtimeTenantBudgetSet(b, nowMs) {
+      db.prepare(`INSERT INTO runtime_tenant_budgets
+        (tenant, limit_usd, period, alert_percent, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant) DO UPDATE SET limit_usd = excluded.limit_usd,
+          period = excluded.period, alert_percent = excluded.alert_percent,
+          updated_at = excluded.updated_at, updated_by = excluded.updated_by`).run(
+        b.tenant, Number(b.limit_usd), b.period,
+        b.alert_percent == null ? 80 : Number(b.alert_percent),
+        Number(nowMs), String(b.updated_by ?? "").slice(0, 200),
+      );
+      return this.runtimeTenantBudgetGet(b.tenant);
+    },
+
+    runtimeTenantBudgetClear(tenant) {
+      const res = db.prepare("DELETE FROM runtime_tenant_budgets WHERE tenant = ?").run(tenant);
+      return Number(res?.changes ?? 0) > 0;
+    },
+
+    runtimeTenantBudgetList() {
+      return db.prepare("SELECT * FROM runtime_tenant_budgets ORDER BY tenant").all().map((r) => ({
+        tenant: r.tenant,
+        limit_usd: Number(r.limit_usd),
+        period: r.period === "daily" ? "daily" : "monthly",
+        alert_percent: r.alert_percent == null ? 80 : Number(r.alert_percent),
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      }));
+    },
+
+    runtimeTenantAcceptedByWorkload(tenant, sinceMs, untilMs) {
+      return db.prepare(`SELECT workload_id, COUNT(*) AS n FROM runtime_invocations
+        WHERE tenant = ? AND outcome != 'rejected' AND started_at >= ? AND started_at < ?
+        GROUP BY workload_id`).all(tenant, Number(sinceMs), Number(untilMs))
+        .map((r) => ({ workload_id: r.workload_id, calls: Number(r.n) || 0 }));
     },
 
     runtimeInvocationCountAccepted(workloadId, sinceMs, untilMs) {
