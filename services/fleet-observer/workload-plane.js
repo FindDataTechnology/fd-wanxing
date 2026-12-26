@@ -22,6 +22,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
+import { ALERT_WEBHOOK_EVENTS, ALERT_WEBHOOK_DEFAULT_EVENTS } from "./alert-webhooks.js";
 
 export const RUNTIME_CONTRACT = "wanxing-runtime.v1";
 
@@ -53,6 +54,9 @@ export const WORKLOAD_CAPABILITIES = [
   "alert_webhooks",
 ];
 export const WORKLOAD_ACTIONS = ["pause", "resume", "retire"];
+// Runtime plane v10: tenant-level configuration audit actions (separate from
+// workload lifecycle events; tenant quota/budget are not workload-scoped).
+export const TENANT_AUDIT_ACTIONS = ["quota_set", "quota_reset", "tenant_budget_set", "tenant_budget_clear"];
 export const VERSION_STATUSES = ["active", "retired"];
 export const CALLER_KINDS = ["platform", "workload-key", "anonymous", "invalid-key"];
 export const LISTING_STATUSES = ["unlisted", "pending", "approved", "rejected"];
@@ -476,11 +480,13 @@ export function createWorkloadPlane({
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
+        tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
         alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error"],
         alert_delivery: ["id", "webhook_id", "event", "alert_key", "level", "status", "http_status", "error", "attempted_at", "duration_ms", "payload"],
       },
       alerts: {
-        events: ["budget", "managed_infra"],
+        events: [...ALERT_WEBHOOK_EVENTS],
+        default_events: [...ALERT_WEBHOOK_DEFAULT_EVENTS],
         test_event: "test",
         signature_header: "x-wanxing-signature",
         signature_scheme: "sha256=<hex hmac-sha256 of the exact raw request body>",
@@ -496,6 +502,7 @@ export function createWorkloadPlane({
         listing: LISTING_STATUSES,
         caller_kind: CALLER_KINDS,
         actions: WORKLOAD_ACTIONS,
+        tenant_actions: TENANT_AUDIT_ACTIONS,
         admission_mode: ADMISSION_MODES,
         budget_period: BUDGET_PERIODS,
         budget_alert_level: BUDGET_ALERT_LEVELS,
@@ -1691,13 +1698,38 @@ export function createWorkloadPlane({
     if (!intInRange(input.max_concurrent_leases, 1, 100000)) errors.push("max_concurrent_leases must be an integer in 1..100000");
     if (!intInRange(input.max_calls_per_minute, 1, 1000000)) errors.push("max_calls_per_minute must be an integer in 1..1000000");
     if (errors.length) return { ok: false, status: 400, error: errorBody("INVALID_QUOTA", "invalid tenant quota", { details: errors }) };
+    const at = now();
+    const actorStr = String(actor || "service").slice(0, 200);
     const row = store.runtimeTenantQuotaSet({
       tenant: t,
       max_concurrent_leases: input.max_concurrent_leases,
       max_calls_per_minute: input.max_calls_per_minute,
-      updated_by: String(actor || "service").slice(0, 200),
-    }, now());
+      updated_by: actorStr,
+    }, at);
+    store.runtimeTenantEventAdd({
+      id: `tevt_${ulid()}`, tenant: t, action: "quota_set", actor: actorStr,
+      reason: `max_concurrent_leases=${input.max_concurrent_leases}, max_calls_per_minute=${input.max_calls_per_minute}`, at,
+    });
     return { ok: true, status: 200, quota: { ...row, source: "configured" } };
+  }
+
+  // Runtime plane v10: reset a tenant's configured quota back to deployment
+  // defaults (deletes only the override row; idempotent, no-op is not audited).
+  function resetQuota(tenantRaw, { actor = "service" } = {}) {
+    const tenant = typeof tenantRaw === "string" ? tenantRaw.trim() : "";
+    if (!TENANT_RE.test(tenant)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUOTA", "tenant must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$") };
+    }
+    const at = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    const changed = store.runtimeTenantQuotaRemove(tenant);
+    if (changed) {
+      store.runtimeTenantEventAdd({
+        id: `tevt_${ulid()}`, tenant, action: "quota_reset", actor: actorStr,
+        reason: `reset to defaults (max_concurrent_leases=${defaults.max_concurrent_leases}, max_calls_per_minute=${defaults.max_calls_per_minute})`, at,
+      });
+    }
+    return { ok: true, status: 200, quota: { ...effectiveQuota(tenant), reset: changed } };
   }
 
   function setAdmission(workloadId, input, { actor = "service" } = {}) {
@@ -2005,10 +2037,15 @@ export function createWorkloadPlane({
     const existing = store.runtimeTenantBudgetGet(tenant);
     const alertPercent = parsed.value.alert_percent ?? existing?.alert_percent ?? DEFAULT_ALERT_PERCENT;
     const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
     store.runtimeTenantBudgetSet({
       tenant, limit_usd: limitUsd, period, alert_percent: alertPercent,
-      updated_by: String(actor || "service").slice(0, 200),
+      updated_by: actorStr,
     }, t);
+    store.runtimeTenantEventAdd({
+      id: `tevt_${ulid()}`, tenant, action: "tenant_budget_set", actor: actorStr,
+      reason: `limit_usd=${limitUsd}, period=${period}, alert_percent=${alertPercent}`, at: t,
+    });
     return { ok: true, status: 200, tenant, budget: tenantBudgetView(tenant, t) };
   }
 
@@ -2022,6 +2059,12 @@ export function createWorkloadPlane({
     }
     const t = now();
     const changed = store.runtimeTenantBudgetClear(tenant);
+    if (changed) {
+      store.runtimeTenantEventAdd({
+        id: `tevt_${ulid()}`, tenant, action: "tenant_budget_clear", actor: String(actor || "service").slice(0, 200),
+        reason: "cleared", at: t,
+      });
+    }
     return { ok: true, status: 200, changed, tenant, budget: tenantBudgetView(tenant, t) };
   }
 
@@ -2228,6 +2271,36 @@ export function createWorkloadPlane({
         contract: RUNTIME_CONTRACT,
         generated_at: now(),
         filters: { workload_id: workloadId, action, since, until, limit },
+        total,
+        shown: events.length,
+        events,
+      },
+    };
+  }
+
+  // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
+  // budget set/clear). Same filter/validation discipline as the workload audit.
+  function listTenantAuditEvents(query = {}) {
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 50;
+    const tenant = query.tenant ? String(query.tenant).trim() : null;
+    const action = query.action ? String(query.action).trim() : null;
+    const { total, events } = store.runtimeTenantEvents({ limit, tenant, action, since, until });
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        contract: RUNTIME_CONTRACT,
+        generated_at: now(),
+        filters: { tenant, action, since, until, limit },
         total,
         shown: events.length,
         events,
@@ -2838,6 +2911,26 @@ export function createWorkloadPlane({
     return out;
   }
 
+  // Runtime plane v10: quality signals for alert webhooks. Only `online`
+  // workloads are projected; health/SLA readings come from the same fields the
+  // board reads (no inferred health, no fabricated availability when calls=0).
+  function alertSignals() {
+    const t = now();
+    const workloads = store.runtimeWorkloadList()
+      .filter((r) => r.status === "online")
+      .map((r) => ({
+        id: r.id,
+        display_name: r.display_name,
+        owner: r.owner,
+        tenant: r.tenant,
+        status: r.status,
+        health: { status: r.health_status, reason: r.health_reason ?? null, probed_at: r.health_probed_at ?? null },
+        sla_target: r.sla_target,
+        sla_window: slaWindowOf(r, t, 24),
+      }));
+    return { generated_at: t, workloads };
+  }
+
   function activeLeaseCount() {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -2868,6 +2961,7 @@ export function createWorkloadPlane({
     resolveEntryCredential,
     getQuota,
     setQuota,
+    resetQuota,
     setAdmission,
     setBudget,
     clearBudget,
@@ -2882,6 +2976,8 @@ export function createWorkloadPlane({
     releaseLease,
     listLeases,
     listAuditEvents,
+    listTenantAuditEvents,
+    alertSignals,
     listInvocations,
     slaFor,
     listSettlements,

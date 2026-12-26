@@ -340,6 +340,23 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           updated_by: init.headers?.["x-wanxing-actor"] || "service",
         }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url === "https://obs.internal/api/fleet/v1/tenants/tenant-a/quota" && init.method === "DELETE") {
+        return new Response(JSON.stringify({
+          tenant: "tenant-a", max_concurrent_leases: 8, max_calls_per_minute: 240,
+          source: "default", reset: true, updated_by: init.headers?.["x-wanxing-actor"] || "service",
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/tenant-audit")) {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 2,
+          filters: { tenant: null, action: null, since: null, until: null, limit: 20 },
+          total: 2, shown: 2,
+          events: [
+            { id: "tevt_2", tenant: "tenant-a", action: "quota_reset", actor: "console", reason: "reset to defaults (max_concurrent_leases=8, max_calls_per_minute=240)", at: 2 },
+            { id: "tevt_1", tenant: "tenant-a", action: "quota_set", actor: "console", reason: "max_concurrent_leases=12, max_calls_per_minute=600", at: 1 },
+          ],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/audit")) {
         return new Response(JSON.stringify({
           contract: "wanxing-runtime.v1", generated_at: 1,
@@ -1706,6 +1723,46 @@ test("runtime plane v9: console gate forwards audit, alert webhooks, tenant quot
     assert.equal(removeCall.url, "https://obs.internal/api/fleet/v1/managed-infra/wx-infra");
     assert.equal(removeCall.method, "DELETE", "managed-infra removal forwards DELETE");
     assert.equal(removeCall.headers["x-wanxing-actor"], "console");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v10: tenant quota reset + tenant audit console forwarding ──
+test("runtime plane v10: console gate forwards tenant quota reset (DELETE) and tenant audit with query, actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/tenants/tenant-a/quota/reset`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/tenant-audit?limit=20`)).status, 401);
+
+    const audit = await fetch(`${base}/api/fleet/v1/tenant-audit?limit=20&tenant=tenant-a`, { headers: H });
+    assert.equal(audit.status, 200);
+    const auditJson = await audit.json();
+    assert.equal(auditJson.total, 2);
+    assert.equal(auditJson.events[0].action, "quota_reset");
+    assert.equal(auditJson.events[0].actor, "console");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/tenant-audit?limit=20&tenant=tenant-a");
+
+    const reset = await fetch(`${base}/api/wanxing/v1/console/tenants/tenant-a/quota/reset`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(reset.status, 200);
+    const rj = await reset.json();
+    assert.equal(rj.source, "default");
+    assert.equal(rj.reset, true);
+    assert.equal(rj.max_concurrent_leases, 8);
+    assert.equal(rj.max_calls_per_minute, 240);
+    assert.equal(rj.updated_by, "console");
+    const resetCall = obsCalls.at(-1);
+    assert.equal(resetCall.url, "https://obs.internal/api/fleet/v1/tenants/tenant-a/quota");
+    assert.equal(resetCall.method, "DELETE", "tenant quota reset forwards DELETE");
+    assert.equal(resetCall.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(resetCall.body), {});
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

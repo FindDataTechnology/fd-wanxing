@@ -1286,3 +1286,29 @@ test("runtime plane v9: OpsView exposes alert webhook management, delivery log, 
     assert.ok(src.includes(needle), `OpsView missing v9 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v10: quality alert events, quota reset, tenant audit panel ──
+test("runtime plane v10: OpsView exposes workload_health/sla_breach checkboxes, quota reset and tenant audit panel markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "alert-webhook-event-workload-health",
+    "alert-webhook-event-sla-breach",
+    "workload_health",
+    "sla_breach",
+    "健康退化",
+    "SLA 违约",
+    "tenant-quota-reset",
+    "resetTenantQuota",
+    "恢复默认配额",
+    "/quota/reset",
+    "tenant-audit-panel",
+    "tenant-audit-refresh",
+    "tenant-audit-error",
+    "tenant-audit-event-",
+    "loadTenantAuditEvents",
+    "GET /api/fleet/v1/tenant-audit",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v10 surface marker: ${needle}`);
+  }
+});

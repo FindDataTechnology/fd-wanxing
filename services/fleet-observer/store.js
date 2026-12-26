@@ -454,6 +454,19 @@ export function createEventStore({ file, pgUri } = {}) {
     updated_at INTEGER NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
   )`);
+  // Runtime plane v10: append-only tenant-level config audit (quota set/reset,
+  // tenant budget set/clear). Workload events stay in runtime_workload_events;
+  // tenant-scoped operator changes get their own stream so nothing is inferred.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_tenant_events (
+    id TEXT PRIMARY KEY,
+    tenant TEXT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    reason TEXT,
+    at INTEGER NOT NULL
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_tenant_events_tenant ON runtime_tenant_events(tenant, at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_tenant_events_at ON runtime_tenant_events(at)`);
   // Runtime plane v7: admission allowlist + spend budget guard, both keyed to
   // one workload. Policy/budget rows outlive raw events like the workload
   // declaration; no business payload is stored here.
@@ -1311,6 +1324,32 @@ export function createEventStore({ file, pgUri } = {}) {
       };
     },
 
+    // Runtime plane v10: tenant-level config audit (quota / tenant budget).
+    runtimeTenantEventAdd(ev) {
+      db.prepare(`INSERT INTO runtime_tenant_events (id, tenant, action, actor, reason, at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run(ev.id, ev.tenant, ev.action, ev.actor ?? "", ev.reason ?? null, Number(ev.at));
+    },
+
+    runtimeTenantEvents({ limit = 50, tenant = null, action = null, since = null, until = null } = {}) {
+      const where = [];
+      const params = [];
+      if (tenant) { where.push("tenant = ?"); params.push(tenant); }
+      if (action) { where.push("action = ?"); params.push(action); }
+      if (since != null) { where.push("at >= ?"); params.push(Number(since)); }
+      if (until != null) { where.push("at <= ?"); params.push(Number(until)); }
+      const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM runtime_tenant_events ${clause}`).get(...params)?.n ?? 0);
+      const rows = db.prepare(`SELECT * FROM runtime_tenant_events ${clause} ORDER BY at DESC, id DESC LIMIT ?`)
+        .all(...params, Number(limit));
+      return {
+        total,
+        events: rows.map((r) => ({
+          id: r.id, tenant: r.tenant, action: r.action,
+          actor: r.actor ?? "", reason: r.reason ?? null, at: Number(r.at),
+        })),
+      };
+    },
+
     // ── Runtime plane v9: alert webhooks + delivery log ─────────────────────
     runtimeAlertWebhookAdd(row) {
       db.prepare(`INSERT INTO runtime_alert_webhooks
@@ -1407,6 +1446,11 @@ export function createEventStore({ file, pgUri } = {}) {
         updated_at: Number(r.updated_at),
         updated_by: r.updated_by ?? "",
       }));
+    },
+
+    runtimeTenantQuotaRemove(tenant) {
+      const res = db.prepare("DELETE FROM runtime_tenant_quotas WHERE tenant = ?").run(tenant);
+      return Number(res?.changes ?? 0) > 0;
     },
 
     // Runtime plane v7: per-workload admission policy (open | allowlist) and

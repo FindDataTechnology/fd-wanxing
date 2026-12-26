@@ -450,10 +450,16 @@ export function registerConsoleRoutes(app, {
     // Reads stay under the console gate through fleetForward; every write
     // carries the console identity as actor and is validated by the observer.
     app.get("/api/fleet/v1/audit", fleetForward((req) => `/api/fleet/v1/audit${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/tenant-audit", fleetForward((req) => `/api/fleet/v1/tenant-audit${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
     app.get("/api/fleet/v1/alert-deliveries", fleetForward((req) => `/api/fleet/v1/alert-deliveries${new URL(req.originalUrl, "http://local").search}`));
     app.post("/api/wanxing/v1/console/tenants/:tenant/quota", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`, "PUT"));
+    // Runtime plane v10: reset a tenant's quota override back to defaults
+    // (DELETE forwarded under the console gate so the observer records the
+    // console identity as actor and writes a quota_reset tenant audit event).
+    app.post("/api/wanxing/v1/console/tenants/:tenant/quota/reset", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`, "DELETE"));
     app.post("/api/wanxing/v1/console/managed-infra/:id/remove", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}`, "DELETE"));
     app.post("/api/wanxing/v1/console/alert-webhooks", express.json({ limit: "8kb" }),

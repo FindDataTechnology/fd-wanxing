@@ -149,10 +149,14 @@ export function OpsView() {
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
-  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true }, cooldown_secs: "300" });
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false }, cooldown_secs: "300" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret} shown once
   const [audit, setAudit] = useState(null); // {events,total,shown}
   const [auditErr, setAuditErr] = useState("");
+  // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
+  // budget set/clear), alongside the workload audit above.
+  const [tenantAudit, setTenantAudit] = useState(null); // {events,total,shown}
+  const [tenantAuditErr, setTenantAuditErr] = useState("");
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -178,6 +182,7 @@ export function OpsView() {
     loadManagedInfra();
     loadAlertWebhooks();
     loadAuditEvents();
+    loadTenantAuditEvents();
     const t = setInterval(load, 30_000);
     return () => {
       live = false;
@@ -516,6 +521,7 @@ export function OpsView() {
       }
       await loadTenantBudgets();
       await reloadWorkloadBoard();
+      await loadTenantAuditEvents();
     } catch (err) {
       setTenantBudgetErr(String(err?.message || err));
     } finally {
@@ -536,6 +542,7 @@ export function OpsView() {
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       await loadTenantBudgets();
       await reloadWorkloadBoard();
+      await loadTenantAuditEvents();
     } catch (err) {
       setTenantBudgetErr(String(err?.message || err));
     } finally {
@@ -576,6 +583,19 @@ export function OpsView() {
     }
   };
 
+  const loadTenantAuditEvents = async () => {
+    try {
+      const r = await authFetch("/api/fleet/v1/tenant-audit?limit=20");
+      if (r.status === 401 || r.status === 403) return;
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setTenantAudit(d);
+      setTenantAuditErr("");
+    } catch (err) {
+      setTenantAuditErr(String(err?.message || err));
+    }
+  };
+
   const createAlertWebhook = async (e) => {
     e.preventDefault();
     setAlertBusy("create");
@@ -608,7 +628,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
       }
       setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
-      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true }, cooldown_secs: "300" });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false }, cooldown_secs: "300" });
       setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
       await loadAlertWebhooks();
     } catch (err) {
@@ -716,6 +736,37 @@ export function OpsView() {
       }
       setTenantQuotaMsg(`已保存租户 ${res.tenant ?? tenant} 配额：并发 ${res.max_concurrent_leases} · 每分钟 ${res.max_calls_per_minute}（${res.source ?? "configured"}）`);
       await reloadWorkloadBoard();
+      await loadTenantAuditEvents();
+    } catch (err) {
+      setTenantQuotaErr(String(err?.message || err));
+    } finally {
+      setTenantQuotaBusy(false);
+    }
+  };
+
+  // Runtime plane v10: delete the tenant's quota override via console gate
+  // (observer DELETE); effective quota falls back to deployment defaults.
+  const resetTenantQuota = async () => {
+    setTenantQuotaBusy(true);
+    setTenantQuotaErr("");
+    setTenantQuotaMsg("");
+    try {
+      const tenant = String(tenantQuotaDrafts.tenant ?? "").trim();
+      if (!tenant) throw new Error("请填写租户 ID");
+      const r = await authFetch(`/api/wanxing/v1/console/tenants/${encodeURIComponent(tenant)}/quota/reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setTenantQuotaMsg(`已恢复租户 ${tenant} 默认配额：并发 ${res.max_concurrent_leases} · 每分钟 ${res.max_calls_per_minute}（${res.reset ? "已删除覆盖配置" : "原本即默认"}）`);
+      await reloadWorkloadBoard();
+      await loadTenantAuditEvents();
     } catch (err) {
       setTenantQuotaErr(String(err?.message || err));
     } finally {
@@ -1748,7 +1799,14 @@ export function OpsView() {
               data-testid="tenant-quota-save"
               disabled={tenantQuotaBusy}
               className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
-            >{tenantQuotaBusy ? "保存中…" : "保存租户配额"}</button>
+            >{tenantQuotaBusy ? "处理中…" : "保存租户配额"}</button>
+            <button
+              type="button"
+              data-testid="tenant-quota-reset"
+              disabled={tenantQuotaBusy}
+              onClick={() => resetTenantQuota()}
+              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+            >{tenantQuotaBusy ? "处理中…" : "恢复默认配额"}</button>
           </form>
           {tenantQuotaErr && <div data-testid="tenant-quota-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{tenantQuotaErr}</div>}
           {tenantQuotaMsg && <div data-testid="tenant-quota-ok" className="text-xs text-emerald-600 dark:text-emerald-400">{tenantQuotaMsg}</div>}
@@ -2699,7 +2757,7 @@ export function OpsView() {
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="alert-webhooks-panel">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold">
-            告警通知 Webhook <span className="text-xs font-normal text-slate-400">（预算阈值 / 被管基础设施退化 · HMAC-SHA256 签名 · 冷却去重 · 每次投递留痕）</span>
+            告警通知 Webhook <span className="text-xs font-normal text-slate-400">（预算阈值 / 被管基础设施退化 / 运行健康退化与 SLA 违约 · HMAC-SHA256 签名 · 冷却去重 · 每次投递留痕）</span>
           </div>
           <button
             type="button"
@@ -2758,6 +2816,24 @@ export function OpsView() {
             />
             <span>被管对象退化</span>
           </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-workload-health"
+              checked={Boolean(alertDraft.events?.workload_health)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, workload_health: e.target.checked } }))}
+            />
+            <span>工作负载健康</span>
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-sla-breach"
+              checked={Boolean(alertDraft.events?.sla_breach)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, sla_breach: e.target.checked } }))}
+            />
+            <span>SLA 违约</span>
+          </label>
           <button
             type="submit"
             data-testid="alert-webhook-submit"
@@ -2775,7 +2851,7 @@ export function OpsView() {
           </div>
         )}
         {alertWebhooks.length === 0 && (
-          <div className="text-xs text-slate-400">尚未登记告警 Webhook——创建后 observer 会每 60 秒扫描已配置预算告警与被管对象退化，按冷却去重签名投递。</div>
+          <div className="text-xs text-slate-400">尚未登记告警 Webhook——创建后 observer 会每 60 秒扫描已配置预算告警、被管对象退化与运行质量（健康/SLA），按冷却去重签名投递。</div>
         )}
         {alertWebhooks.length > 0 && (
           <div className="space-y-1">
@@ -2783,7 +2859,7 @@ export function OpsView() {
               <div key={w.id} data-testid={`alert-webhook-row-${w.id}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
                 <span className="font-medium">{w.label}</span>
                 <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
-                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev)).join(" / ")}</span>
+                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
                 <span className={`px-1.5 rounded ${w.last_status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : w.last_status === "failed" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
                   {w.last_status === "delivered" ? "最近送达" : w.last_status === "failed" ? "最近失败" : "尚未投递"}
@@ -2858,6 +2934,37 @@ export function OpsView() {
           </div>
         )}
         {audit && <div className="text-[11px] text-slate-400">共 {audit.total ?? 0} 条，显示最近 {audit.shown ?? (audit.events ?? []).length} 条 · GET /api/fleet/v1/audit</div>}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="tenant-audit-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            租户配置审计 <span className="text-xs font-normal text-slate-400">（配额 / 租户预算变更 · 最近 20 条）</span>
+          </div>
+          <button
+            type="button"
+            data-testid="tenant-audit-refresh"
+            onClick={() => loadTenantAuditEvents()}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+          >刷新租户审计</button>
+        </div>
+        {tenantAuditErr && <div data-testid="tenant-audit-error" className="text-xs text-rose-600 dark:text-rose-400">租户审计加载失败：{tenantAuditErr}</div>}
+        {!tenantAudit && !tenantAuditErr && <div className="text-xs text-slate-400">暂无租户审计读数（需要控制台只读会话）。</div>}
+        {tenantAudit && (tenantAudit.events ?? []).length === 0 && <div className="text-xs text-slate-400">尚无租户级配置变更审计事件。</div>}
+        {tenantAudit && (tenantAudit.events ?? []).length > 0 && (
+          <div className="space-y-1">
+            {(tenantAudit.events ?? []).map((ev) => (
+              <div key={ev.id} data-testid={`tenant-audit-event-${ev.id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400 whitespace-nowrap">{fmtWhen(ev.at)}</span>
+                <span className="px-1.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 font-mono">{ev.action}</span>
+                <span className="font-mono font-medium">{ev.tenant}</span>
+                <span className="text-slate-500">{ev.actor || "—"}</span>
+                {ev.reason && <span className="text-slate-400 truncate max-w-[24rem]" title={ev.reason}>{ev.reason}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+        {tenantAudit && <div className="text-[11px] text-slate-400">共 {tenantAudit.total ?? 0} 条，显示最近 {tenantAudit.shown ?? (tenantAudit.events ?? []).length} 条 · GET /api/fleet/v1/tenant-audit</div>}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="cells-panel">

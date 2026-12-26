@@ -168,6 +168,7 @@ export function createObserver({
     store,
     budgetAlerts: () => workloadPlane.budgetAlerts(),
     managedInfra: () => managedInfra.summary(),
+    workloads: () => workloadPlane.alertSignals(),
     fetchImpl: fetchImpl ?? undefined,
     now,
     timeoutMs: alertWebhookTimeoutMs,
@@ -1352,6 +1353,15 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
+  // budget set/clear), same capability and credential gate as the global audit.
+  app.get("/api/fleet/v1/tenant-audit", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listTenantAuditEvents(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
   app.get("/api/fleet/v1/alert-webhooks", capGate("alert_webhooks"), (req, res) => {
     if (!requireToken(req, res)) return;
     res.json(alertNotifier.listWebhooks());
@@ -1669,6 +1679,16 @@ export function createObserver({
   app.put("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {
     if (!requireToken(req, res)) return;
     const result = workloadPlane.setQuota(req.params.tenant, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.quota);
+  });
+
+  // Runtime plane v10: delete a tenant's quota override and fall back to the
+  // deployment defaults; idempotent, writes a quota_reset audit event only when
+  // an override row was actually removed.
+  app.delete("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.resetQuota(req.params.tenant, { actor: actorFrom(req) });
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json(result.quota);
   });

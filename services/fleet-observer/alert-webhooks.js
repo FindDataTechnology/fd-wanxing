@@ -1,11 +1,12 @@
 // ── Alert webhooks (Runtime plane v9) ────────────────────────────────────────
 //
-// Outbound notification for the two things an operator must not have to poll
-// for: a configured spend budget crossing its warning threshold / limit, and
-// a managed AI-native infra object degrading (`unhealthy` / `unreachable`).
+// Outbound notification for the things an operator must not have to poll for:
+// a configured spend budget crossing its warning threshold / limit, a managed
+// AI-native infra object degrading (`unhealthy` / `unreachable`), and (v10) a
+// running workload degrading in health or breaching its SLA target.
 //
 // Discipline:
-//   - Only these two sources are alerted; nothing is inferred. A webhook that
+//   - Only these four sources are alerted; nothing is inferred. A webhook that
 //     has never fired is honest, not "ok".
 //   - Delivery is best-effort and recorded: every attempt (delivered or
 //     failed, including tests) lands in runtime_alert_deliveries with the
@@ -21,11 +22,15 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
 
-export const ALERT_WEBHOOK_EVENTS = ["budget", "managed_infra"];
+export const ALERT_WEBHOOK_EVENTS = ["budget", "managed_infra", "workload_health", "sla_breach"];
+// Backward compatible default: existing callers that omit `events` keep the two
+// v9 sources; the new v10 quality signals are opt-in.
+export const ALERT_WEBHOOK_DEFAULT_EVENTS = ["budget", "managed_infra"];
 export const ALERT_WEBHOOK_DEFAULT_COOLDOWN_SECS = 300;
 export const ALERT_WEBHOOK_MAX_COOLDOWN_SECS = 86400;
 export const ALERT_WEBHOOK_MIN_COOLDOWN_SECS = 0;
 export const MANAGED_INFRA_ALERT_STATUSES = ["unhealthy", "unreachable"];
+export const WORKLOAD_HEALTH_ALERT_STATUSES = ["unhealthy", "unreachable"];
 
 const LABEL_MAX = 100;
 const URL_MAX = 1000;
@@ -63,7 +68,7 @@ export function validateWebhookInput(input) {
   if (!isHttpUrl(url)) {
     errors.push("url must be an http(s) URL without embedded credentials");
   }
-  let events = [...ALERT_WEBHOOK_EVENTS];
+  let events = [...ALERT_WEBHOOK_DEFAULT_EVENTS];
   if (input.events !== undefined) {
     if (!Array.isArray(input.events) || input.events.length === 0) {
       errors.push(`events must be a non-empty array of: ${ALERT_WEBHOOK_EVENTS.join(", ")}`);
@@ -108,6 +113,7 @@ export function createAlertNotifier({
   store,
   budgetAlerts = () => ({ alerts: [] }),
   managedInfra = () => ({ objects: [] }),
+  workloads = () => ({ workloads: [] }),
   fetchImpl = null,
   now = Date.now,
   timeoutMs = 5000,
@@ -180,6 +186,42 @@ export function createAlertNotifier({
           status: o.status, status_reason: o.status_reason ?? null, probed_at: o.probed_at ?? null,
         },
       });
+    }
+    // v10 quality signals are projected from workload-plane.alertSignals():
+    // only `online` workloads can alert (a paused workload is intentionally not
+    // serving), health alerts only for unhealthy/unreachable, SLA breach only
+    // when at least one accepted call finished and availability < target —
+    // never inferred from no_data/unknown/no calls.
+    const workloadRows = workloads()?.workloads ?? [];
+    for (const w of workloadRows) {
+      if (w.status !== "online") continue;
+      const hs = w.health?.status;
+      if (WORKLOAD_HEALTH_ALERT_STATUSES.includes(hs)) {
+        out.push({
+          event: "workload_health",
+          alert_key: `workload_health:${w.id}:${hs}`,
+          level: "warning",
+          alert: {
+            scope: "workload_health", id: w.id, display_name: w.display_name, owner: w.owner, tenant: w.tenant,
+            status: hs, status_reason: w.health?.reason ?? null, probed_at: w.health?.probed_at ?? null,
+          },
+        });
+      }
+      const sw = w.sla_window;
+      const target = w.sla_target;
+      if (typeof target === "number" && Number.isFinite(target) && sw && Number(sw.calls) > 0 && sw.availability != null && sw.availability < target) {
+        out.push({
+          event: "sla_breach",
+          alert_key: `sla_breach:${w.id}:${sw.window_hours}h`,
+          level: "warning",
+          alert: {
+            scope: "sla_breach", id: w.id, display_name: w.display_name, owner: w.owner, tenant: w.tenant,
+            availability: sw.availability, target, window_hours: sw.window_hours,
+            calls: sw.calls, ok: sw.ok, failed: sw.failed,
+            window_start: sw.window_start, window_end: sw.window_end,
+          },
+        });
+      }
     }
     return out;
   }

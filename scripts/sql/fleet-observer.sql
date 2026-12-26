@@ -202,6 +202,19 @@ CREATE TABLE IF NOT EXISTS observer.runtime_tenant_quotas (
   updated_by TEXT NOT NULL DEFAULT ''
 );
 
+-- v10 runtime plane: append-only tenant-level config audit (quota set/reset,
+-- tenant budget set/clear). Workload lifecycle events stay in runtime_workload_events.
+CREATE TABLE IF NOT EXISTS observer.runtime_tenant_events (
+  id TEXT PRIMARY KEY,
+  tenant TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT '',
+  reason TEXT,
+  at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_tenant_events_tenant ON observer.runtime_tenant_events(tenant, at);
+CREATE INDEX IF NOT EXISTS idx_runtime_tenant_events_at ON observer.runtime_tenant_events(at);
+
 -- v7 runtime plane: per-workload admission allowlist + spend budget guard.
 CREATE TABLE IF NOT EXISTS observer.runtime_admission_policies (
   workload_id TEXT PRIMARY KEY,

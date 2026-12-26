@@ -2,6 +2,12 @@
 | `us-wx-runtime-audit` | 跨 workload 生命周期审计一次读出，过滤/排序/总数正确，非法过滤 400；控制台可读、OpsView 可见 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`OpsView` 运行审计面板；生产实测见 change tasks |
 | `us-wx-managed-infra-remove` | 移除纳管只删萬星侧声明与读数、对象不停止不换主，汇总计数下降，未知 id 404；控制台按钮可操作 | 本文件 §2.8；`docs/managed-infra-plane.md` §2/§4；`scripts/test-runtime-v9.mjs`；`OpsView` 移除纳管按钮；生产实测见 change tasks |
 | `us-wx-tenant-quota-console` | 控制台按租户写入并发/速率配额（PUT 转发带操作者），非法输入 400，保存后真实限流生效 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配额表单；生产实测见 change tasks |
+| `us-wx-runtime-health-alerts` | 运行质量告警 `workload_health` / `sla_breach` 显式订阅才生效；online 健康退化与 24h SLA 违约告警、healthy/paused/retired/无调用不告警；换键立即再投、冷却/签名/留痕沿用 v9 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`OpsView` Webhook 事件勾选；生产实测见 change tasks |
+| `us-wx-tenant-quota-reset` | `DELETE /tenants/:tenant/quota` 删覆盖回退默认 8/240，幂等且无操作不写审计，非法 400；控制台重置经 gate 以 DELETE 转发并归属 console actor | 本文件 §2.9/§3；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 恢复默认配额按钮；生产实测见 change tasks |
+| `us-wx-tenant-audit` | 租户级配置审计记录 quota_set/quota_reset/tenant_budget_set/tenant_budget_clear；`GET /tenant-audit` 过滤/排序/非法 400；console gate + OpsView 面板；actor 归属控制台身份 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配置审计面板；生产实测见 change tasks |
+| `us-wx-runtime-health-alerts` | 运行质量告警事件 `workload_health` / `sla_breach` 需显式订阅（默认仍只有 budget+managed_infra）；online 且 health 为 unhealthy/unreachable 或 24h 有完成调用且 availability < sla_target 才告警；healthy/paused/retired/无调用不告警；换键立即再投、签名/冷却/留痕沿用 v9 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`OpsView` Webhook 新事件勾选；生产实测见 change tasks |
+| `us-wx-tenant-quota-reset` | `DELETE /api/fleet/v1/tenants/:tenant/quota` 删覆盖回退部署默认 8/240，幂等（无覆盖 `reset:false` 不写审计），非法租户 400 INVALID_QUOTA；控制台按钮经 gate 以 DELETE 转发并归属 console actor | 本文件 §2.9/§3；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 配额面板「恢复默认配额」；生产实测见 change tasks |
+| `us-wx-tenant-audit` | 租户级配置审计表记录 quota_set/quota_reset/tenant_budget_set/tenant_budget_clear；`GET /api/fleet/v1/tenant-audit` 支持 tenant/action/since/until/limit 过滤、非法 400 INVALID_QUERY；控制台只读受 gate 保护，OpsView 租户审计面板可看；console 操作的 actor 归属控制台身份 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配置审计面板；生产实测见 change tasks |
 # AI 运行面（Runtime Plane）v1
 
 萬星 v4 定位的主干：AI 原生云端基础设施负责 **AI 的线上运行**。本文描述运行面契约、四条用户故事的落地位置与部署形态。
@@ -198,10 +204,10 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 **告警通知 Webhook（能力开关 `alert_webhooks`）**
 
-- 两类来源、不推断不编造：① 预算告警（`GET /api/fleet/v1/budget-alerts` 里的 `warning`/`exceeded`，覆盖 workload 与租户预算）；② 被管基础设施退化（managed-infra summary 里状态为 `unhealthy` 或 `unreachable` 的对象）。没有来源就 `evaluated=0`，不会生成虚假告警。
+- 两类来源、不推断不编造：① 预算告警（`GET /api/fleet/v1/budget-alerts` 里的 `warning`/`exceeded`，覆盖 workload 与租户预算）；② 被管基础设施退化（managed-infra summary 里状态为 `unhealthy` 或 `unreachable` 的对象）。没有来源就 `evaluated=0`，不会生成虚假告警。v10 又新增 `workload_health` 与 `sla_breach` 两类运行质量事件（见 §2.9）。
 - 管理接口（fleet service credential）：`GET /api/fleet/v1/alert-webhooks` 列出（**永不返回 secret**）；`POST /api/fleet/v1/alert-webhooks` `{label, url, events?[], cooldown_secs?}` → `201` 且**仅此一次**返回 `secret`（`whsec_...`）；`POST /api/fleet/v1/alert-webhooks/:id/test` 立即发一条 `event="test"`；`DELETE /api/fleet/v1/alert-webhooks/:id` 移除；`POST /api/fleet/v1/alert-webhooks/dispatch` 手动触发一次扫描；`GET /api/fleet/v1/alert-deliveries?limit=&webhook_id=` 读投递记录。
-- 校验：`label` 非空 ≤100 单行；`url` http(s) 且不内嵌凭据；`events` 默认 `["budget","managed_infra"]`，只能是这两者且非空；`cooldown_secs` 整数 0–86400 默认 300；非法 → `400 INVALID_ALERT_WEBHOOK` + `details`；未知 id → `404 ALERT_WEBHOOK_NOT_FOUND`。
-- 告警键与冷却：`alert_key` 为 `budget:<scope>:<id>:<level>` 或 `managed_infra:<id>:<status>`，冷却按 `(webhook, alert_key)` 计；同一状态在冷却内不重复投递，升级（`warning`→`exceeded`、`unhealthy`→`unreachable`）因 key 变化立即再投。
+- 校验：`label` 非空 ≤100 单行；`url` http(s) 且不内嵌凭据；`events` 默认 `["budget","managed_infra"]`，合法值为 `budget|managed_infra|workload_health|sla_breach` 且非空（v10 新事件需显式订阅，未传时默认保持旧两项）；`cooldown_secs` 整数 0–86400 默认 300；非法 → `400 INVALID_ALERT_WEBHOOK` + `details`；未知 id → `404 ALERT_WEBHOOK_NOT_FOUND`。
+- 告警键与冷却：`alert_key` 为 `budget:<scope>:<id>:<level>`、`managed_infra:<id>:<status>`、`workload_health:<id>:<health_status>` 或 `sla_breach:<id>:<window_hours>h`，冷却按 `(webhook, alert_key)` 计；同一状态在冷却内不重复投递，升级（`warning`→`exceeded`、`unhealthy`→`unreachable`）因 key 变化立即再投。
 - 投递与签名：向 webhook URL 发 `POST` JSON `{contract, id, event, alert_key, level, generated_at, alert}`，头带 `x-wanxing-signature: sha256=<对原始请求体算的 HMAC-SHA256 hex>`、`x-wanxing-timestamp`、`x-wanxing-event`、`x-wanxing-delivery`；2xx 记 `delivered`，其余/超时记 `failed`（带 `http_status` 或 `error`）。**每次尝试**（含失败与测试）都落 `runtime_alert_deliveries`，并更新 webhook 的 `last_attempt_at/last_status/last_error`。
 - 节奏：observer 每 60s 自动 `dispatchAll()`，启动后 15s 先跑一次；能力被禁用时路由 `501 CAPABILITY_NOT_AVAILABLE`、定时器跳过。
 - 控制台：facade 增加读面 `GET /api/fleet/v1/alert-webhooks`、`/alert-deliveries`；写路由 `POST /api/wanxing/v1/console/alert-webhooks`、`.../alert-webhooks/dispatch`、`.../alert-webhooks/:id/test`、`.../alert-webhooks/:id/delete`（上游 `DELETE`）。`OpsView` 新增「告警通知 Webhook」面板：创建表单（名称/URL/事件勾选/冷却秒数；创建后一次性展示 secret 与验签说明）、手动扫描、列表最近投递状态/时间、每项发送测试/移除、最近投递记录。
@@ -217,6 +223,29 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - observer 既有 `GET/PUT /api/fleet/v1/tenants/:tenant/quota`；v9 在 facade 增加 `POST /api/wanxing/v1/console/tenants/:tenant/quota`（console gate，`PUT` 转发，`x-wanxing-actor` 为控制台身份），并在 `OpsView` 的「AI 运行面」面板内新增「租户并发与速率配额」表单：按租户填最大并发租约 / 每分钟调用上限（可只填一项，省略字段保留已有配置或部署默认），保存后显示 observer 返回的实际配额与来源。
 - 被管基础设施移除纳管：observer `DELETE /api/fleet/v1/managed-infra/:id`，facade `POST /api/wanxing/v1/console/managed-infra/:id/remove`（上游 `DELETE`），`OpsView` 每对象「移除纳管」按钮；只删萬星侧声明与最近一次读数，对象本身继续由原主运行，未知 id `404 MANAGED_INFRA_NOT_FOUND`。
 
+### 2.9 运行质量告警、租户配额恢复默认与租户级配置审计（v10）
+
+**运行质量告警事件（webhook 事件扩展）**
+
+- 事件集合扩为 `budget | managed_infra | workload_health | sla_breach`；默认订阅仍为 `budget + managed_infra`，两个新事件必须显式勾选/传入，保持已有 webhook 行为不变（契约 `alerts.default_events` 可见）。
+- 信号源 `workloadPlane.alertSignals()` 只投影 `status=online` 的 workload（paused/retired 不告警）：
+  - `workload_health`：health 状态为 `unhealthy` 或 `unreachable`；`alert_key=workload_health:<id>:<status>`，从 `unhealthy` 恶化为 `unreachable` 换键立即再投；恢复 healthy 后不再产生告警自然停止。
+  - `sla_breach`：声明了有限 `sla_target`，近 24h 窗口 `calls > 0` 且 `availability != null` 且 `availability < sla_target`；`alert_key=sla_breach:<id>:24h`，payload 带 `availability / target / window_hours / calls / ok / failed / window_start / window_end`；无调用（暂无数据）或 healthy 不告警。
+- 签名、冷却、投递留痕、测试与扫描节奏完全沿用 v9；OpsView 创建表单新增「工作负载健康」「SLA 违约」两个勾选项（默认不勾），行内事件名显示「健康退化 / SLA 违约」。
+
+**租户配额恢复默认**
+
+- observer 新增 `DELETE /api/fleet/v1/tenants/:tenant/quota`：删除该租户覆盖行，返回生效的部署默认配额（`source="default"`，并发 8 / 每分钟 240，随部署 env 可调）并带 `reset:true`；无覆盖行时幂等返回 `reset:false` 且不写审计；非法租户 400 `INVALID_QUOTA`。
+- facade 新增 `POST /api/wanxing/v1/console/tenants/:tenant/quota/reset`（console gate，上游 `DELETE`，`x-wanxing-actor` 为控制台身份）；OpsView 租户配额面板新增「恢复默认配额」按钮（`tenant-quota-reset`），成功后刷新 board 与租户审计。
+- 重置后限流立即按默认值执行（不需要重启），原有 `PUT` 覆盖仍可用。
+
+**租户级配置审计（`GET /api/fleet/v1/tenant-audit`）**
+
+- 新表 `runtime_tenant_events(id, tenant, action, actor, reason, at)` + `(tenant, at)` / `(at)` 索引（PG 在 `scripts/sql/fleet-observer.sql`，SQLite 在 `store.js` 自动建表迁移旧库）。
+- 动作集合 `quota_set | quota_reset | tenant_budget_set | tenant_budget_clear`：`setQuota` 成功写 `quota_set`（reason 记并发/速率值）；`resetQuota` 仅在删到行时写 `quota_reset`；`setTenantBudget` 写 `tenant_budget_set`（limit/period/alert%）；`clearTenantBudget` 仅在 `changed=true` 时写 `tenant_budget_clear`；actor 截断 200，控制台写入归属 console actor。
+- 读面 `GET /api/fleet/v1/tenant-audit?limit=&tenant=&action=&since=&until=`（能力 `workloads` + service credential）：`limit` 默认 50 最大 500；`since/until` 接受 epoch ms 或 ISO-8601，非法或 `since > until` → `400 INVALID_QUERY`；按 `at DESC, id DESC` 返回 `{contract, generated_at, filters, total, shown, events}`，与 workload 审计分开（`runtime_workload_events` 不含租户配额/租户预算变更）。
+- facade 读转发 `GET /api/fleet/v1/tenant-audit`（保留 query，console gate）；`OpsView` 新增「租户配置审计」面板（最近 20 条、刷新、错误提示、total/shown 与端点文案），保存配额/恢复默认/保存或清除租户预算后自动刷新。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -229,7 +258,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 租户配额（`tenant_quotas` 能力）：
 
-- `GET /api/fleet/v1/tenants/:tenant/quota` / `PUT .../quota` `{max_concurrent_leases, max_calls_per_minute}`。
+- `GET /api/fleet/v1/tenants/:tenant/quota` / `PUT .../quota` `{max_concurrent_leases, max_calls_per_minute}` / `DELETE .../quota`（v10 恢复默认，见 §2.9）。
 - 默认值：并发 8、每分钟 240（env `FLEET_TENANT_MAX_CONCURRENT` / `FLEET_TENANT_MAX_RPM` 可调）。
 - 超并发 → `429 TENANT_QUOTA_EXCEEDED` + `Retry-After: 1`；近 60s 创建租约数超 RPM → `429 TENANT_RATE_LIMITED` + `Retry-After: 1`。租户之间互不影响（单租户超限不会饿死其他租户）。
 - 入口调用与显式 `POST /leases` 都走同一配额裁决。
@@ -245,7 +274,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
