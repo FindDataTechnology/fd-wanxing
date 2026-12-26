@@ -1,13 +1,3 @@
-| `us-wx-alert-webhooks` | 预算告警/被管对象退化按 webhook 签名投递并冷却去重，升级不吞；secret 仅创建时返回一次；失败与测试也落投递记录；测试/移除/手动扫描可跑；能力关闭 501 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`test-wanxing-console.mjs`；`OpsView` 告警 Webhook 面板；生产实测见 change tasks |
-| `us-wx-runtime-audit` | 跨 workload 生命周期审计一次读出，过滤/排序/总数正确，非法过滤 400；控制台可读、OpsView 可见 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`OpsView` 运行审计面板；生产实测见 change tasks |
-| `us-wx-managed-infra-remove` | 移除纳管只删萬星侧声明与读数、对象不停止不换主，汇总计数下降，未知 id 404；控制台按钮可操作 | 本文件 §2.8；`docs/managed-infra-plane.md` §2/§4；`scripts/test-runtime-v9.mjs`；`OpsView` 移除纳管按钮；生产实测见 change tasks |
-| `us-wx-tenant-quota-console` | 控制台按租户写入并发/速率配额（PUT 转发带操作者），非法输入 400，保存后真实限流生效 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配额表单；生产实测见 change tasks |
-| `us-wx-runtime-health-alerts` | 运行质量告警 `workload_health` / `sla_breach` 显式订阅才生效；online 健康退化与 24h SLA 违约告警、healthy/paused/retired/无调用不告警；换键立即再投、冷却/签名/留痕沿用 v9 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`OpsView` Webhook 事件勾选；生产实测见 change tasks |
-| `us-wx-tenant-quota-reset` | `DELETE /tenants/:tenant/quota` 删覆盖回退默认 8/240，幂等且无操作不写审计，非法 400；控制台重置经 gate 以 DELETE 转发并归属 console actor | 本文件 §2.9/§3；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 恢复默认配额按钮；生产实测见 change tasks |
-| `us-wx-tenant-audit` | 租户级配置审计记录 quota_set/quota_reset/tenant_budget_set/tenant_budget_clear；`GET /tenant-audit` 过滤/排序/非法 400；console gate + OpsView 面板；actor 归属控制台身份 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配置审计面板；生产实测见 change tasks |
-| `us-wx-runtime-health-alerts` | 运行质量告警事件 `workload_health` / `sla_breach` 需显式订阅（默认仍只有 budget+managed_infra）；online 且 health 为 unhealthy/unreachable 或 24h 有完成调用且 availability < sla_target 才告警；healthy/paused/retired/无调用不告警；换键立即再投、签名/冷却/留痕沿用 v9 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`OpsView` Webhook 新事件勾选；生产实测见 change tasks |
-| `us-wx-tenant-quota-reset` | `DELETE /api/fleet/v1/tenants/:tenant/quota` 删覆盖回退部署默认 8/240，幂等（无覆盖 `reset:false` 不写审计），非法租户 400 INVALID_QUOTA；控制台按钮经 gate 以 DELETE 转发并归属 console actor | 本文件 §2.9/§3；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 配额面板「恢复默认配额」；生产实测见 change tasks |
-| `us-wx-tenant-audit` | 租户级配置审计表记录 quota_set/quota_reset/tenant_budget_set/tenant_budget_clear；`GET /api/fleet/v1/tenant-audit` 支持 tenant/action/since/until/limit 过滤、非法 400 INVALID_QUERY；控制台只读受 gate 保护，OpsView 租户审计面板可看；console 操作的 actor 归属控制台身份 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配置审计面板；生产实测见 change tasks |
 # AI 运行面（Runtime Plane）v1
 
 萬星 v4 定位的主干：AI 原生云端基础设施负责 **AI 的线上运行**。本文描述运行面契约、四条用户故事的落地位置与部署形态。
@@ -246,6 +236,24 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 读面 `GET /api/fleet/v1/tenant-audit?limit=&tenant=&action=&since=&until=`（能力 `workloads` + service credential）：`limit` 默认 50 最大 500；`since/until` 接受 epoch ms 或 ISO-8601，非法或 `since > until` → `400 INVALID_QUERY`；按 `at DESC, id DESC` 返回 `{contract, generated_at, filters, total, shown, events}`，与 workload 审计分开（`runtime_workload_events` 不含租户配额/租户预算变更）。
 - facade 读转发 `GET /api/fleet/v1/tenant-audit`（保留 query，console gate）；`OpsView` 新增「租户配置审计」面板（最近 20 条、刷新、错误提示、total/shown 与端点文案），保存配额/恢复默认/保存或清除租户预算后自动刷新。
 
+
+### 2.10 版本激活/回滚、告警静默与 SLA/成本读数（v11）
+
+**版本激活 / 回滚（无需重发 entry_url）**
+
+- `POST /api/fleet/v1/workloads/:id/versions/:version/activate`（能力 `workloads` + service credential）把 `active_version` 与线上 `entry_url` 切到已存在的非退役版本；返回 `{workload_id, changed, previous_version, active_version, version, workload}`。已是当前版本 → `200 changed:false`（幂等，不写审计）；未知版本 → `404 VERSION_NOT_FOUND`；非法版本名 → `400 INVALID_VERSION`；目标版本已退役 → `409 VERSION_RETIRED`（需发布新 tag 回滚）；workload 已退役 → `409 WORKLOAD_RETIRED`。成功写 `version_activated` 审计（reason `activated version <v> (previous <old>)`），稳定入口下一次调用即带新的 `X-Wanxing-Version`。
+- 控制台路由 `POST /api/wanxing/v1/console/workloads/:id/versions/:version/activate`（console gate，归属 console actor）；OpsView 版本表对非当前、非退役版本提供「设为当前」按钮（`workload-version-activate-<id>-<version>`），点击后刷新版本与凭据读数。
+
+**告警静默（维护窗口）**
+
+- 新表 `runtime_alert_silences(id, event, target, reason, created_at, created_by, expires_at, cancelled_at, cancelled_by)`；行在过期/取消后保留（`state=active|expired|cancelled`）用于追溯，不静默删除。
+- `POST /api/fleet/v1/alert-silences`（能力 `alert_webhooks`）：`{event?, target?, reason?, duration_secs?}`。`event` 省略 = 全部事件；`target` 省略 = 全部目标，否则按精确词匹配告警 `alert_key`、其冒号分段（workload id / 被管对象 id / 租户 / 预算 scope）或 payload 的 `id/tenant/scope`，绝不做子串匹配；`duration_secs` 范围 60–604800，默认 3600；非法输入 `400 INVALID_ALERT_SILENCE`（`details` 列原因）。`GET /api/fleet/v1/alert-silences?active=1` 返回 `{generated_at, summary:{total,active,expired,cancelled}, silences}`（最新在前）；`DELETE /api/fleet/v1/alert-silences/:id` 取消静默（成功 `{cancelled:true, silence}`，幂等，重复取消 `cancelled:false`，未知 `404 ALERT_SILENCE_NOT_FOUND`）。
+- 告警扫描 `dispatchAll` 在评估前过滤活跃静默：被静默的告警不触发投递、不消耗冷却、不落投递记录；返回摘要新增 `silenced`（被静默跳过的告警信号数），`evaluated` 为过滤后的告警数；测试通知 `POST /alert-webhooks/:id/test` 不受静默影响。
+- facade：`GET /api/fleet/v1/alert-silences` 读转发（保留 query），`POST /api/wanxing/v1/console/alert-silences` 创建、`POST /api/wanxing/v1/console/alert-silences/:id/cancel` 以 `DELETE` 转发并归属 console actor。OpsView 新增「告警静默」面板（`alert-silences-panel`：事件/目标/时长/原因表单、创建、取消、状态与到期时间、刷新）；告警扫描完成提示包含「静默跳过」。
+
+**被管基础设施 SLA / 成本读数**
+
+- `docs/managed-infra-plane.md` 的只读契约端点扩为 `health`（必选）+ `capacity | usage | sla | cost`（可选）：`sla`（可用性/SLO 读数）与 `cost`（成本读数）是独立契约端点，原样保存对象返回的 JSON 不重算；未声明 = `no_data`，绝不从 health 推断。汇总新增 `sla_reported` / `cost_reported`（`state=ok` 的对象数），board 与 snapshot 同步可见；OpsView 登记表单新增两个可选 URL 输入，读数行与汇总同步展示。
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -274,7 +282,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -297,3 +305,9 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-admission-budget` | 白名单外租户调用 403 无租约/计量；预算触顶 429 + Retry-After 无租约/计量/结算，跨周期/清除后恢复 | 本文件 §2.6；`scripts/test-runtime-v7.mjs`；`OpsView` 准入与预算面板；生产实测见 change tasks |
 | `us-wx-tenant-budget-alerts` | 租户级预算跨 workload 聚合生效，超限 429 TENANT_BUDGET_EXCEEDED 无租约/无消耗；预算告警阈值返回 warning/exceeded 且读面只列已越过阈值的预算 | 本文件 §2.7；`scripts/test-runtime-v8.mjs`；`OpsView` 租户预算/告警条/告警阈值；生产实测见 change tasks |
 | `us-wx-caller-key-scope` | 带 permissions 的调用方凭据只允许指定方法与路径前缀；越权 403 KEY_SCOPE_DENIED 记拒绝轨迹、不建租约/不计费；未配置作用域的旧凭据不受影响 | 本文件 §2.7；`scripts/test-runtime-v8.mjs`；`OpsView` 凭据作用域表单/列；生产实测见 change tasks |
+| `us-wx-runtime-health-alerts` | 运行质量告警事件 `workload_health` / `sla_breach` 需显式订阅（默认仍只有 budget+managed_infra）；online 且 health 为 unhealthy/unreachable 或 24h 有完成调用且 availability < sla_target 才告警；healthy/paused/retired/无调用不告警；换键立即再投、签名/冷却/留痕沿用 v9 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`OpsView` Webhook 新事件勾选；生产实测见 change tasks |
+| `us-wx-tenant-quota-reset` | `DELETE /api/fleet/v1/tenants/:tenant/quota` 删覆盖回退部署默认 8/240，幂等（无覆盖 `reset:false` 不写审计），非法租户 400 INVALID_QUOTA；控制台按钮经 gate 以 DELETE 转发并归属 console actor | 本文件 §2.9/§3；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 配额面板「恢复默认配额」；生产实测见 change tasks |
+| `us-wx-tenant-audit` | 租户级配置审计表记录 quota_set/quota_reset/tenant_budget_set/tenant_budget_clear；`GET /api/fleet/v1/tenant-audit` 支持 tenant/action/since/until/limit 过滤、非法 400 INVALID_QUERY；控制台只读受 gate 保护，OpsView 租户审计面板可看；console 操作的 actor 归属控制台身份 | 本文件 §2.9；`scripts/test-runtime-v10.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配置审计面板；生产实测见 change tasks |
+| `us-wx-version-activate` | `POST /workloads/:id/versions/:version/activate` 把 active_version 与稳定入口切到非退役版本（无需重发 entry_url），入口响应带新 `X-Wanxing-Version`；已当前幂等 `changed:false`，未知/非法/已退役/已退役 workload 分别 404/400/409；写 `version_activated` 审计；控制台按钮经 gate 归属 console actor | 本文件 §2.10；`scripts/test-runtime-v11.mjs`；`test-wanxing-console.mjs`；`OpsView` 版本表「设为当前」；生产实测见 change tasks |
+| `us-wx-alert-silences` | 维护窗口静默：`POST/GET/DELETE /alert-silences` 创建/列出/取消；event 省略=全部、target 精确词匹配（不做子串）；有效期内匹配告警不投递、不耗冷却、不落投递，`dispatch.silenced` 计数；取消或到期自动恢复；测试通知绕过静默；过期/取消行保留；控制台/ OpsView 面板可用 | 本文件 §2.10；`scripts/test-runtime-v11.mjs`；`test-wanxing-console.mjs`；`OpsView` 告警静默面板；生产实测见 change tasks |
+| `us-wx-managed-infra-sla-cost` | 被管基础设施只读契约新增 `sla` / `cost` 端点：声明可带、探测只发 GET、读数原样保存不重算，未声明 `no_data` 不推断；summary 新增 `sla_reported` / `cost_reported`，board/snapshot 与 OpsView 表单/读数/汇总可见 | 本文件 §2.10；`docs/managed-infra-plane.md`；`scripts/test-runtime-v11.mjs`；`OpsView` SLA/成本读数；生产实测见 change tasks |

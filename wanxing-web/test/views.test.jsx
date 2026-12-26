@@ -1312,3 +1312,39 @@ test("runtime plane v10: OpsView exposes workload_health/sla_breach checkboxes, 
     assert.ok(src.includes(needle), `OpsView missing v10 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v11: version activate/rollback, alert silences, managed sla/cost reads ──
+test("runtime plane v11: OpsView exposes version activate, alert silence maintenance panel and managed-infra sla/cost markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-version-activate-",
+    "activateWorkloadVersion",
+    "设为当前",
+    "version_activated",
+    "alert-silences-panel",
+    "alert-silences-refresh",
+    "alert-silence-form",
+    "alert-silence-event",
+    "alert-silence-target",
+    "alert-silence-duration",
+    "alert-silence-reason",
+    "alert-silence-submit",
+    "alert-silence-error",
+    "alert-silence-msg",
+    "alert-silence-row-",
+    "alert-silence-cancel-",
+    "createAlertSilence",
+    "cancelAlertSilence",
+    "/api/fleet/v1/alert-silences",
+    "静默跳过",
+    "managed-infra-sla",
+    "managed-infra-cost",
+    "sla_reported",
+    "cost_reported",
+    "SLA 读数",
+    "成本读数",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v11 surface marker: ${needle}`);
+  }
+});

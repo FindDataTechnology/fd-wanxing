@@ -5,7 +5,7 @@
 // 的线上运行纳管到同一个平面。
 //
 // 纪律（ADR-0005 借用契约不动）：纳管 = 契约纳管——被管对象产权与实现不变，
-// 萬星只持有契约读数。接入只读 HTTP 端点（health / capacity / usage），不向对方
+// 萬星只持有契约读数。接入只读 HTTP 端点（health / capacity / usage / sla / cost），不向对方
 // 写入任何东西，也不改对方的归属。
 //
 // v0（本文件）：
@@ -30,8 +30,8 @@ export const MANAGED_INFRA_KINDS = [
   "other",
 ];
 
-/** 契约约定的只读端点（health 必选，capacity/usage 可选）。 */
-export const ENDPOINT_KEYS = ["health", "capacity", "usage"];
+/** 契约约定的只读端点（health 必选，capacity/usage/sla/cost 可选）。 */
+export const ENDPOINT_KEYS = ["health", "capacity", "usage", "sla", "cost"];
 
 /** 对外状态词（互斥，合计 = 总数）。 */
 export const MANAGED_INFRA_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
@@ -232,14 +232,18 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
     const summary = Object.fromEntries(MANAGED_INFRA_STATUSES.map((s) => [s, 0]));
     summary.total = objects.length;
     // v8: how many objects currently carry a last reading for the optional
-    // capacity / usage endpoints (state === "ok"). Absence is reported as 0,
-    // never inferred from health.
+    // capacity / usage endpoints (state === "ok"). v11 adds explicit sla / cost
+    // readouts; absence is reported as 0, never inferred from health.
     summary.capacity_reported = 0;
     summary.usage_reported = 0;
+    summary.sla_reported = 0;
+    summary.cost_reported = 0;
     for (const o of objects) {
       summary[o.status] = (summary[o.status] ?? 0) + 1;
       if (o.readings?.capacity?.state === "ok") summary.capacity_reported += 1;
       if (o.readings?.usage?.state === "ok") summary.usage_reported += 1;
+      if (o.readings?.sla?.state === "ok") summary.sla_reported += 1;
+      if (o.readings?.cost?.state === "ok") summary.cost_reported += 1;
     }
     return summary;
   }

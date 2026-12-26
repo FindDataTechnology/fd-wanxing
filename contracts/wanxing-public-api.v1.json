@@ -1048,7 +1048,9 @@
                 "unknown",
                 "no_data",
                 "capacity_reported",
-                "usage_reported"
+                "usage_reported",
+                "sla_reported",
+                "cost_reported"
               ],
               "properties": {
                 "total": {
@@ -1076,6 +1078,14 @@
                 "usage_reported": {
                   "type": "number",
                   "description": "Runtime plane v8: managed-infra objects whose last stored usage reading has state=ok."
+                },
+                "sla_reported": {
+                  "type": "number",
+                  "description": "Runtime plane v11: managed-infra objects whose last stored sla reading has state=ok."
+                },
+                "cost_reported": {
+                  "type": "number",
+                  "description": "Runtime plane v11: managed-infra objects whose last stored cost reading has state=ok."
                 }
               }
             },

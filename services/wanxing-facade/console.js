@@ -404,6 +404,9 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
     app.post("/api/wanxing/v1/console/workloads/:id/versions/:version/retire", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions/${encodeURIComponent(req.params.version)}/retire`));
+    // Runtime plane v11: explicit activate / rollback to a non-retired version.
+    app.post("/api/wanxing/v1/console/workloads/:id/versions/:version/activate", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions/${encodeURIComponent(req.params.version)}/activate`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys", express.json({ limit: "8kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
@@ -452,6 +455,7 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/audit", fleetForward((req) => `/api/fleet/v1/audit${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/tenant-audit", fleetForward((req) => `/api/fleet/v1/tenant-audit${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
+    app.get("/api/fleet/v1/alert-silences", fleetForward((req) => `/api/fleet/v1/alert-silences${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-deliveries", fleetForward((req) => `/api/fleet/v1/alert-deliveries${new URL(req.originalUrl, "http://local").search}`));
     app.post("/api/wanxing/v1/console/tenants/:tenant/quota", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`, "PUT"));
@@ -470,6 +474,11 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}/test`));
     app.post("/api/wanxing/v1/console/alert-webhooks/:id/delete", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}`, "DELETE"));
+    // Runtime plane v11: alert silences (maintenance windows).
+    app.post("/api/wanxing/v1/console/alert-silences", express.json({ limit: "8kb" }),
+      workloadConsolePost(() => "/api/fleet/v1/alert-silences"));
+    app.post("/api/wanxing/v1/console/alert-silences/:id/cancel", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-silences/${encodeURIComponent(req.params.id)}`, "DELETE"));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

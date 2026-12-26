@@ -1406,6 +1406,28 @@ export function createObserver({
     res.json(alertNotifier.deliveries({ limit: req.query?.limit, webhookId: req.query?.webhook_id }));
   });
 
+  // v11: alert silences (maintenance windows) — active silences skip matching
+  // alerts at dispatch time; rows survive expiry/cancel for auditability.
+  app.get("/api/fleet/v1/alert-silences", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const activeOnly = req.query?.active === "1" || req.query?.active === "true";
+    res.json(alertNotifier.listSilences({ activeOnly }));
+  });
+
+  app.post("/api/fleet/v1/alert-silences", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.createSilence(req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.silence);
+  });
+
+  app.delete("/api/fleet/v1/alert-silences/:id", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.cancelSilence(req.params.id, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ cancelled: result.changed, id: result.silence.id, silence: result.silence });
+  });
+
   app.get("/api/fleet/v1/workloads/:id/events", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const row = store.runtimeWorkloadGet(req.params.id);
@@ -1588,6 +1610,19 @@ export function createObserver({
     const result = workloadPlane.retireVersion(req.params.id, req.params.version, { actor: actorFrom(req), reason });
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json({ workload_id: req.params.id, changed: result.changed, version: result.version, workload: result.workload });
+  });
+
+  // v11: explicit activate / rollback to a non-retired version without
+  // re-posting the entry_url; idempotent when already active.
+  app.post("/api/fleet/v1/workloads/:id/versions/:version/activate", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.activateVersion(req.params.id, req.params.version, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: req.params.id, changed: result.changed,
+      previous_version: result.previous_version, active_version: result.active_version,
+      version: result.version, workload: result.workload,
+    });
   });
 
   app.get("/api/fleet/v1/workloads/:id/keys", capGate("workloads"), (req, res) => {

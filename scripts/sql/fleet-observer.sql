@@ -280,6 +280,21 @@ CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
 CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON observer.runtime_alert_deliveries(webhook_id, attempted_at);
 CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON observer.runtime_alert_deliveries(webhook_id, alert_key, attempted_at);
 
+-- v11 runtime plane: alert silences (maintenance windows). Matching alerts are
+-- skipped at dispatch time while active; expired/cancelled rows are kept.
+CREATE TABLE IF NOT EXISTS observer.runtime_alert_silences (
+  id TEXT PRIMARY KEY,
+  event TEXT,
+  target TEXT,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  expires_at BIGINT NOT NULL,
+  cancelled_at BIGINT,
+  cancelled_by TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_alert_silences_expires ON observer.runtime_alert_silences(expires_at);
+
 CREATE TABLE IF NOT EXISTS observer.runtime_leases (
   lease_id TEXT PRIMARY KEY,
   workload_id TEXT NOT NULL,

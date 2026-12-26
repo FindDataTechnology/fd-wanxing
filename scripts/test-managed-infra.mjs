@@ -156,7 +156,7 @@ test("managed-infra: register → no_data until probed; probe reads health/capac
     assert.equal(reg.json.status, "no_data");
     assert.equal(reg.json.status_reason, "not_probed_yet");
     assert.equal(reg.json.probed_at, null);
-    assert.deepEqual(Object.keys(reg.json.readings).sort(), ["capacity", "health", "usage"]);
+    assert.deepEqual(Object.keys(reg.json.readings).sort(), ["capacity", "cost", "health", "sla", "usage"]);
     assert.deepEqual(reg.json.readings.health, { state: "no_data", reason: "not_probed_yet" });
     assert.equal(reg.json.owner, "paas/agent-runner");
     assert.equal(reg.json.ownership, "owner-kept");

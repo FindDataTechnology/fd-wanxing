@@ -208,6 +208,20 @@ function mapAlertDeliveryRow(r) {
   };
 }
 
+function mapAlertSilenceRow(r) {
+  return {
+    id: r.id,
+    event: r.event == null ? null : r.event,
+    target: r.target == null ? null : r.target,
+    reason: r.reason ?? "",
+    created_at: Number(r.created_at),
+    created_by: r.created_by ?? "",
+    expires_at: Number(r.expires_at),
+    cancelled_at: r.cancelled_at == null ? null : Number(r.cancelled_at),
+    cancelled_by: r.cancelled_by ?? "",
+  };
+}
+
 export function createEventStore({ file, pgUri } = {}) {
   const backend = resolveStoreBackend({ file, pgUri });
   const isPg = backend.kind === "pg";
@@ -532,6 +546,21 @@ export function createEventStore({ file, pgUri } = {}) {
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON runtime_alert_deliveries(webhook_id, attempted_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON runtime_alert_deliveries(webhook_id, alert_key, attempted_at)`);
+  // Runtime plane v11: alert silences (maintenance windows). A silence skips
+  // matching alerts at dispatch time; rows are kept after expiry/cancel for
+  // auditability, never silently deleted.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_alert_silences (
+    id TEXT PRIMARY KEY,
+    event TEXT,
+    target TEXT,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL,
+    cancelled_at INTEGER,
+    cancelled_by TEXT NOT NULL DEFAULT ''
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_silences_expires ON runtime_alert_silences(expires_at)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_leases (
     lease_id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -1413,6 +1442,33 @@ export function createEventStore({ file, pgUri } = {}) {
       const r = db.prepare("SELECT attempted_at FROM runtime_alert_deliveries WHERE webhook_id = ? AND alert_key = ? ORDER BY attempted_at DESC, id DESC LIMIT 1")
         .get(webhookId, alertKey);
       return r ? Number(r.attempted_at) : null;
+    },
+
+    // ── Runtime plane v11: alert silences (maintenance windows) ─────────────
+    runtimeAlertSilenceAdd(row) {
+      db.prepare(`INSERT INTO runtime_alert_silences
+        (id, event, target, reason, created_at, created_by, expires_at, cancelled_at, cancelled_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        row.id, row.event ?? null, row.target ?? null, String(row.reason ?? ""),
+        Number(row.created_at), String(row.created_by ?? "").slice(0, 200),
+        Number(row.expires_at), row.cancelled_at ?? null, String(row.cancelled_by ?? "").slice(0, 200),
+      );
+      return this.runtimeAlertSilenceGet(row.id);
+    },
+
+    runtimeAlertSilenceGet(id) {
+      const r = db.prepare("SELECT * FROM runtime_alert_silences WHERE id = ?").get(id);
+      return r ? mapAlertSilenceRow(r) : null;
+    },
+
+    runtimeAlertSilenceList() {
+      return db.prepare("SELECT * FROM runtime_alert_silences ORDER BY created_at DESC, id DESC").all().map(mapAlertSilenceRow);
+    },
+
+    runtimeAlertSilenceCancel(id, { cancelledAt, cancelledBy = "" } = {}) {
+      db.prepare("UPDATE runtime_alert_silences SET cancelled_at = ?, cancelled_by = ? WHERE id = ? AND cancelled_at IS NULL")
+        .run(Number(cancelledAt), String(cancelledBy ?? "").slice(0, 200), id);
+      return this.runtimeAlertSilenceGet(id);
     },
 
     runtimeTenantQuotaGet(tenant) {

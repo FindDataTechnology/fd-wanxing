@@ -285,7 +285,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           retirement: { migration_advice: body.migration_advice ?? null, reason: body.reason ?? null },
         }), { headers: { "Content-Type": "application/json" } });
       }
-      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
+      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST" && !url.endsWith("/activate")) {
         const action = url.split("/").pop();
         return new Response(JSON.stringify({ id: "wx-demo", status: action === "pause" ? "paused" : action === "resume" ? "online" : "retired", events: [] }), { headers: { "Content-Type": "application/json" } });
       }
@@ -397,6 +397,34 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({
           generated_at: 1,
           deliveries: [{ id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", http_status: 200, error: null, attempted_at: 1, duration_ms: 5 }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/alert-silences") && (init.method || "GET") === "GET") {
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          summary: { total: 1, active: 1, expired: 0, cancelled: 0 },
+          silences: [{ id: "wxsil_1", event: "workload_health", target: "wx-demo", reason: "维护窗口", created_at: 1, created_by: "console", expires_at: 3600001, cancelled_at: null, cancelled_by: "", state: "active", active: true }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-silences" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          id: "wxsil_2", event: body.event || null, target: body.target || null, reason: body.reason || "",
+          created_at: 1, created_by: init.headers?.["x-wanxing-actor"] || "service", expires_at: 3600001,
+          cancelled_at: null, cancelled_by: "", state: "active", active: true,
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-silences/wxsil_1" && init.method === "DELETE") {
+        return new Response(JSON.stringify({
+          cancelled: true, id: "wxsil_1",
+          silence: { id: "wxsil_1", event: "workload_health", target: "wx-demo", reason: "维护窗口", created_at: 1, created_by: "console", expires_at: 3600001, cancelled_at: 2, cancelled_by: init.headers?.["x-wanxing-actor"] || "service", state: "cancelled", active: false },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/versions/v1/activate" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, previous_version: "v2", active_version: "v1",
+          version: { workload_id: "wx-demo", version: "v1", entry_url: "http://v1", active: true, status: "active", pinned_keys: 1 },
+          workload: { id: "wx-demo", active_version: "v1" },
         }), { headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
@@ -1763,6 +1791,72 @@ test("runtime plane v10: console gate forwards tenant quota reset (DELETE) and t
     assert.equal(resetCall.method, "DELETE", "tenant quota reset forwards DELETE");
     assert.equal(resetCall.headers["x-wanxing-actor"], "console");
     assert.deepEqual(JSON.parse(resetCall.body), {});
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v11: version activate + alert silences console forwarding ──
+test("runtime plane v11: console gate forwards version activate and alert silence read/create/cancel with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/versions/v1/activate`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/alert-silences`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/alert-silences`, { method: "POST" })).status, 401);
+
+    const silences = await fetch(`${base}/api/fleet/v1/alert-silences?active=1`, { headers: H });
+    assert.equal(silences.status, 200);
+    const sj = await silences.json();
+    assert.equal(sj.summary.active, 1);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/alert-silences?active=1");
+
+    const activate = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/versions/v1/activate`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(activate.status, 200);
+    const aj = await activate.json();
+    assert.equal(aj.active_version, "v1");
+    assert.equal(aj.changed, true);
+    assert.equal(aj.previous_version, "v2");
+    const ac = obsCalls.at(-1);
+    assert.equal(ac.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/versions/v1/activate");
+    assert.equal(ac.method, "POST");
+    assert.equal(ac.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(ac.body), {});
+
+    const created = await fetch(`${base}/api/wanxing/v1/console/alert-silences`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ event: "workload_health", target: "wx-demo", reason: "维护窗口", duration_secs: 3600 }),
+    });
+    assert.equal(created.status, 201);
+    const cj = await created.json();
+    assert.equal(cj.created_by, "console");
+    assert.equal(cj.state, "active");
+    const cc = obsCalls.at(-1);
+    assert.equal(cc.url, "https://obs.internal/api/fleet/v1/alert-silences");
+    assert.equal(cc.method, "POST");
+    assert.equal(cc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(cc.body), { event: "workload_health", target: "wx-demo", reason: "维护窗口", duration_secs: 3600 });
+
+    const cancelled = await fetch(`${base}/api/wanxing/v1/console/alert-silences/wxsil_1/cancel`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(cancelled.status, 200);
+    const xj = await cancelled.json();
+    assert.equal(xj.cancelled, true);
+    assert.equal(xj.silence.cancelled_by, "console");
+    const xc = obsCalls.at(-1);
+    assert.equal(xc.url, "https://obs.internal/api/fleet/v1/alert-silences/wxsil_1");
+    assert.equal(xc.method, "DELETE", "silence cancel forwards DELETE");
+    assert.equal(xc.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

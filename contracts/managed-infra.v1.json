@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wanxing.finddatatech.cloud/contracts/managed-infra.v1.json",
   "title": "Wanxing managed-infrastructure plane — declaration & reading contract",
-  "x-contract-rev": "2",
+  "x-contract-rev": "3",
   "x-ownership": "owner-kept",
-  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。v9 起提供移除纳管（DELETE /api/fleet/v1/managed-infra/:id）：只删萬星侧声明与最近一次读数，对象本身继续由原主运行。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
+  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage、sla、cost 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。v9 起提供移除纳管（DELETE /api/fleet/v1/managed-infra/:id）：只删萬星侧声明与最近一次读数，对象本身继续由原主运行。v11 起 capacity/usage/sla/cost 均为独立只读端点（sla=可用性/SLO 读数，cost=成本读数），读数由对象自述、原样保存不重算。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
   "$defs": {
     "httpUrl": {
       "type": "string",
@@ -65,6 +65,12 @@
             },
             "usage": {
               "$ref": "#/$defs/httpUrl"
+            },
+            "sla": {
+              "$ref": "#/$defs/httpUrl"
+            },
+            "cost": {
+              "$ref": "#/$defs/httpUrl"
             }
           }
         }
@@ -103,7 +109,7 @@
           "type": "string"
         },
         "data": {
-          "description": "state=ok 时的端点返回体，原样保存不重算（capacity/usage 形状由对象自定）。"
+          "description": "state=ok 时的端点返回体，原样保存不重算（capacity/usage/sla/cost 形状由对象自定）。"
         }
       }
     },
@@ -174,7 +180,9 @@
           "required": [
             "health",
             "capacity",
-            "usage"
+            "usage",
+            "sla",
+            "cost"
           ],
           "properties": {
             "health": {
@@ -184,6 +192,12 @@
               "$ref": "#/$defs/reading"
             },
             "usage": {
+              "$ref": "#/$defs/reading"
+            },
+            "sla": {
+              "$ref": "#/$defs/reading"
+            },
+            "cost": {
               "$ref": "#/$defs/reading"
             }
           }
@@ -225,7 +239,9 @@
             "unknown",
             "no_data",
             "capacity_reported",
-            "usage_reported"
+            "usage_reported",
+            "sla_reported",
+            "cost_reported"
           ],
           "properties": {
             "total": {
@@ -261,6 +277,16 @@
               "type": "integer",
               "minimum": 0,
               "description": "objects whose last stored usage reading is state=ok (never inferred)"
+            },
+            "sla_reported": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "objects whose last stored sla reading is state=ok (never inferred)"
+            },
+            "cost_reported": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "objects whose last stored cost reading is state=ok (never inferred)"
             }
           }
         }

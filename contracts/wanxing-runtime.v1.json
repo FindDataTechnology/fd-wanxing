@@ -81,7 +81,14 @@
     "console_alert_webhook_create": "POST /api/wanxing/v1/console/alert-webhooks (console gate)",
     "console_alert_webhook_test": "POST /api/wanxing/v1/console/alert-webhooks/:id/test (console gate)",
     "console_alert_webhook_remove": "POST /api/wanxing/v1/console/alert-webhooks/:id/delete (console gate; DELETE upstream)",
-    "console_alert_webhooks_dispatch": "POST /api/wanxing/v1/console/alert-webhooks/dispatch (console gate)"
+    "console_alert_webhooks_dispatch": "POST /api/wanxing/v1/console/alert-webhooks/dispatch (console gate)",
+    "version_activate": "POST /api/fleet/v1/workloads/:id/versions/:version/activate",
+    "console_version_activate": "POST /api/wanxing/v1/console/workloads/:id/versions/:version/activate (console gate)",
+    "alert_silences_list": "GET /api/fleet/v1/alert-silences?active=1",
+    "alert_silence_create": "POST /api/fleet/v1/alert-silences {event?, target?, reason?, duration_secs?}",
+    "alert_silence_cancel": "DELETE /api/fleet/v1/alert-silences/:id",
+    "console_alert_silence_create": "POST /api/wanxing/v1/console/alert-silences (console gate)",
+    "console_alert_silence_cancel": "POST /api/wanxing/v1/console/alert-silences/:id/cancel (console gate; DELETE upstream)"
   },
   "declaration": {
     "required": [
@@ -341,7 +348,9 @@
     "INVALID_ALERT_WEBHOOK",
     "ALERT_WEBHOOK_NOT_FOUND",
     "MANAGED_INFRA_NOT_FOUND",
-    "ALERT_DISPATCH_FAILED"
+    "ALERT_DISPATCH_FAILED",
+    "INVALID_ALERT_SILENCE",
+    "ALERT_SILENCE_NOT_FOUND"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -366,7 +375,8 @@
         "active_version": "the workload row mirrors the active version; publishing a new version switches active_version atomically and resets health to no_data/version_published",
         "pinning": "a caller key may lock one version at issue time (pinned_version); publishing a newer version never moves pinned traffic",
         "retire_guard": "retiring a version still pinned by active caller keys -> 409 VERSION_IN_USE with pinned_by [{key_id,label,key_prefix}], never a silent cut; retiring the active version -> 409 VERSION_ACTIVE",
-        "declare_guard": "re-declaring an active version that still has pinned caller keys with a changed entry_url/requirements -> 409 VERSION_PINNED; publish a new version instead"
+        "declare_guard": "re-declaring an active version that still has pinned caller keys with a changed entry_url/requirements -> 409 VERSION_PINNED; publish a new version instead",
+        "activate": "POST /api/fleet/v1/workloads/:id/versions/:version/activate switches active_version (and the live entry_url) to an existing non-retired version without re-posting entry_url; response {workload_id, changed, previous_version, active_version, version, workload}; already active => 200 changed:false; retired target => 409 VERSION_RETIRED (publish a new tag); unknown => 404 VERSION_NOT_FOUND; invalid tag => 400 INVALID_VERSION; audit action version_activated with reason \"activated version <v> (previous <old>)\""
       }
     },
     "caller_keys": {
@@ -634,14 +644,28 @@
       "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of the exact raw request body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery; 2xx = delivered, anything else = failed with http status or error recorded; every attempt lands in runtime_alert_deliveries",
       "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|test, alert_key, level, generated_at, alert}; workload_health alert = {scope:'workload_health', id, display_name, owner, tenant, status, status_reason, probed_at}; sla_breach alert = {scope:'sla_breach', id, display_name, owner, tenant, availability, target, window_hours, calls, ok, failed, window_start, window_end}",
       "test": "POST /api/fleet/v1/alert-webhooks/:id/test sends event=test immediately (bypasses cooldown, still recorded as a delivery) and returns {webhook_id, delivery}",
-      "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped}",
-      "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}"
+      "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped, silenced}; silenced = alert signals skipped by active alert silences, evaluated = signals after silence filtering",
+      "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}",
+      "silences": {
+        "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE)",
+        "list": "GET /api/fleet/v1/alert-silences?active=1 returns {generated_at, summary:{total, active, expired, cancelled}, silences:[{id, event, target, reason, created_at, created_by, expires_at, cancelled_at, cancelled_by, state: active|expired|cancelled, active}]}; newest first",
+        "create": "POST /api/fleet/v1/alert-silences {event?: budget|managed_infra|workload_health|sla_breach (omitted = all), target?: string <=100 (omitted = all), reason?: string <=200, duration_secs?: 60..604800 default 3600}; 201 with silence view; invalid => 400 INVALID_ALERT_SILENCE with details",
+        "cancel": "DELETE /api/fleet/v1/alert-silences/:id cancels an active silence (state cancelled, rows kept for audit); 200 {cancelled: changed, id, silence}; already cancelled => cancelled:false; unknown => 404 ALERT_SILENCE_NOT_FOUND",
+        "matching": "only active (uncancelled and expires_at > now) silences filter alerts at dispatch time; event omitted = all events; target omitted = all targets, otherwise exact-token match against alert_key, any colon-separated segment of alert_key (workload id, managed object id, tenant, budget scope), or alert payload id/tenant/scope/workload_id; never substring. Silenced alerts do not consume cooldown and leave no delivery rows. test deliveries bypass silences.",
+        "lifecycle": "expired or cancelled rows are kept (state=expired|cancelled) and never silently deleted; persisted in runtime_alert_silences",
+        "console": "POST /api/wanxing/v1/console/alert-silences forwards POST upstream; POST /api/wanxing/v1/console/alert-silences/:id/cancel forwards DELETE upstream; both carry the console identity as actor; GET /api/fleet/v1/alert-silences is read-only under the console gate"
+      }
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
     "tenant_audit": {
       "endpoint": "GET /api/fleet/v1/tenant-audit?limit=&tenant=&action=&since=&until=",
       "shape": "{contract, generated_at, filters:{tenant, action, since, until, limit}, total, shown, events:[{id, tenant, action, actor, reason, at}]}",
-      "actions": ["quota_set", "quota_reset", "tenant_budget_set", "tenant_budget_clear"],
+      "actions": [
+        "quota_set",
+        "quota_reset",
+        "tenant_budget_set",
+        "tenant_budget_clear"
+      ],
       "semantics": "append-only tenant-level configuration audit (separate from workload lifecycle audit): quota set/reset and tenant budget set/clear; console writes carry the console identity as actor; no-op clears/resets do not write a row; newest first (at DESC, id DESC); since/until accept epoch ms or ISO-8601; limit default 50 max 500; malformed filters or since>until => 400 INVALID_QUERY; capability: workloads"
     },
     "managed_infra_removal": "DELETE /api/fleet/v1/managed-infra/:id (console: POST /api/wanxing/v1/console/managed-infra/:id/remove) removes only Wanxing's declaration and last reading; the object keeps running under its owner; 404 MANAGED_INFRA_NOT_FOUND when unknown"

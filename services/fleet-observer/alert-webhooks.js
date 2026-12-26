@@ -31,9 +31,17 @@ export const ALERT_WEBHOOK_MAX_COOLDOWN_SECS = 86400;
 export const ALERT_WEBHOOK_MIN_COOLDOWN_SECS = 0;
 export const MANAGED_INFRA_ALERT_STATUSES = ["unhealthy", "unreachable"];
 export const WORKLOAD_HEALTH_ALERT_STATUSES = ["unhealthy", "unreachable"];
+// Runtime plane v11: maintenance windows that silence matching alerts at
+// dispatch time. Default one hour, bounded so an operator cannot forget a
+// permanent mute (max 7 days); rows are kept after expiry/cancel for audit.
+export const ALERT_SILENCE_DEFAULT_DURATION_SECS = 3600;
+export const ALERT_SILENCE_MIN_DURATION_SECS = 60;
+export const ALERT_SILENCE_MAX_DURATION_SECS = 604800;
 
 const LABEL_MAX = 100;
 const URL_MAX = 1000;
+const SILENCE_TARGET_MAX = 100;
+const SILENCE_REASON_MAX = 200;
 const SIGNATURE_HEADER = "x-wanxing-signature";
 
 function errorBody(code, message, extra = {}) {
@@ -89,6 +97,61 @@ export function validateWebhookInput(input) {
   }
   if (errors.length) return { ok: false, errors };
   return { ok: true, value: { label, url, events, cooldown_secs: cooldownSecs } };
+}
+
+/** Validate a silence (maintenance window) body. Unknown fields are ignored. */
+export function validateSilenceInput(input) {
+  const errors = [];
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, errors: ["silence declaration must be an object"] };
+  }
+  let event = null;
+  if (input.event !== undefined && input.event !== null && input.event !== "") {
+    if (typeof input.event !== "string" || !ALERT_WEBHOOK_EVENTS.includes(input.event.trim())) {
+      errors.push(`event must be one of: ${ALERT_WEBHOOK_EVENTS.join(", ")} (or omitted for all events)`);
+    } else {
+      event = input.event.trim();
+    }
+  }
+  let target = null;
+  if (input.target !== undefined && input.target !== null && input.target !== "") {
+    if (typeof input.target !== "string") {
+      errors.push("target must be a string");
+    } else {
+      const t = input.target.trim();
+      if (!t) {
+        target = null;
+      } else if (t.length > SILENCE_TARGET_MAX || /[\u0000-\u001f]/.test(t)) {
+        errors.push(`target must be a single-line string (<=${SILENCE_TARGET_MAX})`);
+      } else {
+        target = t;
+      }
+    }
+  }
+  let reason = "";
+  if (input.reason !== undefined && input.reason !== null) {
+    if (typeof input.reason !== "string") {
+      errors.push("reason must be a string");
+    } else {
+      const r = input.reason.trim();
+      if (r.length > SILENCE_REASON_MAX || /[\u0000-\u001f]/.test(r)) {
+        errors.push(`reason must be a single-line string (<=${SILENCE_REASON_MAX})`);
+      } else {
+        reason = r;
+      }
+    }
+  }
+  let durationSecs = ALERT_SILENCE_DEFAULT_DURATION_SECS;
+  if (input.duration_secs !== undefined && input.duration_secs !== null && input.duration_secs !== "") {
+    const n = typeof input.duration_secs === "boolean" ? NaN : Number(input.duration_secs);
+    if (!Number.isInteger(n) || n < ALERT_SILENCE_MIN_DURATION_SECS || n > ALERT_SILENCE_MAX_DURATION_SECS) {
+      errors.push(`duration_secs must be an integer ${ALERT_SILENCE_MIN_DURATION_SECS}..${ALERT_SILENCE_MAX_DURATION_SECS}`);
+    } else {
+      durationSecs = n;
+    }
+  }
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, value: { event, target, reason, duration_secs: durationSecs } };
 }
 
 function webhookView(row) {
@@ -162,7 +225,102 @@ export function createAlertNotifier({
     return { ok: true, status: 200, changed: true, id: key };
   }
 
-  function collectAlerts() {
+  // ── v11: alert silences (maintenance windows) ──────────────────────────
+  function silenceState(row, t = now()) {
+    if (row.cancelled_at != null) return "cancelled";
+    if (Number(row.expires_at) <= t) return "expired";
+    return "active";
+  }
+
+  function silenceView(row, t = now()) {
+    const state = silenceState(row, t);
+    return {
+      id: row.id,
+      event: row.event ?? null,
+      target: row.target ?? null,
+      reason: row.reason ?? "",
+      created_at: Number(row.created_at),
+      created_by: row.created_by ?? "",
+      expires_at: Number(row.expires_at),
+      cancelled_at: row.cancelled_at == null ? null : Number(row.cancelled_at),
+      cancelled_by: row.cancelled_by ?? "",
+      state,
+      active: state === "active",
+    };
+  }
+
+  function listSilences({ activeOnly = false } = {}) {
+    const t = now();
+    const rows = store.runtimeAlertSilenceList();
+    const views = rows.map((r) => silenceView(r, t));
+    const summary = { total: views.length, active: 0, expired: 0, cancelled: 0 };
+    for (const v of views) summary[v.state] = (summary[v.state] ?? 0) + 1;
+    return {
+      generated_at: t,
+      summary,
+      silences: activeOnly ? views.filter((v) => v.state === "active") : views,
+    };
+  }
+
+  function createSilence(input, { actor = "service" } = {}) {
+    const parsed = validateSilenceInput(input);
+    if (!parsed.ok) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ALERT_SILENCE", "alert silence rejected", { details: parsed.errors }) };
+    }
+    const t = now();
+    const row = store.runtimeAlertSilenceAdd({
+      id: `wxsil_${ulid()}`,
+      event: parsed.value.event,
+      target: parsed.value.target,
+      reason: parsed.value.reason,
+      created_at: t,
+      created_by: String(actor || "service").slice(0, 200),
+      expires_at: t + parsed.value.duration_secs * 1000,
+      cancelled_at: null,
+      cancelled_by: "",
+    });
+    return { ok: true, status: 201, silence: silenceView(row, t) };
+  }
+
+  function cancelSilence(id, { actor = "service" } = {}) {
+    const key = String(id || "").trim();
+    const row = store.runtimeAlertSilenceGet(key);
+    if (!row) {
+      return { ok: false, status: 404, error: errorBody("ALERT_SILENCE_NOT_FOUND", `unknown alert silence: ${key}`) };
+    }
+    const t = now();
+    if (row.cancelled_at != null) {
+      return { ok: true, status: 200, changed: false, silence: silenceView(row, t) };
+    }
+    const updated = store.runtimeAlertSilenceCancel(key, { cancelledAt: t, cancelledBy: String(actor || "service").slice(0, 200) });
+    return { ok: true, status: 200, changed: true, silence: silenceView(updated ?? row, t) };
+  }
+
+  // A silence matches when event is omitted/all or equals the alert event, and
+  // target is omitted/all or equals the alert's id, tenant, scope or any
+  // colon-separated segment of its alert_key (workload id, managed object id,
+  // tenant, budget scope, ...). Deliberately exact-token, not substring.
+  function silenceMatches(silence, alert) {
+    if (silence.event && silence.event !== alert.event) return false;
+    if (!silence.target) return true;
+    const candidates = new Set();
+    const raw = String(alert.alert_key || "");
+    if (raw) candidates.add(raw);
+    for (const seg of raw.split(":")) if (seg) candidates.add(seg);
+    const payload = alert.alert && typeof alert.alert === "object" ? alert.alert : null;
+    if (payload) {
+      for (const k of ["id", "tenant", "scope", "workload_id"]) {
+        if (payload[k] != null && payload[k] !== "") candidates.add(String(payload[k]));
+      }
+    }
+    return candidates.has(silence.target);
+  }
+
+  function activeSilences(t) {
+    return store.runtimeAlertSilenceList().filter((s) => silenceState(s, t) === "active");
+  }
+
+  function collectSignalAlerts() {
     const out = [];
     const budgets = budgetAlerts()?.alerts ?? [];
     for (const a of budgets) {
@@ -224,6 +382,18 @@ export function createAlertNotifier({
       }
     }
     return out;
+  }
+
+  function collectAlerts() {
+    return collectAlertsWithSilences(now()).alerts;
+  }
+
+  function collectAlertsWithSilences(t) {
+    const raw = collectSignalAlerts();
+    const silences = activeSilences(t);
+    if (!silences.length) return { alerts: raw, silenced: 0 };
+    const alerts = raw.filter((a) => !silences.some((s) => silenceMatches(s, a)));
+    return { alerts, silenced: raw.length - alerts.length };
   }
 
   async function attemptSend(hook, { event, alert_key, level, alert }) {
@@ -289,8 +459,8 @@ export function createAlertNotifier({
   async function dispatchAll() {
     const t = now();
     const hooks = store.runtimeAlertWebhookList().filter((h) => h.enabled);
-    const alerts = collectAlerts();
-    const summary = { generated_at: t, evaluated: alerts.length, attempted: 0, delivered: 0, failed: 0, skipped: 0 };
+    const { alerts, silenced } = collectAlertsWithSilences(t);
+    const summary = { generated_at: t, evaluated: alerts.length, attempted: 0, delivered: 0, failed: 0, skipped: 0, silenced };
     if (!hooks.length) return summary;
     for (const hook of hooks) {
       for (const a of alerts) {
@@ -341,5 +511,5 @@ export function createAlertNotifier({
     };
   }
 
-  return { listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, deliveries, collectAlerts };
+  return { listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, deliveries, collectAlerts, listSilences, createSilence, cancelSilence };
 }

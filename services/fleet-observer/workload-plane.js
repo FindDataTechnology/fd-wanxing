@@ -483,6 +483,7 @@ export function createWorkloadPlane({
         tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
         alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error"],
         alert_delivery: ["id", "webhook_id", "event", "alert_key", "level", "status", "http_status", "error", "attempted_at", "duration_ms", "payload"],
+        alert_silence: ["id", "event", "target", "reason", "created_at", "created_by", "expires_at", "cancelled_at", "cancelled_by", "state", "active"],
       },
       alerts: {
         events: [...ALERT_WEBHOOK_EVENTS],
@@ -492,6 +493,13 @@ export function createWorkloadPlane({
         signature_scheme: "sha256=<hex hmac-sha256 of the exact raw request body>",
         headers: ["x-wanxing-signature", "x-wanxing-timestamp", "x-wanxing-event", "x-wanxing-delivery"],
         cooldown_key: "per webhook + alert_key + level; escalation has a new key and is not suppressed",
+        silences: {
+          endpoint: "/api/fleet/v1/alert-silences",
+          default_duration_secs: 3600,
+          min_duration_secs: 60,
+          max_duration_secs: 604800,
+          matching: "active silence (uncancelled, expires_at > now) skips matching alerts at dispatch time; event omitted = all events; target omitted = all targets, otherwise exact match against alert_key, any alert_key colon segment, or alert payload id/tenant/scope; test deliveries bypass silences; expired/cancelled rows are kept",
+        },
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -520,7 +528,7 @@ export function createWorkloadPlane({
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
         "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
         "TENANT_BUDGET_EXCEEDED", "KEY_SCOPE_DENIED",
-        "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "MANAGED_INFRA_NOT_FOUND",
+        "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "INVALID_ALERT_SILENCE", "ALERT_SILENCE_NOT_FOUND", "MANAGED_INFRA_NOT_FOUND",
       ],
       generated_at: now(),
     };
@@ -1012,6 +1020,51 @@ export function createWorkloadPlane({
     });
     const fresh = store.runtimeWorkloadGet(workloadId);
     return { ok: true, status: 200, changed: true, version: versionView(fresh, retired, 0), workload: viewOf(fresh, { events: true }) };
+  }
+
+  // Runtime plane v11: explicit activate / rollback without re-posting the
+  // entry_url. Non-retired versions only; a retired version must be republished
+  // under a new tag. Idempotent when the version is already active.
+  function activateVersion(workloadId, versionRaw, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot change versions") };
+    }
+    const v = String(versionRaw ?? "").trim();
+    if (!VERSION_RE.test(v)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$") };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    ensureBaselineVersion(row, t);
+    const activeNow = activeVersionOf(row);
+    const ver = store.runtimeWorkloadVersionGet(workloadId, v);
+    if (!ver) return { ok: false, status: 404, error: errorBody("VERSION_NOT_FOUND", `unknown version: ${v}`, { version: v }) };
+    if (ver.status === "retired" || ver.retired_at != null) {
+      return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `version ${v} is retired; publish a new version tag to roll back`, { version: v }) };
+    }
+    const pins = store.runtimeWorkloadKeysPinned(workloadId, v).length;
+    if (v === activeNow) {
+      return {
+        ok: true, status: 200, changed: false,
+        previous_version: activeNow, active_version: activeNow,
+        version: versionView(row, ver, pins), workload: viewOf(row, { events: true }),
+      };
+    }
+    const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
+      version: v, entryUrl: ver.entry_url, requirements: ver.requirements, nowMs: t,
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "version_activated", actor: actorStr,
+      reason: `activated version ${v} (previous ${activeNow})`, at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      previous_version: activeNow, active_version: v,
+      version: versionView(updated, store.runtimeWorkloadVersionGet(workloadId, v), pins),
+      workload: viewOf(updated, { events: true }),
+    };
   }
 
   function listKeys(workloadId) {
@@ -2954,6 +3007,7 @@ export function createWorkloadPlane({
     playgroundFor,
     listVersions,
     publishVersion,
+    activateVersion,
     retireVersion,
     listKeys,
     createKey,

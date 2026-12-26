@@ -137,7 +137,7 @@ export function OpsView() {
   const [managedFormOpen, setManagedFormOpen] = useState(false);
   const [managedBusy, setManagedBusy] = useState(null); // "register" | `probe:${id}`
   const [managedErr, setManagedErr] = useState("");
-  const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "" });
+  const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "" });
   // Runtime plane v9: tenant quota console editing, alert webhook management
   // (budget + managed-infra), delivery log, global audit feed.
   const [tenantQuotaDrafts, setTenantQuotaDrafts] = useState({ tenant: "", max_concurrent_leases: "", max_calls_per_minute: "" });
@@ -151,6 +151,12 @@ export function OpsView() {
   const [alertMsg, setAlertMsg] = useState("");
   const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false }, cooldown_secs: "300" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret} shown once
+  // Runtime plane v11: alert silences (maintenance windows).
+  const [alertSilences, setAlertSilences] = useState([]);
+  const [alertSilenceDraft, setAlertSilenceDraft] = useState({ event: "", target: "", reason: "", duration_secs: "3600" });
+  const [alertSilenceBusy, setAlertSilenceBusy] = useState(null); // "create" | `cancel:${id}`
+  const [alertSilenceErr, setAlertSilenceErr] = useState("");
+  const [alertSilenceMsg, setAlertSilenceMsg] = useState("");
   const [audit, setAudit] = useState(null); // {events,total,shown}
   const [auditErr, setAuditErr] = useState("");
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
@@ -452,6 +458,8 @@ export function OpsView() {
       const endpoints = { health: d.health.trim() };
       if (d.capacity.trim()) endpoints.capacity = d.capacity.trim();
       if (d.usage.trim()) endpoints.usage = d.usage.trim();
+      if (d.sla.trim()) endpoints.sla = d.sla.trim();
+      if (d.cost.trim()) endpoints.cost = d.cost.trim();
       const r = await authFetch("/api/wanxing/v1/console/managed-infra", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -462,7 +470,7 @@ export function OpsView() {
         const details = Array.isArray(body?.details) ? `：${body.details.join("；")}` : "";
         throw new Error(`${body?.error?.message || body?.error || `HTTP ${r.status}`}${details}`);
       }
-      setManagedDraft({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "" });
+      setManagedDraft({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "" });
       await loadManagedInfra();
       await reloadWorkloadBoard();
     } catch (err) {
@@ -555,9 +563,10 @@ export function OpsView() {
   // console gate; the observer stays the single validator.
   const loadAlertWebhooks = async () => {
     try {
-      const [wr, dr] = await Promise.all([
+      const [wr, dr, sr] = await Promise.all([
         authFetch("/api/fleet/v1/alert-webhooks"),
         authFetch("/api/fleet/v1/alert-deliveries?limit=20"),
+        authFetch("/api/fleet/v1/alert-silences"),
       ]);
       if (wr.ok) {
         const d = await wr.json().catch(() => null);
@@ -566,6 +575,10 @@ export function OpsView() {
       if (dr.ok) {
         const d = await dr.json().catch(() => null);
         if (d) setAlertDeliveries(Array.isArray(d.deliveries) ? d.deliveries : []);
+      }
+      if (sr.ok) {
+        const d = await sr.json().catch(() => null);
+        if (d) setAlertSilences(Array.isArray(d.silences) ? d.silences : []);
       }
     } catch { /* quiet: keep last readout */ }
   };
@@ -696,12 +709,67 @@ export function OpsView() {
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
-      setAlertMsg(`已扫描 ${d.evaluated ?? 0} 条告警：尝试 ${d.attempted ?? 0}，送达 ${d.delivered ?? 0}，失败 ${d.failed ?? 0}，冷却跳过 ${d.skipped ?? 0}`);
+      setAlertMsg(`已扫描 ${d.evaluated ?? 0} 条告警：尝试 ${d.attempted ?? 0}，送达 ${d.delivered ?? 0}，失败 ${d.failed ?? 0}，冷却跳过 ${d.skipped ?? 0}，静默跳过 ${d.silenced ?? 0}`);
       await loadAlertWebhooks();
     } catch (err) {
       setAlertErr(String(err?.message || err));
     } finally {
       setAlertBusy(null);
+    }
+  };
+
+  // Runtime plane v11: alert silences (maintenance windows). A silence skips
+  // matching alerts at dispatch time; test deliveries bypass silence.
+  const createAlertSilence = async (e) => {
+    e.preventDefault();
+    setAlertSilenceBusy("create");
+    setAlertSilenceErr("");
+    setAlertSilenceMsg("");
+    try {
+      const d = alertSilenceDraft;
+      const body = {};
+      if (d.event) body.event = d.event;
+      if (d.target.trim()) body.target = d.target.trim();
+      if (d.reason.trim()) body.reason = d.reason.trim();
+      if (String(d.duration_secs).trim()) body.duration_secs = Number(d.duration_secs);
+      const r = await authFetch("/api/wanxing/v1/console/alert-silences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const out = await r.json().catch(() => null);
+      if (!r.ok) {
+        const details = Array.isArray(out?.details) ? `：${out.details.join("；")}` : "";
+        throw new Error(`${out?.error?.message || out?.error || `HTTP ${r.status}`}${details}`);
+      }
+      setAlertSilenceDraft({ event: "", target: "", reason: "", duration_secs: "3600" });
+      setAlertSilenceMsg(`已创建静默 ${out?.id || ""}，到期时间 ${fmtWhen(out?.expires_at)}`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertSilenceErr(String(err?.message || err));
+    } finally {
+      setAlertSilenceBusy(null);
+    }
+  };
+
+  const cancelAlertSilence = async (id) => {
+    setAlertSilenceBusy(`cancel:${id}`);
+    setAlertSilenceErr("");
+    setAlertSilenceMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-silences/${encodeURIComponent(id)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const out = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(out?.error?.message || out?.error || `HTTP ${r.status}`);
+      setAlertSilenceMsg(out?.cancelled ? `已取消静默 ${id}` : `静默 ${id} 之前已取消`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertSilenceErr(String(err?.message || err));
+    } finally {
+      setAlertSilenceBusy(null);
     }
   };
 
@@ -1039,6 +1107,27 @@ export function OpsView() {
           : "";
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${pins}`);
       }
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  // Runtime plane v11: explicit activate / rollback to a non-retired version
+  // without re-posting the entry URL; idempotent when already active.
+  const activateWorkloadVersion = async (id, version) => {
+    setWorkloadMetaBusy(`${id}:activate:${version}`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -1493,6 +1582,12 @@ export function OpsView() {
               {managedInfra.summary.usage_reported != null && (
                 <span className="ml-2">用量读数 <b>{Number(managedInfra.summary.usage_reported)}</b></span>
               )}
+              {managedInfra.summary.sla_reported != null && (
+                <span className="ml-2">SLA 读数 <b>{Number(managedInfra.summary.sla_reported)}</b></span>
+              )}
+              {managedInfra.summary.cost_reported != null && (
+                <span className="ml-2">成本读数 <b>{Number(managedInfra.summary.cost_reported)}</b></span>
+              )}
             </div>
           )}
         </div>
@@ -1510,7 +1605,7 @@ export function OpsView() {
             onClick={() => loadManagedInfra()}
             className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
           >{managedDetail?.loading ? "刷新中…" : "刷新读数"}</button>
-          <span className="text-xs text-slate-400">只读契约端点（health 必选 · capacity/usage 可选）；同一 id 再提交即重指向；探测需显式点击</span>
+          <span className="text-xs text-slate-400">只读契约端点（health 必选 · capacity/usage/sla/cost 可选）；同一 id 再提交即重指向；探测需显式点击</span>
         </div>
         {managedErr && <div className="text-xs text-rose-600 dark:text-rose-400" data-testid="managed-infra-error">操作失败：{managedErr}</div>}
         {managedDetail?.error && <div className="text-xs text-rose-600 dark:text-rose-400">读数加载失败：{managedDetail.error}</div>}
@@ -1557,6 +1652,18 @@ export function OpsView() {
                   onChange={(e) => setManagedDraft((d) => ({ ...d, usage: e.target.value }))} />
               </label>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">sla URL（可用性 / SLO 读数，可空）</span>
+                <input data-testid="managed-infra-sla" className={wInputCls} value={managedDraft.sla} placeholder="http://svc:8080/sla"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, sla: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">cost URL（成本读数，可空）</span>
+                <input data-testid="managed-infra-cost" className={wInputCls} value={managedDraft.cost} placeholder="http://svc:8080/cost"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, cost: e.target.value }))} />
+              </label>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button type="submit" data-testid="managed-infra-submit" disabled={Boolean(managedBusy)}
                 className="px-2 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
@@ -1569,7 +1676,7 @@ export function OpsView() {
           <div className="text-slate-500">此段不可用（observer 未升级到携带 managed_infra）——升级 observer 后自动出现。</div>
         )}
         {managedInfra && (managedInfra.objects ?? []).length === 0 && (
-          <div className="text-slate-500">尚未登记被管对象——点上方「登记 / 重指向被管对象」声明契约端点后，这里按最近一次探测显示状态与容量/用量读数。</div>
+          <div className="text-slate-500">尚未登记被管对象——点上方「登记 / 重指向被管对象」声明契约端点后，这里按最近一次探测显示状态与容量/用量/SLA/成本读数。</div>
         )}
         {(managedInfra?.objects ?? []).map((o) => {
           const rd = o.readings ?? null;
@@ -1617,6 +1724,8 @@ export function OpsView() {
                   {readingLine("health")}
                   {readingLine("capacity")}
                   {readingLine("usage")}
+                  {readingLine("sla")}
+                  {readingLine("cost")}
                 </div>
               )}
             </div>
@@ -2360,13 +2469,22 @@ export function OpsView() {
                                     <td className="px-2 py-1">{v.pinned_keys ?? 0}</td>
                                     <td className="px-2 py-1">
                                       {!v.active && v.status !== "retired" ? (
-                                        <button
-                                          type="button"
-                                          data-testid={`workload-version-retire-${w.id}-${v.version}`}
-                                          disabled={Boolean(workloadMetaBusy)}
-                                          onClick={() => retireWorkloadVersion(w.id, v.version)}
-                                          className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
-                                        >{workloadMetaBusy === `${w.id}:retire:${v.version}` ? "下线中…" : "下线"}</button>
+                                        <span className="flex flex-wrap items-center gap-1">
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-version-activate-${w.id}-${v.version}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => activateWorkloadVersion(w.id, v.version)}
+                                            className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                                          >{workloadMetaBusy === `${w.id}:activate:${v.version}` ? "切换中…" : "设为当前"}</button>
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-version-retire-${w.id}-${v.version}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => retireWorkloadVersion(w.id, v.version)}
+                                            className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                          >{workloadMetaBusy === `${w.id}:retire:${v.version}` ? "下线中…" : "下线"}</button>
+                                        </span>
                                       ) : "—"}
                                     </td>
                                   </tr>
@@ -2402,7 +2520,7 @@ export function OpsView() {
                               className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
                             >{workloadMetaBusy === `${w.id}:publish` ? "发布中…" : "发布版本"}</button>
                           </form>
-                          <div className="text-xs text-slate-400">发布新版本会切 active；锁定旧版本的调用方继续走旧版本；有锁定凭据时旧版本下线会被拒绝并列出锁定方。</div>
+                          <div className="text-xs text-slate-400">发布新版本会切 active；可把非退役旧版本一键「设为当前」回滚（记 version_activated 审计）；锁定旧版本的调用方继续走旧版本；有锁定凭据时旧版本下线会被拒绝并列出锁定方。</div>
                         </div>
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
@@ -2903,6 +3021,105 @@ export function OpsView() {
             ))}
           </div>
         )}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="alert-silences-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            告警静默 <span className="text-xs font-normal text-slate-400">（维护窗口 · 有效期内匹配告警跳过投递、不计冷却、不留投递；到期自动失效 · 测试通知不受静默影响 · 记录保留可追溯）</span>
+          </div>
+          <button
+            type="button"
+            data-testid="alert-silences-refresh"
+            onClick={() => loadAlertWebhooks()}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+          >刷新静默</button>
+        </div>
+        <form onSubmit={createAlertSilence} data-testid="alert-silence-form" className="flex flex-wrap gap-2 items-end">
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">事件</span>
+            <select
+              data-testid="alert-silence-event"
+              className={wInputCls}
+              value={alertSilenceDraft.event}
+              onChange={(e) => setAlertSilenceDraft((d) => ({ ...d, event: e.target.value }))}
+            >
+              <option value="">全部事件</option>
+              <option value="budget">预算告警</option>
+              <option value="managed_infra">被管对象退化</option>
+              <option value="workload_health">健康退化</option>
+              <option value="sla_breach">SLA 违约</option>
+            </select>
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">目标（可空 = 全部；workload / 被管对象 / 租户）</span>
+            <input
+              data-testid="alert-silence-target"
+              className={wInputCls}
+              value={alertSilenceDraft.target}
+              placeholder="留空匹配全部目标，或填 wx-demo / 租户名"
+              onChange={(e) => setAlertSilenceDraft((d) => ({ ...d, target: e.target.value }))}
+            />
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">时长秒数（60–604800）</span>
+            <input
+              data-testid="alert-silence-duration"
+              className={wInputCls}
+              value={alertSilenceDraft.duration_secs}
+              placeholder="3600"
+              onChange={(e) => setAlertSilenceDraft((d) => ({ ...d, duration_secs: e.target.value }))}
+            />
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">原因</span>
+            <input
+              data-testid="alert-silence-reason"
+              className={wInputCls}
+              value={alertSilenceDraft.reason}
+              placeholder="例如 发布窗口维护"
+              onChange={(e) => setAlertSilenceDraft((d) => ({ ...d, reason: e.target.value }))}
+            />
+          </label>
+          <button
+            type="submit"
+            data-testid="alert-silence-submit"
+            disabled={Boolean(alertSilenceBusy)}
+            className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+          >{alertSilenceBusy === "create" ? "创建中…" : "创建静默"}</button>
+        </form>
+        {alertSilenceErr && <div data-testid="alert-silence-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{alertSilenceErr}</div>}
+        {alertSilenceMsg && <div data-testid="alert-silence-msg" className="text-xs text-slate-600 dark:text-slate-300">{alertSilenceMsg}</div>}
+        {alertSilences.length === 0 && (
+          <div className="text-xs text-slate-400">当前没有告警静默记录——维护窗口内可创建静默避免误报，到期后自动失效。</div>
+        )}
+        {alertSilences.length > 0 && (
+          <div className="space-y-1">
+            {alertSilences.map((s) => (
+              <div key={s.id} data-testid={`alert-silence-row-${s.id}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
+                <span className={`px-1.5 rounded ${s.state === "active" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
+                  {s.state === "active" ? "生效中" : s.state === "expired" ? "已过期" : "已取消"}
+                </span>
+                <span className="font-mono text-slate-500">{s.id}</span>
+                <span className="text-slate-500">{s.event ? (s.event === "budget" ? "预算" : s.event === "managed_infra" ? "被管退化" : s.event === "workload_health" ? "健康退化" : s.event === "sla_breach" ? "SLA 违约" : s.event) : "全部事件"}</span>
+                <span className="text-slate-500">目标 <span className="font-mono">{s.target || "全部"}</span></span>
+                <span className="text-slate-400">到期 {fmtWhen(s.expires_at)}</span>
+                {s.created_by && <span className="text-slate-400">由 {s.created_by} 创建</span>}
+                {s.reason && <span className="text-slate-400 truncate max-w-[20rem]" title={s.reason}>{s.reason}</span>}
+                {s.state === "active" && (
+                  <button
+                    type="button"
+                    data-testid={`alert-silence-cancel-${s.id}`}
+                    disabled={Boolean(alertSilenceBusy)}
+                    onClick={() => cancelAlertSilence(s.id)}
+                    className="ml-auto px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                  >{alertSilenceBusy === `cancel:${s.id}` ? "取消中…" : "取消静默"}</button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="text-[11px] text-slate-400">GET /api/fleet/v1/alert-silences · 创建 / 取消经 console gate 归属当前控制台身份</div>
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="audit-panel">
