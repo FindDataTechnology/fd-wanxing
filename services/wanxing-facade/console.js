@@ -384,13 +384,13 @@ export function registerConsoleRoutes(app, {
 
     // Runtime plane v4: version publish/retire and caller-key issue/revoke under
     // the console gate; the observer remains the single validator/auditor.
-    const workloadConsolePost = (pathFor) => async (req, res) => {
+    const workloadConsolePost = (pathFor, method = "POST") => async (req, res) => {
       if (!(await gate(req, res))) return;
       const actor = req.consoleIdentity?.email || "console";
       let r;
       try {
         r = await observerFetch(pathFor(req), {
-          method: "POST",
+          method,
           headers: { "Content-Type": "application/json", "x-wanxing-actor": actor },
           body: JSON.stringify(req.body ?? {}),
         });
@@ -437,7 +437,7 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/tenant-budgets", fleetForward(() => "/api/fleet/v1/tenant-budgets"));
     app.get("/api/fleet/v1/tenants/:tenant/budget", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`));
     app.post("/api/wanxing/v1/console/tenants/:tenant/budget", express.json({ limit: "4kb" }),
-      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`));
+      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`, "PUT"));
     app.post("/api/wanxing/v1/console/tenants/:tenant/budget/clear", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget/clear`));
     app.post("/api/wanxing/v1/console/managed-infra", express.json({ limit: "16kb" }),

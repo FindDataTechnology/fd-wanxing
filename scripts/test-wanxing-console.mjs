@@ -1508,6 +1508,7 @@ test("runtime plane v8: console gate forwards tenant budget, budget alerts and m
     assert.equal(save.status, 200);
     const sc = obsCalls.at(-1);
     assert.equal(sc.url, "https://obs.internal/api/fleet/v1/tenants/tenant-a/budget");
+    assert.equal(sc.method, "PUT", "tenant budget save forwards the observer contract method PUT");
     assert.equal(sc.headers["x-wanxing-actor"], "console");
     assert.deepEqual(JSON.parse(sc.body), { limit_usd: 5, period: "daily", alert_percent: 70 });
 
