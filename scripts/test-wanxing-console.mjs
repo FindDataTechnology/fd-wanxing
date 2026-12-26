@@ -85,6 +85,30 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
             keys: [{ key_id: "wkey_1", workload_id: "wx-demo", label: "caller-a", key_prefix: "wxk_abc", tenant: "platform", pinned_version: "v1", active: true }],
           }), { headers: { "Content-Type": "application/json" } });
         }
+        if (url.includes("/sla")) {
+          const hours = Number(new URL(url).searchParams.get("window_hours")) || 24;
+          return new Response(JSON.stringify({
+            generated_at: 1, contract: "wanxing-runtime.v1", workload_id: "wx-demo",
+            sla_window: {
+              window_hours: hours, window_start: 1, window_end: 2, calls: 4, ok: 3, failed: 1,
+              availability: 0.75, latency_ms: { samples: 4, p50_ms: 150, p95_ms: 400, max_ms: 400 }, target: 0.99,
+            },
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/settlements/stl_1")) {
+          return new Response(JSON.stringify({
+            workload_id: "wx-demo",
+            settlement: { id: "stl_1", workload_id: "wx-demo", tenant: "platform", calls_count: 1, amount_usd: 0.01, disputed_count: 1, disputed_usd: 0.01, payable_usd: 0, status: "frozen", frozen: true },
+            invocations: [{ id: "inv-1", outcome: "ok", cost_usd: 0.01, dispute: { status: "disputed", reason: "x" } }],
+            reconciliation: { item_count: 1, calls_count: 1, items_total_usd: 0.01, amount_usd: 0.01, matches_amount: true },
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        if (url.includes("/settlements")) {
+          return new Response(JSON.stringify({
+            workload_id: "wx-demo",
+            settlements: [{ id: "stl_1", workload_id: "wx-demo", calls_count: 1, amount_usd: 0.01, disputed_count: 1, disputed_usd: 0.01, payable_usd: 0, status: "frozen", frozen: true }],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
         if (url.endsWith("/events")) {
           return new Response(JSON.stringify({ workload_id: "wx-demo", events: [] }), { headers: { "Content-Type": "application/json" } });
         }
@@ -154,6 +178,21 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({
           workload_id: "wx-demo", changed: true,
           key: { key_id: "wkey_1", active: false, revoked_at: 1 },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          settlement: { id: "stl_1", workload_id: "wx-demo", calls_count: 1, amount_usd: 0.01, status: "settled", frozen: false, payable_usd: 0.01 },
+          invocations: [{ id: "inv-1", outcome: "ok", cost_usd: 0.01, dispute: { status: "none" } }],
+          reconciliation: { item_count: 1, calls_count: 1, items_total_usd: 0.01, amount_usd: 0.01, matches_amount: true },
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/invocations/inv-1/dispute") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          invocation: { id: "inv-1", dispute: { status: "disputed", reason: JSON.parse(init.body || "{}").reason } },
+          affected_settlements: [{ id: "stl_1", status: "frozen", frozen: true }],
         }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
@@ -1089,6 +1128,64 @@ test("runtime plane v4: console forwards version publish/retire and caller key i
     assert.equal(revoked.status, 200);
     assert.equal((await revoked.json()).key.active, false);
     assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/revoke");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v5: SLA readout, settlements, dispute under the console gate ─
+test("runtime plane v5: console forwards SLA readout, settlement create/detail and dispute with the console actor", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/sla`)).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/settlements`)).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/settlements/stl_1`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/settlements`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/invocations/inv-1/dispute`, { method: "POST" })).status, 401);
+
+    const sla = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/sla?window_hours=2`, { headers: H });
+    assert.equal(sla.status, 200);
+    assert.equal((await sla.json()).sla_window.window_hours, 2);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/workloads/wx-demo/sla?window_hours=2");
+
+    const list = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/settlements?limit=5`, { headers: H });
+    assert.equal(list.status, 200);
+    assert.equal((await list.json()).settlements[0].id, "stl_1");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements?limit=5");
+
+    const detail = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/settlements/stl_1`, { headers: H });
+    assert.equal(detail.status, 200);
+    assert.equal((await detail.json()).settlement.frozen, true);
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements/stl_1");
+
+    const created = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/settlements`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ note: "monthly" }),
+    });
+    assert.equal(created.status, 201);
+    const cj = await created.json();
+    assert.equal(cj.reconciliation.matches_amount, true);
+    const cc = obsCalls.at(-1);
+    assert.equal(cc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements");
+    assert.equal(cc.method, "POST");
+    assert.equal(cc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(cc.body), { note: "monthly" });
+
+    const disputed = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/invocations/inv-1/dispute`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ reason: "meter mismatch" }),
+    });
+    assert.equal(disputed.status, 200);
+    assert.equal((await disputed.json()).affected_settlements[0].status, "frozen");
+    const dc = obsCalls.at(-1);
+    assert.equal(dc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/inv-1/dispute");
+    assert.equal(dc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(dc.body), { reason: "meter mismatch" });
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

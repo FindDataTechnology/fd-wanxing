@@ -1042,3 +1042,31 @@ test("runtime plane v4: OpsView renders the versions/caller-key panel and trace 
     assert.ok(src.includes(needle), `OpsView missing v4 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v5: OpsView exposes SLA latency + settlements/disputes ────
+test("runtime plane v5: OpsView renders SLA latency/window, settlement panel, detail reconciliation and dispute controls", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-sla-",
+    "latency_ms",
+    "p50_ms",
+    "p95_ms",
+    "max_ms",
+    "暂无数据",
+    "workload-billing-toggle-",
+    "workload-billing-",
+    "workload-settlement-create-",
+    "workload-settlement-view-",
+    "workload-settlement-detail-",
+    "workload-settlement-reconcile-",
+    "workload-dispute-",
+    "/settlements",
+    "/dispute",
+    "matches_amount",
+    "dispute?.status === \"disputed\"",
+    "已冻结",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v5 surface marker: ${needle}`);
+  }
+});

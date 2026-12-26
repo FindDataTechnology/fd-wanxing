@@ -101,6 +101,28 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 控制台（console gate）同形提供 `POST /api/wanxing/v1/console/workloads/:id/versions`、`POST .../versions/:version/retire`、`POST .../keys`、`POST .../keys/:keyId/revoke`，读接口 `GET /api/fleet/v1/workloads/:id/{versions,keys}` 经 console gate 转发；`OpsView` 每个 workload 行提供「版本与凭据」面板（版本列表/发布/下线、凭据列表/签发一次显示/吊销），调用轨迹表新增「版本」列与调用方凭据标记。
 
+### 2.4 SLA 公开读数、结算记录与调用争议（v5）
+
+**SLA 公开读数（`us-wx-sla-readout`）**
+
+- `GET /api/fleet/v1/workloads/:id/sla?window_hours=24`（`1..168`，缺省 24；非法 `400 INVALID_QUERY`）→ `{generated_at, contract, workload_id, sla_window}`；workload 视图的 `sla_window` 是同一形状（24h 窗口）。
+- `sla_window`：`{window_hours, window_start, window_end, calls, ok, failed, availability, latency_ms:{samples, p50_ms, p95_ms, max_ms}, target}`。窗口从 `window_end=now` 向前 `window_hours*3600s`，按 `started_at` 统计 `ok/failed` 已结束调用（`rejected/pending` 不计）；延迟取 `duration_ms`，最近秩（nearest-rank）百分位。
+- **无数据不编造**：`calls=0` 时 `availability=null` 且 `p50_ms/p95_ms/max_ms=null`，目录/运行面显示「暂无数据」，绝不显示 100% 或 0ms。
+- 控制台读路径 `GET /api/fleet/v1/workloads/:id/sla` 经 console gate 原样转发；`OpsView` workload 行展示可用率 + P50 / P95 / max + 窗口时间。
+
+**结算记录（`us-wx-billing-dispute`）**
+
+- `POST /api/fleet/v1/workloads/:id/settlements` `{since?, until?, note?}`（epoch ms 或 ISO-8601；缺省近 24h）→ `201` 明细视图。只对已定单价（`unit_price_usd`）workload 生成：未定价 → `409 WORKLOAD_NOT_PRICED`；区间内无 `ok/failed` 调用 → `400 NO_BILLABLE_CALLS`；字段/格式非法 → `400 INVALID_SETTLEMENT` / `400 INVALID_QUERY`。
+- 结算时快照区间内全部可计费调用及 `cost_usd = round6(unit_price_usd)` 到 `runtime_settlement_items`（不可变行项目）。结算视图 `{id:"stl_...", workload_id, tenant, period_start, period_end, calls_count, amount_usd, disputed_count, disputed_usd, payable_usd, status:"settled|frozen", frozen, created_at, created_by, note}`。
+- `GET /api/fleet/v1/workloads/:id/settlements?limit=` 列表；`GET /api/fleet/v1/workloads/:id/settlements/:settlementId` 明细返回 `{workload_id, settlement, invocations:[{...轨迹字段, cost_usd, dispute}], reconciliation:{item_count, calls_count, items_total_usd, amount_usd, matches_amount}}`；明细行合计恒等于 `amount_usd`，缺记录 `404 SETTLEMENT_NOT_FOUND`。
+- 写操作入审计事件 `settlement_created`。
+
+**调用争议**
+
+- `POST /api/fleet/v1/workloads/:id/invocations/:invocationId/dispute` `{reason?}`：仅 `ok/failed` 可标记（非计费调用 `409 INVOCATION_NOT_BILLABLE`），不存在 `404 INVOCATION_NOT_FOUND`，非法请求 `400 INVALID_DISPUTE_REQUEST`；幂等，写 `invocation_disputed` 事件。返回 `{workload_id, invocation, affected_settlements:[settlementView]}`。
+- 调用轨迹新增 `dispute:{status:"none"|"disputed", reason, marked_at, marked_by}`。争议不删除调用、不改变已生成结算的 `amount_usd` 与明细；含争议项的结算 `status="frozen"`、`frozen=true`，`disputed_count/disputed_usd` 汇总该争议项，`payable_usd = amount_usd - disputed_usd`。
+- 控制台（console gate）同形：`POST .../console/workloads/:id/settlements`、`POST .../console/workloads/:id/invocations/:invocationId/dispute`，读 `GET /api/fleet/v1/workloads/:id/{sla,settlements,settlements/:settlementId}` 经 gate 转发；`OpsView` 提供「结算与争议」面板（生成近 24h 结算、列表、明细、标记争议、冻结提示），轨迹表新增争议列/标记按钮。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -129,7 +151,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -143,3 +165,5 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-deliverable` | 公有云/私有化同一契约同形状；缺能力明确报「此部署不具备」 | 本文件 §4；`test-runtime-plane.mjs` 第 4 组 |
 | `us-wx-call-trace` | 每次调用可回查（who/when/status/latency/cost），拒绝调用也入轨迹、时间窗与对账 | 本文件 §2.1/§2.3；`test-runtime-plane.mjs` v2/v3/v4 |
 | `us-wx-version-pin` | 锁定 v1 后发布 v2，已锁调用仍走 v1 且轨迹版本为 v1；下线 v1 时有锁定方被拒并列出锁定方 | 本文件 §2.3；`scripts/test-runtime-versions.mjs`；生产实测见 change tasks |
+| `us-wx-sla-readout` | 近周期成功率/延迟读数/窗口；无调用显示暂无数据不编造 100% | 本文件 §2.4；`scripts/test-runtime-v5.mjs`；Web 运维面 SLA 行；生产实测见 change tasks |
+| `us-wx-billing-dispute` | 结算明细列出原始调用且合计等于结算值；争议保留记录并冻结结算项 | 本文件 §2.4；`scripts/test-runtime-v5.mjs`；Web 运维面结算与争议面板；生产实测见 change tasks |

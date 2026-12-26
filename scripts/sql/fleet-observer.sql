@@ -210,3 +210,35 @@ ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller TEXT NO
 ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS caller_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS key_id TEXT;
 ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT '';
+-- v5 billing dispute: a disputed invocation is never deleted; settlements that
+-- included it surface the disputed item and freeze its amount from payable.
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS dispute_status TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS dispute_reason TEXT;
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS disputed_at BIGINT;
+ALTER TABLE observer.runtime_invocations ADD COLUMN IF NOT EXISTS disputed_by TEXT NOT NULL DEFAULT '';
+
+-- v5 settlement records: a statement snapshots its billable invocations and
+-- their call-priced cost; line items stay immutable and sum to amount_usd.
+CREATE TABLE IF NOT EXISTS observer.runtime_settlements (
+  id TEXT PRIMARY KEY,
+  workload_id TEXT NOT NULL,
+  tenant TEXT NOT NULL,
+  period_start BIGINT NOT NULL,
+  period_end BIGINT NOT NULL,
+  calls_count BIGINT NOT NULL,
+  amount_usd DOUBLE PRECISION NOT NULL,
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_settlements_wl_created ON observer.runtime_settlements(workload_id, created_at);
+
+CREATE TABLE IF NOT EXISTS observer.runtime_settlement_items (
+  settlement_id TEXT NOT NULL,
+  invocation_id TEXT NOT NULL,
+  workload_id TEXT NOT NULL,
+  cost_usd DOUBLE PRECISION NOT NULL,
+  PRIMARY KEY (settlement_id, invocation_id)
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_settlement ON observer.runtime_settlement_items(settlement_id);
+CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_invocation ON observer.runtime_settlement_items(invocation_id);

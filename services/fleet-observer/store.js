@@ -432,11 +432,37 @@ export function createEventStore({ file, pgUri } = {}) {
     ["caller_kind", "TEXT NOT NULL DEFAULT ''"],
     ["key_id", "TEXT"],
     ["version", "TEXT NOT NULL DEFAULT ''"],
+    ["dispute_status", "TEXT NOT NULL DEFAULT 'none'"],
+    ["dispute_reason", "TEXT"],
+    ["disputed_at", "INTEGER"],
+    ["disputed_by", "TEXT NOT NULL DEFAULT ''"],
   ]) {
     if (!db.prepare("PRAGMA table_info(runtime_invocations)").all().some((c) => c.name === col)) {
       db.exec(`ALTER TABLE runtime_invocations ADD COLUMN ${col} ${type}`);
     }
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_settlements (
+    id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    tenant TEXT NOT NULL,
+    period_start INTEGER NOT NULL,
+    period_end INTEGER NOT NULL,
+    calls_count INTEGER NOT NULL,
+    amount_usd REAL NOT NULL,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    note TEXT
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_settlements_wl_created ON runtime_settlements(workload_id, created_at)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_settlement_items (
+    settlement_id TEXT NOT NULL,
+    invocation_id TEXT NOT NULL,
+    workload_id TEXT NOT NULL,
+    cost_usd REAL NOT NULL,
+    PRIMARY KEY (settlement_id, invocation_id)
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_settlement ON runtime_settlement_items(settlement_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_invocation ON runtime_settlement_items(invocation_id)`);
   } // !isPg: SQLite schema + migration guards
 
   const insEvent = db.prepare(`INSERT OR IGNORE INTO events
@@ -682,6 +708,40 @@ export function createEventStore({ file, pgUri } = {}) {
     if (since != null) { where.push("i.started_at >= ?"); args.push(Number(since)); }
     if (until != null) { where.push("i.started_at <= ?"); args.push(Number(until)); }
     return { where, args };
+  }
+
+  function mapInvocationRow(r) {
+    return {
+      id: r.id,
+      workload_id: r.workload_id,
+      tenant: r.tenant,
+      caller: String(r.caller || "").trim() || r.holder || null,
+      caller_kind: r.caller_kind || null,
+      key_id: r.key_id ?? null,
+      version: r.version || null,
+      holder: r.holder ?? null,
+      lease_id: r.lease_id ?? null,
+      method: r.method ?? "",
+      path: r.path ?? "",
+      http_status: r.http_status == null ? null : Number(r.http_status),
+      outcome: r.outcome,
+      error_code: r.error_code ?? null,
+      started_at: Number(r.started_at),
+      ended_at: r.ended_at == null ? null : Number(r.ended_at),
+      duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
+      dispute: {
+        status: r.dispute_status === "disputed" ? "disputed" : "none",
+        reason: r.dispute_reason ?? null,
+        marked_at: r.disputed_at == null ? null : Number(r.disputed_at),
+        marked_by: r.disputed_by || "",
+      },
+    };
+  }
+
+  function pctNearest(sorted, p) {
+    if (!sorted.length) return null;
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[idx];
   }
 
   return {
@@ -1201,14 +1261,31 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
+    // SLA window: success/failure counts plus latency percentiles over accepted
+    // calls (ok/failed) that finished inside [sinceMs, now]. No answers -> null.
     runtimeInvocationWindow(sinceMs) {
-      const rows = db.prepare(`SELECT workload_id,
-          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
-          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed
-        FROM runtime_invocations WHERE started_at >= ? GROUP BY workload_id`).all(Number(sinceMs));
-      const out = new Map();
+      const rows = db.prepare(`SELECT workload_id, outcome, duration_ms
+        FROM runtime_invocations WHERE started_at >= ? AND outcome IN ('ok', 'failed')`).all(Number(sinceMs));
+      const acc = new Map();
       for (const r of rows) {
-        out.set(r.workload_id, { ok: Number(r.ok) || 0, failed: Number(r.failed) || 0 });
+        let e = acc.get(r.workload_id);
+        if (!e) { e = { ok: 0, failed: 0, durations: [] }; acc.set(r.workload_id, e); }
+        if (r.outcome === "ok") e.ok += 1; else e.failed += 1;
+        if (r.duration_ms != null) e.durations.push(Number(r.duration_ms));
+      }
+      const out = new Map();
+      for (const [id, e] of acc) {
+        const sorted = [...e.durations].sort((a, b) => a - b);
+        out.set(id, {
+          ok: e.ok,
+          failed: e.failed,
+          latency: {
+            samples: sorted.length,
+            p50_ms: pctNearest(sorted, 50),
+            p95_ms: pctNearest(sorted, 95),
+            max_ms: sorted.length ? sorted[sorted.length - 1] : null,
+          },
+        });
       }
       return out;
     },
@@ -1221,25 +1298,100 @@ export function createEventStore({ file, pgUri } = {}) {
         LEFT JOIN runtime_leases l ON l.lease_id = i.lease_id
         WHERE ${where.join(" AND ")}
         ORDER BY i.started_at DESC, i.id DESC LIMIT ?`).all(...args, n);
+      return rows.map(mapInvocationRow);
+    },
+
+    runtimeInvocationGet(workloadId, invocationId) {
+      const row = db.prepare(`SELECT i.*, l.holder AS holder
+        FROM runtime_invocations i
+        LEFT JOIN runtime_leases l ON l.lease_id = i.lease_id
+        WHERE i.workload_id = ? AND i.id = ?`).get(workloadId, invocationId);
+      return row ? mapInvocationRow(row) : null;
+    },
+
+    runtimeInvocationMarkDispute(workloadId, invocationId, { reason = null, by = "", nowMs }) {
+      const cur = db.prepare("SELECT dispute_status FROM runtime_invocations WHERE workload_id = ? AND id = ?")
+        .get(workloadId, invocationId);
+      if (!cur) return null;
+      if (cur.dispute_status !== "disputed") {
+        db.prepare(`UPDATE runtime_invocations SET dispute_status = 'disputed', dispute_reason = ?, disputed_at = ?, disputed_by = ?
+          WHERE workload_id = ? AND id = ?`).run(reason ?? null, Number(nowMs), String(by || "").slice(0, 200), workloadId, invocationId);
+      }
+      return this.runtimeInvocationGet(workloadId, invocationId);
+    },
+
+    // Billable invocations inside a settlement period: accepted, finished calls
+    // (ok/failed) ordered deterministically by started_at, id.
+    runtimeInvocationBillableInRange(workloadId, sinceMs, untilMs) {
+      const rows = db.prepare(`SELECT id, tenant, outcome, started_at, ended_at
+        FROM runtime_invocations
+        WHERE workload_id = ? AND outcome IN ('ok', 'failed') AND started_at >= ? AND started_at <= ?
+        ORDER BY started_at ASC, id ASC`).all(workloadId, Number(sinceMs), Number(untilMs));
       return rows.map((r) => ({
         id: r.id,
-        workload_id: r.workload_id,
         tenant: r.tenant,
-        caller: String(r.caller || "").trim() || r.holder || null,
-        caller_kind: r.caller_kind || null,
-        key_id: r.key_id ?? null,
-        version: r.version || null,
-        holder: r.holder ?? null,
-        lease_id: r.lease_id ?? null,
-        method: r.method ?? "",
-        path: r.path ?? "",
-        http_status: r.http_status == null ? null : Number(r.http_status),
         outcome: r.outcome,
-        error_code: r.error_code ?? null,
         started_at: Number(r.started_at),
         ended_at: r.ended_at == null ? null : Number(r.ended_at),
-        duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
       }));
+    },
+
+    runtimeSettlementAdd(settlement, items) {
+      const tx = db.transaction((s, its) => {
+        db.prepare(`INSERT INTO runtime_settlements
+          (id, workload_id, tenant, period_start, period_end, calls_count, amount_usd, created_at, created_by, note)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          s.id, s.workload_id, s.tenant, Number(s.period_start), Number(s.period_end),
+          Number(s.calls_count), Number(s.amount_usd), Number(s.created_at), s.created_by ?? "", s.note ?? null,
+        );
+        const ins = db.prepare(`INSERT INTO runtime_settlement_items (settlement_id, invocation_id, workload_id, cost_usd)
+          VALUES (?, ?, ?, ?)`);
+        for (const it of its) ins.run(s.id, it.invocation_id, s.workload_id, Number(it.cost_usd));
+      });
+      tx(settlement, items);
+      return settlement;
+    },
+
+    runtimeSettlementList(workloadId, limit = 50) {
+      const n = Math.max(1, Math.min(Number(limit) || 50, 200));
+      const rows = db.prepare(`SELECT s.*,
+          (SELECT COUNT(*) FROM runtime_settlement_items it
+             JOIN runtime_invocations i ON i.id = it.invocation_id AND i.workload_id = it.workload_id
+            WHERE it.settlement_id = s.id AND i.dispute_status = 'disputed') AS disputed_count,
+          (SELECT COALESCE(SUM(it.cost_usd), 0) FROM runtime_settlement_items it
+             JOIN runtime_invocations i ON i.id = it.invocation_id AND i.workload_id = it.workload_id
+            WHERE it.settlement_id = s.id AND i.dispute_status = 'disputed') AS disputed_usd
+        FROM runtime_settlements s WHERE s.workload_id = ?
+        ORDER BY s.created_at DESC, s.id DESC LIMIT ?`).all(workloadId, n);
+      return rows.map((r) => ({ ...r, disputed_count: Number(r.disputed_count) || 0, disputed_usd: Number(r.disputed_usd) || 0 }));
+    },
+
+    runtimeSettlementGet(workloadId, settlementId) {
+      const r = db.prepare(`SELECT s.*,
+          (SELECT COUNT(*) FROM runtime_settlement_items it
+             JOIN runtime_invocations i ON i.id = it.invocation_id AND i.workload_id = it.workload_id
+            WHERE it.settlement_id = s.id AND i.dispute_status = 'disputed') AS disputed_count,
+          (SELECT COALESCE(SUM(it.cost_usd), 0) FROM runtime_settlement_items it
+             JOIN runtime_invocations i ON i.id = it.invocation_id AND i.workload_id = it.workload_id
+            WHERE it.settlement_id = s.id AND i.dispute_status = 'disputed') AS disputed_usd
+        FROM runtime_settlements s WHERE s.workload_id = ? AND s.id = ?`).get(workloadId, settlementId);
+      return r ? { ...r, disputed_count: Number(r.disputed_count) || 0, disputed_usd: Number(r.disputed_usd) || 0 } : null;
+    },
+
+    runtimeSettlementItems(workloadId, settlementId) {
+      const rows = db.prepare(`SELECT it.cost_usd AS item_cost_usd, i.*, l.holder AS holder
+        FROM runtime_settlement_items it
+        JOIN runtime_invocations i ON i.id = it.invocation_id AND i.workload_id = it.workload_id
+        LEFT JOIN runtime_leases l ON l.lease_id = i.lease_id
+        WHERE it.settlement_id = ? AND it.workload_id = ?
+        ORDER BY i.started_at ASC, i.id ASC`).all(settlementId, workloadId);
+      return rows.map((r) => ({ ...mapInvocationRow(r), settlement_id: settlementId, cost_usd: Number(r.item_cost_usd) }));
+    },
+
+    runtimeInvocationSettlementIds(workloadId, invocationId) {
+      const rows = db.prepare(`SELECT DISTINCT settlement_id FROM runtime_settlement_items
+        WHERE workload_id = ? AND invocation_id = ? ORDER BY settlement_id`).all(workloadId, invocationId);
+      return rows.map((r) => r.settlement_id);
     },
 
     runtimeInvocationSummary(workloadId, { outcome = null, tenant = null, since = null, until = null } = {}) {

@@ -326,6 +326,9 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads", fleetForward(() => "/api/fleet/v1/workloads"));
     app.get("/api/fleet/v1/workloads/:id/events", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/events`));
     app.get("/api/fleet/v1/workloads/:id/invocations", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/workloads/:id/sla", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/sla${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/workloads/:id/settlements", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/workloads/:id/settlements/:settlementId", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements/${encodeURIComponent(req.params.settlementId)}`));
     app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
     app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
@@ -398,6 +401,12 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/revoke`));
+    // Runtime plane v5: settlement statement generation and per-invocation
+    // dispute marking under the console gate.
+    app.post("/api/wanxing/v1/console/workloads/:id/settlements", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements`));
+    app.post("/api/wanxing/v1/console/workloads/:id/invocations/:invocationId/dispute", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations/${encodeURIComponent(req.params.invocationId)}/dispute`));
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────

@@ -330,6 +330,27 @@ export function createWorkloadPlane({
     return { id: e.id, workload_id: e.workload_id, action: e.action, actor: e.actor ?? "", reason: e.reason ?? null, at: e.at };
   }
 
+  // SLA readout for a workload window. Availability and latency stay null when
+  // no accepted calls finished in the window — never a fabricated 100% or 0ms.
+  function slaWindowOf(row, t, windowHours = 24) {
+    const windowMs = windowHours * 3600_000;
+    const win = store.runtimeInvocationWindow(t - windowMs).get(row.id) || {
+      ok: 0, failed: 0, latency: { samples: 0, p50_ms: null, p95_ms: null, max_ms: null },
+    };
+    const calls = win.ok + win.failed;
+    return {
+      window_hours: windowHours,
+      window_start: t - windowMs,
+      window_end: t,
+      calls,
+      ok: win.ok,
+      failed: win.failed,
+      availability: calls > 0 ? round4(win.ok / calls) : null,
+      latency_ms: win.latency ?? { samples: 0, p50_ms: null, p95_ms: null, max_ms: null },
+      target: row.sla_target,
+    };
+  }
+
   // Build the unified read fields for a workload. Unknown readings stay null
   // (never 0, never a fabricated 100%).
   function viewOf(row, { events = false } = {}) {
@@ -338,8 +359,7 @@ export function createWorkloadPlane({
     const totals = store.runtimeInvocationTotals().get(row.id) || {
       calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, calls_rejected: 0, last_call_at: null,
     };
-    const win = store.runtimeInvocationWindow(t - SLA_WINDOW_MS).get(row.id) || { ok: 0, failed: 0 };
-    const winCalls = win.ok + win.failed;
+    const slaWindow = slaWindowOf(row, t, 24);
     const quota = effectiveQuota(row.tenant);
     const activeLeases = store.runtimeLeaseCountActiveByWorkload(row.id, t);
     const callsLastMinute = store.runtimeLeaseCountRecentByTenant(row.tenant, t - 60_000);
@@ -381,14 +401,7 @@ export function createWorkloadPlane({
         priced,
         basis: "calls",
       },
-      sla_window: {
-        window_hours: 24,
-        calls: winCalls,
-        ok: win.ok,
-        failed: win.failed,
-        availability: winCalls > 0 ? round4(win.ok / winCalls) : null,
-        target: row.sla_target,
-      },
+      sla_window: slaWindow,
       quota: {
         max_concurrent_leases: quota.max_concurrent_leases,
         max_calls_per_minute: quota.max_calls_per_minute,
@@ -1059,6 +1072,197 @@ export function createWorkloadPlane({
     };
   }
 
+  // SLA readout endpoint: explicit statistical window (1..168 hours). Same
+  // shape as workload.sla_window; no finished calls -> availability/latency null.
+  function slaFor(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    let hours = 24;
+    if (query.window_hours !== undefined && query.window_hours !== "") {
+      const raw = String(query.window_hours).trim();
+      if (!/^\d+$/.test(raw)) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer 1..168") };
+      }
+      hours = Number(raw);
+      if (hours < 1 || hours > 168) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer 1..168") };
+      }
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        contract: RUNTIME_CONTRACT,
+        workload_id: row.id,
+        sla_window: slaWindowOf(row, t, hours),
+      },
+    };
+  }
+
+  // ── Settlement records + billing disputes (v5) ────────────────────────────
+  function settlementView(row) {
+    const amount = round6(row.amount_usd);
+    const disputedCount = Math.max(0, Number(row.disputed_count) || 0);
+    const disputedUsd = round6(Number(row.disputed_usd) || 0);
+    return {
+      id: row.id,
+      workload_id: row.workload_id,
+      tenant: row.tenant,
+      period_start: Number(row.period_start),
+      period_end: Number(row.period_end),
+      calls_count: Number(row.calls_count),
+      amount_usd: amount,
+      disputed_count: disputedCount,
+      disputed_usd: disputedUsd,
+      payable_usd: round6(amount - disputedUsd),
+      status: disputedCount > 0 ? "frozen" : "settled",
+      frozen: disputedCount > 0,
+      created_at: Number(row.created_at),
+      created_by: row.created_by ?? "",
+      note: row.note ?? null,
+    };
+  }
+
+  function listSettlements(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 200) : 50;
+    const settlements = store.runtimeSettlementList(workloadId, limit).map(settlementView);
+    return { ok: true, status: 200, body: { workload_id: row.id, settlements } };
+  }
+
+  function getSettlement(workloadId, settlementId) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const stl = store.runtimeSettlementGet(workloadId, settlementId);
+    if (!stl) return { ok: false, status: 404, error: errorBody("SETTLEMENT_NOT_FOUND", `unknown settlement: ${settlementId}`) };
+    const settlement = settlementView(stl);
+    const invocations = store.runtimeSettlementItems(workloadId, settlementId).map((it) => ({
+      ...it,
+      cost_usd: round6(it.cost_usd),
+    }));
+    const itemsTotal = round6(invocations.reduce((sum, it) => sum + (it.cost_usd || 0), 0));
+    return {
+      ok: true, status: 200,
+      body: {
+        workload_id: row.id,
+        settlement,
+        invocations,
+        reconciliation: {
+          item_count: invocations.length,
+          calls_count: settlement.calls_count,
+          items_total_usd: itemsTotal,
+          amount_usd: settlement.amount_usd,
+          matches_amount: itemsTotal === settlement.amount_usd && invocations.length === settlement.calls_count,
+        },
+      },
+    };
+  }
+
+  // Create a settlement statement: snapshot every billable invocation in the
+  // period and its call-priced cost. The line items are immutable, so the
+  // settlement amount always equals the sum of its original invocations.
+  function createSettlement(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.unit_price_usd == null || !Number.isFinite(Number(row.unit_price_usd))) {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_NOT_PRICED", "workload has no unit_price_usd; cannot create a USD settlement") };
+    }
+    if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) {
+      return { ok: false, status: 400, error: errorBody("INVALID_SETTLEMENT", "settlement body must be an object") };
+    }
+    const body = input ?? {};
+    const errors = [];
+    for (const k of Object.keys(body)) {
+      if (k !== "since" && k !== "until" && k !== "note") errors.push(`unsupported field "${k}"`);
+    }
+    let note = null;
+    if (body.note !== undefined && body.note !== null) {
+      if (typeof body.note !== "string") errors.push("note must be a string");
+      else note = body.note.trim().slice(0, 500) || null;
+    }
+    const sinceRaw = parseTimeMs(body.since);
+    const untilRaw = parseTimeMs(body.until);
+    if (Number.isNaN(sinceRaw) || Number.isNaN(untilRaw)) errors.push("since/until must be epoch milliseconds or an ISO-8601 timestamp");
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_SETTLEMENT", "settlement request rejected", { details: errors }) };
+    }
+    const t = now();
+    const end = untilRaw ?? t;
+    const start = sinceRaw ?? (end - SLA_WINDOW_MS);
+    if (start > end) return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    const billable = store.runtimeInvocationBillableInRange(workloadId, start, end);
+    if (billable.length === 0) {
+      return { ok: false, status: 400, error: errorBody("NO_BILLABLE_CALLS", "no billable (ok/failed) invocations in the settlement period") };
+    }
+    const itemCost = round6(row.unit_price_usd);
+    const items = billable.map((b) => ({ invocation_id: b.id, cost_usd: itemCost }));
+    const amount = round6(items.reduce((sum, it) => sum + it.cost_usd, 0));
+    const settlement = {
+      id: `stl_${ulid()}`,
+      workload_id: row.id,
+      tenant: row.tenant,
+      period_start: start,
+      period_end: end,
+      calls_count: items.length,
+      amount_usd: amount,
+      created_at: t,
+      created_by: String(actor || "service").slice(0, 200),
+      note,
+    };
+    store.runtimeSettlementAdd(settlement, items);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: row.id, action: "settlement_created", actor: settlement.created_by,
+      reason: `settlement ${settlement.id} covers ${items.length} calls = $${amount}`, at: t,
+    });
+    const detail = getSettlement(workloadId, settlement.id);
+    return { ...detail, status: 201 };
+  }
+
+  // Mark one invocation disputed. The invocation row is never deleted; any
+  // settlement that snapshotted it becomes frozen for that disputed amount.
+  function disputeInvocation(workloadId, invocationId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (input !== undefined && input !== null && (typeof input !== "object" || Array.isArray(input))) {
+      return { ok: false, status: 400, error: errorBody("INVALID_DISPUTE_REQUEST", "dispute body must be an object") };
+    }
+    const body = input ?? {};
+    for (const k of Object.keys(body)) {
+      if (k !== "reason") {
+        return { ok: false, status: 400, error: errorBody("INVALID_DISPUTE_REQUEST", `unsupported field "${k}"`) };
+      }
+    }
+    if (body.reason !== undefined && body.reason !== null && typeof body.reason !== "string") {
+      return { ok: false, status: 400, error: errorBody("INVALID_DISPUTE_REQUEST", "reason must be a string") };
+    }
+    const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 500) : null;
+    let invocation = store.runtimeInvocationGet(workloadId, invocationId);
+    if (!invocation) return { ok: false, status: 404, error: errorBody("INVOCATION_NOT_FOUND", `unknown invocation: ${invocationId}`) };
+    if (invocation.outcome !== "ok" && invocation.outcome !== "failed") {
+      return { ok: false, status: 409, error: errorBody("INVOCATION_NOT_BILLABLE", "only accepted (ok/failed) invocations can be disputed") };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    if (invocation.dispute.status !== "disputed") {
+      invocation = store.runtimeInvocationMarkDispute(workloadId, invocationId, { reason, by: actorStr, nowMs: t });
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: row.id, action: "invocation_disputed", actor: actorStr,
+        reason: `invocation ${invocationId} marked disputed${reason ? `: ${reason}` : ""}`, at: t,
+      });
+    }
+    const affected = store.runtimeInvocationSettlementIds(workloadId, invocationId)
+      .map((id) => store.runtimeSettlementGet(workloadId, id))
+      .filter(Boolean)
+      .map(settlementView);
+    return {
+      ok: true, status: 200,
+      body: { workload_id: row.id, invocation, affected_settlements: affected },
+    };
+  }
+
   // ── Stable entry invocation ───────────────────────────────────────────────
   function upstreamUrlFor(row, subpath, originalUrl) {
     const base = new URL(row.entry_url);
@@ -1428,6 +1632,11 @@ export function createWorkloadPlane({
     releaseLease,
     listLeases,
     listInvocations,
+    slaFor,
+    listSettlements,
+    getSettlement,
+    createSettlement,
+    disputeInvocation,
     recordEntryRejection,
     beginInvocation,
     finishInvocation,

@@ -19,6 +19,13 @@
     "quota_get": "GET /api/fleet/v1/tenants/:tenant/quota",
     "quota_put": "PUT /api/fleet/v1/tenants/:tenant/quota",
     "invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until=",
+    "sla": "GET /api/fleet/v1/workloads/:id/sla?window_hours=",
+    "settlements_list": "GET /api/fleet/v1/workloads/:id/settlements?limit=",
+    "settlement_create": "POST /api/fleet/v1/workloads/:id/settlements {since?, until?, note?}",
+    "settlement_detail": "GET /api/fleet/v1/workloads/:id/settlements/:settlementId",
+    "invocation_dispute": "POST /api/fleet/v1/workloads/:id/invocations/:invocationId/dispute {reason?}",
+    "console_settlement_create": "POST /api/wanxing/v1/console/workloads/:id/settlements (console gate)",
+    "console_invocation_dispute": "POST /api/wanxing/v1/console/workloads/:id/invocations/:invocationId/dispute (console gate)",
     "console_declare": "POST /api/wanxing/v1/console/workloads",
     "console_invocations": "GET /api/fleet/v1/workloads/:id/invocations?limit=&outcome=&tenant=&since=&until= (console gate)",
     "versions_list": "GET /api/fleet/v1/workloads/:id/versions",
@@ -97,7 +104,24 @@
       "unknown",
       "no_data"
     ],
-    "honest_nulls": "sla_window.availability=null when no finished calls in the 24h window; cost.usd=null when unit price is undeclared or there are no calls. Renders as 暂无数据, never a fabricated 100% or $0."
+    "honest_nulls": "sla_window.availability and sla_window.latency_ms.p50_ms/p95_ms/max_ms are null when no accepted calls finished in the window; cost.usd=null when unit price is undeclared or there are no calls. Renders as 暂无数据, never a fabricated 100% or $0.",
+    "sla_window_fields": [
+      "window_hours",
+      "window_start",
+      "window_end",
+      "calls",
+      "ok",
+      "failed",
+      "availability",
+      "latency_ms",
+      "target"
+    ],
+    "sla_latency_fields": [
+      "samples",
+      "p50_ms",
+      "p95_ms",
+      "max_ms"
+    ]
   },
   "lease_view": {
     "fields": [
@@ -183,7 +207,8 @@
       "started_at",
       "ended_at",
       "duration_ms",
-      "cost"
+      "cost",
+      "dispute"
     ],
     "outcomes": [
       "ok",
@@ -217,7 +242,8 @@
       "rule": "trace_accepted_calls = ok+failed+pending in the matched set; usage_calls_total = calls_total (excludes rejected); when scope=all matches_usage = (trace_accepted_calls === usage_calls_total && trace_cost_usd === usage_cost_usd), when scope=filtered matches_usage = null"
     },
     "order": "started_at DESC, id DESC",
-    "version": "resolved version for accepted and version-level rejected calls (pinned or x-wanxing-version or active_version); empty string when auth failed before version resolution"
+    "version": "resolved version for accepted and version-level rejected calls (pinned or x-wanxing-version or active_version); empty string when auth failed before version resolution",
+    "dispute": "{status:'none'|'disputed', reason, marked_at, marked_by}; marking a dispute never deletes the invocation or changes its metered cost"
   },
   "error_codes": [
     "AUTH_REQUIRED",
@@ -241,7 +267,14 @@
     "VERSION_PINNED",
     "VERSION_ALREADY_PUBLISHED",
     "INVALID_KEY_REQUEST",
-    "KEY_NOT_FOUND"
+    "KEY_NOT_FOUND",
+    "WORKLOAD_NOT_PRICED",
+    "INVALID_SETTLEMENT",
+    "NO_BILLABLE_CALLS",
+    "SETTLEMENT_NOT_FOUND",
+    "INVOCATION_NOT_FOUND",
+    "INVOCATION_NOT_BILLABLE",
+    "INVALID_DISPUTE_REQUEST"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -293,5 +326,54 @@
       "anonymous",
       "invalid-key"
     ]
+  },
+  "sla_readout": {
+    "endpoint": "GET /api/fleet/v1/workloads/:id/sla?window_hours=1..168 (default 24)",
+    "window": "window_start = now - window_hours*3600s, window_end = now; calls = ok + failed finished in the window (rejected/pending excluded)",
+    "fields": [
+      "window_hours",
+      "window_start",
+      "window_end",
+      "calls",
+      "ok",
+      "failed",
+      "availability",
+      "latency_ms",
+      "target"
+    ],
+    "latency": "nearest-rank percentiles over duration_ms of ok/failed calls in the window: {samples, p50_ms, p95_ms, max_ms}",
+    "honest_no_data": "calls=0 => availability=null and latency_ms.{p50_ms,p95_ms,max_ms}=null (renders 暂无数据, never 100% or 0ms)"
+  },
+  "settlements_and_disputes": {
+    "settlement": {
+      "fields": [
+        "id",
+        "workload_id",
+        "tenant",
+        "period_start",
+        "period_end",
+        "calls_count",
+        "amount_usd",
+        "disputed_count",
+        "disputed_usd",
+        "payable_usd",
+        "status",
+        "frozen",
+        "created_at",
+        "created_by",
+        "note"
+      ],
+      "status": [
+        "settled",
+        "frozen"
+      ],
+      "creation": "POST /api/fleet/v1/workloads/:id/settlements takes since/until (epoch ms or ISO-8601; default last 24h) and snapshots all ok/failed invocations in [since, until]; rejects unpriced workloads (409 WORKLOAD_NOT_PRICED) and empty periods (400 NO_BILLABLE_CALLS)",
+      "immutability": "settlement line items are snapshotted with cost_usd = round6(unit_price_usd); detail returns invocations[] whose cost_usd sum equals settlement.amount_usd and count equals calls_count (reconciliation.matches_amount)",
+      "freeze": "disputed invocations remain in the original amount; settlement.status=frozen, disputed_count/disputed_usd grow, payable_usd = amount_usd - disputed_usd; records are never deleted"
+    },
+    "dispute": {
+      "endpoint": "POST /api/fleet/v1/workloads/:id/invocations/:invocationId/dispute {reason?}",
+      "rules": "only ok/failed invocations are billable and can be disputed (409 INVOCATION_NOT_BILLABLE); marking is idempotent; invocation.dispute records status/reason/marked_at/marked_by; response lists affected_settlements with frozen view"
+    }
   }
 }

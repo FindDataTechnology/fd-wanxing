@@ -108,6 +108,11 @@ export function OpsView() {
   const [versionDrafts, setVersionDrafts] = useState({}); // id -> {version, entry_url}
   const [keyDrafts, setKeyDrafts] = useState({}); // id -> {label, pinned_version, tenant}
   const [issuedWorkloadKey, setIssuedWorkloadKey] = useState(null); // {workload_id,label,key,pinned_version}
+  // Runtime plane v5: settlement records + billing disputes per workload.
+  const [workloadBilling, setWorkloadBilling] = useState({}); // id -> {loading,error,data:{settlements},detail,detailLoading,detailError}
+  const [workloadBillingId, setWorkloadBillingId] = useState(null);
+  const [workloadBillingBusy, setWorkloadBillingBusy] = useState(null); // `${id}:create` | `${id}:dispute:${invId}`
+  const [workloadBillingErr, setWorkloadBillingErr] = useState("");
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -475,6 +480,81 @@ export function OpsView() {
       setWorkloadMetaErr(String(err?.message || err));
     } finally {
       setWorkloadMetaBusy(null);
+    }
+  };
+
+  const loadWorkloadBilling = async (id) => {
+    setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), loading: true, error: "" } }));
+    try {
+      const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/settlements?limit=50`);
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), loading: false, error: "", data: d } }));
+    } catch (err) {
+      setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
+    }
+  };
+
+  const toggleWorkloadBilling = async (id) => {
+    setWorkloadBillingErr("");
+    if (workloadBillingId === id) {
+      setWorkloadBillingId(null);
+      return;
+    }
+    setWorkloadBillingId(id);
+    await loadWorkloadBilling(id);
+  };
+
+  const createWorkloadSettlement = async (id) => {
+    setWorkloadBillingBusy(`${id}:create`);
+    setWorkloadBillingErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/settlements`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await loadWorkloadBilling(id);
+    } catch (err) {
+      setWorkloadBillingErr(String(err?.message || err));
+    } finally {
+      setWorkloadBillingBusy(null);
+    }
+  };
+
+  const loadSettlementDetail = async (id, settlementId) => {
+    setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), detailLoading: true, detailError: "" } }));
+    try {
+      const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/settlements/${encodeURIComponent(settlementId)}`);
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), detailLoading: false, detailError: "", detail: d } }));
+    } catch (err) {
+      setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), detailLoading: false, detailError: String(err?.message || err) } }));
+    }
+  };
+
+  const disputeWorkloadInvocation = async (id, invocationId) => {
+    setWorkloadBillingBusy(`${id}:dispute:${invocationId}`);
+    setWorkloadBillingErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/invocations/${encodeURIComponent(invocationId)}/dispute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "控制台标记争议" }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await loadWorkloadBilling(id);
+      const detailId = workloadBilling[id]?.detail?.settlement?.id;
+      if (detailId) await loadSettlementDetail(id, detailId);
+      if (workloadTraceId === id) await loadWorkloadTrace(id);
+    } catch (err) {
+      setWorkloadBillingErr(String(err?.message || err));
+    } finally {
+      setWorkloadBillingBusy(null);
     }
   };
 
@@ -886,6 +966,8 @@ export function OpsView() {
         {(runtimePlane?.workloads ?? []).map((w) => {
           const busy = (a) => workloadBusy === `${w.id}:${a}`;
           const availability = w.sla_window?.availability;
+          const latency = w.sla_window?.latency_ms;
+          const slaNoData = availability == null || latency?.p50_ms == null;
           return (
             <div key={w.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
@@ -927,9 +1009,14 @@ export function OpsView() {
                 <span>最近调用：<b>{w.last_call_at ? `${fmtAgo(Date.now() - Number(w.last_call_at))}前` : "暂无数据"}</b></span>
                 <span>用量：<b>{w.usage?.calls_total ?? 0}</b> 次（成功 {w.usage?.calls_ok ?? 0} / 失败 {w.usage?.calls_failed ?? 0}）</span>
                 <span>成本：<b>{w.cost?.usd != null ? `$${w.cost.usd}` : "暂无数据"}</b></span>
-                <span>
+                <span data-testid={`workload-sla-${w.id}`}>
                   SLA 可用率：<b>{availability != null ? `${(Number(availability) * 100).toFixed(1)}%` : "暂无数据"}</b>
-                  （近 {w.sla_window?.window_hours ?? 24}h · {w.sla_window?.calls ?? 0} 次{w.sla_window?.target != null ? ` · 目标 ${Number(w.sla_window.target) * 100}%` : ""}）
+                  {latency?.p50_ms != null ? (
+                    <> · 延迟 P50 <b>{latency.p50_ms} ms</b> / P95 <b>{latency.p95_ms} ms</b> / max <b>{latency.max_ms} ms</b></>
+                  ) : <> · 延迟：<b>暂无数据</b></>}
+                  （近 {w.sla_window?.window_hours ?? 24}h · {slaNoData ? "暂无数据" : `${w.sla_window?.calls ?? 0} 次（成功 ${w.sla_window?.ok ?? 0} / 失败 ${w.sla_window?.failed ?? 0}）`}
+                  {w.sla_window?.window_start ? ` · 窗口 ${fmtWhen(w.sla_window.window_start)} → ${fmtWhen(w.sla_window.window_end)}` : ""}
+                  {w.sla_window?.target != null ? ` · 目标 ${Number(w.sla_window.target) * 100}%` : ""}）
                 </span>
                 <span>租约：<b>{w.quota?.active_leases ?? 0}</b>/{w.quota?.max_concurrent_leases ?? "-"} 并发 · 配额 {w.quota?.max_calls_per_minute ?? "-"}/min（近 1 分钟 {w.quota?.calls_last_minute ?? 0}）</span>
               </div>
@@ -950,7 +1037,13 @@ export function OpsView() {
                   onClick={() => toggleWorkloadTrace(w.id)}
                   className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
                 >{workloadTraceId === w.id ? "收起调用轨迹" : "查看调用轨迹"}</button>
-                <span className="text-xs text-slate-400">immutable versions · caller keys (wxk_) · who / when / status / latency / cost · 含被拒绝调用（鉴权/状态/配额）</span>
+                <button
+                  type="button"
+                  data-testid={`workload-billing-toggle-${w.id}`}
+                  onClick={() => toggleWorkloadBilling(w.id)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                >{workloadBillingId === w.id ? "收起结算与争议" : "结算与争议"}</button>
+                <span className="text-xs text-slate-400">immutable versions · caller keys (wxk_) · SLA 读数 · settlements · disputes</span>
               </div>
               {workloadMetaId === w.id && (() => {
                 const meta = workloadMeta[w.id] || {};
@@ -1124,6 +1217,143 @@ export function OpsView() {
                   </div>
                 );
               })()}
+              {workloadBillingId === w.id && (() => {
+                const bl = workloadBilling[w.id] || {};
+                const settlements = bl.data?.settlements ?? [];
+                const detail = bl.detail;
+                return (
+                  <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-billing-${w.id}`}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium">结算记录与调用争议</span>
+                      <span className="text-xs text-slate-400">快照原始调用 · 行项目不可变 · 争议冻结不删除记录</span>
+                      <button
+                        type="button"
+                        data-testid={`workload-settlement-create-${w.id}`}
+                        disabled={Boolean(workloadBillingBusy)}
+                        onClick={() => createWorkloadSettlement(w.id)}
+                        className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                      >{workloadBillingBusy === `${w.id}:create` ? "生成中…" : "生成近 24h 结算"}</button>
+                      <button
+                        type="button"
+                        onClick={() => loadWorkloadBilling(w.id)}
+                        disabled={Boolean(bl.loading)}
+                        className="ml-auto underline text-xs disabled:opacity-50"
+                      >{bl.loading ? "刷新中…" : "刷新"}</button>
+                    </div>
+                    {workloadBillingErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadBillingErr}</div>}
+                    {bl.error && <div className="text-xs text-rose-600 dark:text-rose-400">加载失败：{bl.error}</div>}
+                    {bl.loading && !bl.data && <div className="text-xs text-slate-500">加载中…</div>}
+                    {bl.data && settlements.length === 0 && (
+                      <div className="text-xs text-slate-500">尚无结算记录——生成近 24h 结算后，可点进明细查看构成它的原始调用（需 workload 已定价且周期内有成功/失败调用）。</div>
+                    )}
+                    {settlements.length > 0 && (
+                      <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="text-left text-slate-400 border-b border-slate-100 dark:border-slate-900">
+                              <th className="px-2 py-1 font-normal">结算单</th>
+                              <th className="px-2 py-1 font-normal">周期</th>
+                              <th className="px-2 py-1 font-normal">调用数</th>
+                              <th className="px-2 py-1 font-normal">金额</th>
+                              <th className="px-2 py-1 font-normal">争议</th>
+                              <th className="px-2 py-1 font-normal">应付</th>
+                              <th className="px-2 py-1 font-normal">状态</th>
+                              <th className="px-2 py-1 font-normal">操作</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {settlements.map((s) => (
+                              <tr key={s.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                                <td className="px-2 py-1 font-mono">{s.id}</td>
+                                <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(s.period_start)} → {fmtWhen(s.period_end)}</td>
+                                <td className="px-2 py-1">{s.calls_count}</td>
+                                <td className="px-2 py-1">${s.amount_usd}</td>
+                                <td className="px-2 py-1">{s.disputed_count > 0 ? `${s.disputed_count} 笔 / $${s.disputed_usd}` : "无"}</td>
+                                <td className="px-2 py-1">${s.payable_usd}</td>
+                                <td className="px-2 py-1">
+                                  <span className={s.frozen ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>{s.frozen ? "已冻结" : "已结算"}</span>
+                                </td>
+                                <td className="px-2 py-1">
+                                  <button
+                                    type="button"
+                                    data-testid={`workload-settlement-view-${w.id}-${s.id}`}
+                                    disabled={bl.detailLoading}
+                                    onClick={() => loadSettlementDetail(w.id, s.id)}
+                                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs disabled:opacity-50"
+                                  >{detail?.settlement?.id === s.id ? "查看中" : "查看明细"}</button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {bl.detailError && <div className="text-xs text-rose-600 dark:text-rose-400">明细加载失败：{bl.detailError}</div>}
+                    {bl.detailLoading && <div className="text-xs text-slate-500">明细加载中…</div>}
+                    {detail && (
+                      <div className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-1.5" data-testid={`workload-settlement-detail-${w.id}`}>
+                        <div className="text-xs flex flex-wrap gap-x-3 gap-y-1 items-center">
+                          <span className="font-mono">{detail.settlement.id}</span>
+                          <span>金额 <b>${detail.settlement.amount_usd}</b></span>
+                          <span>争议 <b>{detail.settlement.disputed_count} 笔 / ${detail.settlement.disputed_usd}</b></span>
+                          <span>应付 <b>${detail.settlement.payable_usd}</b></span>
+                          <span className={detail.settlement.frozen ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
+                            {detail.settlement.frozen ? "已冻结（争议项保留，不删除记录）" : "已结算"}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-500">结算周期：{fmtWhen(detail.settlement.period_start)} → {fmtWhen(detail.settlement.period_end)} · 生成于 {fmtWhen(detail.settlement.created_at)}{detail.settlement.note ? ` · 备注：${detail.settlement.note}` : ""}</div>
+                        <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
+                          <table className="w-full text-xs">
+                            <thead>
+                              <tr className="text-left text-slate-400 border-b border-slate-100 dark:border-slate-900">
+                                <th className="px-2 py-1 font-normal">调用（原始调用 id）</th>
+                                <th className="px-2 py-1 font-normal">时间</th>
+                                <th className="px-2 py-1 font-normal">调用</th>
+                                <th className="px-2 py-1 font-normal">结果</th>
+                                <th className="px-2 py-1 font-normal">计量值</th>
+                                <th className="px-2 py-1 font-normal">争议</th>
+                                <th className="px-2 py-1 font-normal">操作</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(detail.invocations ?? []).map((inv) => {
+                                const disputed = inv.dispute?.status === "disputed";
+                                const billable = inv.outcome === "ok" || inv.outcome === "failed";
+                                return (
+                                  <tr key={inv.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                                    <td className="px-2 py-1 font-mono">{inv.id}</td>
+                                    <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(inv.started_at)}</td>
+                                    <td className="px-2 py-1 font-mono">{inv.method} {inv.path}</td>
+                                    <td className="px-2 py-1 whitespace-nowrap">{INVOCATION_OUTCOME_LABEL[inv.outcome] ?? inv.outcome}</td>
+                                    <td className="px-2 py-1">${inv.cost_usd}</td>
+                                    <td className="px-2 py-1 whitespace-nowrap">
+                                      {disputed ? <span className="text-amber-700 dark:text-amber-300">争议中{inv.dispute.reason ? ` · ${inv.dispute.reason}` : ""}</span> : "无"}
+                                    </td>
+                                    <td className="px-2 py-1">
+                                      {billable && !disputed ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`workload-dispute-${w.id}-${inv.id}`}
+                                          disabled={Boolean(workloadBillingBusy)}
+                                          onClick={() => disputeWorkloadInvocation(w.id, inv.id)}
+                                          className="px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300 disabled:opacity-50"
+                                        >{workloadBillingBusy === `${w.id}:dispute:${inv.id}` ? "标记中…" : "标记争议"}</button>
+                                      ) : "—"}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="text-xs text-slate-500" data-testid={`workload-settlement-reconcile-${w.id}`}>
+                          明细对账：明细 {detail.reconciliation.item_count} 条合计 <b>${detail.reconciliation.items_total_usd}</b> {detail.reconciliation.matches_amount ? "=" : "≠"} 结算金额 <b>${detail.reconciliation.amount_usd}</b> {detail.reconciliation.matches_amount ? "✓" : "（不一致）"}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {workloadTraceId === w.id && (() => {
                 const tr = workloadTrace[w.id] || {};
                 const data = tr.data;
@@ -1179,10 +1409,14 @@ export function OpsView() {
                             <th className="px-2 py-1 font-normal">结果</th>
                             <th className="px-2 py-1 font-normal">耗时</th>
                             <th className="px-2 py-1 font-normal">成本</th>
+                            <th className="px-2 py-1 font-normal">争议</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {rows.map((inv) => (
+                          {rows.map((inv) => {
+                            const disputed = inv.dispute?.status === "disputed";
+                            const billable = inv.outcome === "ok" || inv.outcome === "failed";
+                            return (
                             <tr key={inv.id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
                               <td className="px-2 py-1 whitespace-nowrap">{fmtWhen(inv.started_at)}</td>
                               <td className="px-2 py-1 font-mono max-w-56 truncate" title={`${inv.method} ${inv.path}`}>{inv.method} {inv.path}</td>
@@ -1198,8 +1432,22 @@ export function OpsView() {
                               </td>
                               <td className="px-2 py-1 whitespace-nowrap">{inv.duration_ms != null ? `${inv.duration_ms} ms` : "—"}</td>
                               <td className="px-2 py-1 whitespace-nowrap">{inv.outcome === "rejected" ? "不计量" : (inv.cost?.usd != null ? `$${inv.cost.usd}` : "暂无数据")}</td>
+                              <td className="px-2 py-1 whitespace-nowrap">
+                                {disputed ? (
+                                  <span className="text-amber-700 dark:text-amber-300" title={inv.dispute.reason || ""}>争议中</span>
+                                ) : billable ? (
+                                  <button
+                                    type="button"
+                                    data-testid={`workload-trace-dispute-${w.id}-${inv.id}`}
+                                    disabled={Boolean(workloadBillingBusy)}
+                                    onClick={() => disputeWorkloadInvocation(w.id, inv.id)}
+                                    className="px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300 disabled:opacity-50"
+                                  >{workloadBillingBusy === `${w.id}:dispute:${inv.id}` ? "标记中…" : "标记争议"}</button>
+                                ) : "—"}
+                              </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                       </table>
                     )}

@@ -1318,6 +1318,42 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v5: SLA readout (explicit window) + settlements + disputes.
+  app.get("/api/fleet/v1/workloads/:id/sla", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.slaFor(req.params.id, req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.get("/api/fleet/v1/workloads/:id/settlements", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listSettlements(req.params.id, req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/settlements", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.createSettlement(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.body);
+  });
+
+  app.get("/api/fleet/v1/workloads/:id/settlements/:settlementId", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.getSettlement(req.params.id, req.params.settlementId);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/invocations/:invocationId/dispute", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.disputeInvocation(req.params.id, req.params.invocationId, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
   // Runtime plane v4: immutable versions + caller credentials.
   app.get("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
