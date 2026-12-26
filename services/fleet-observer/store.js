@@ -201,10 +201,53 @@ function mapAlertDeliveryRow(r) {
   return {
     id: r.id, webhook_id: r.webhook_id, event: r.event, alert_key: r.alert_key,
     level: r.level, status: r.status,
+    job_id: r.job_id ?? r.id,
+    attempt_number: r.attempt_number == null ? 1 : Number(r.attempt_number),
+    max_attempts: r.max_attempts == null ? 4 : Number(r.max_attempts),
+    retry_state: r.retry_state ?? "done",
+    next_attempt_at: r.next_attempt_at == null ? null : Number(r.next_attempt_at),
+    dead_lettered_at: r.dead_lettered_at == null ? null : Number(r.dead_lettered_at),
+    replay_of: r.replay_of ?? null,
     http_status: r.http_status == null ? null : Number(r.http_status),
     error: r.error ?? null, attempted_at: Number(r.attempted_at),
     duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
     payload,
+  };
+}
+
+function mapManagedInfraRow(r) {
+  let thresholds = {};
+  try {
+    const parsed = JSON.parse(r.thresholds_json || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) thresholds = parsed;
+  } catch { thresholds = {}; }
+  return {
+    id: r.id, kind: r.kind, display_name: r.display_name, owner: r.owner,
+    endpoints: JSON.parse(r.endpoints_json || "{}"),
+    thresholds,
+    registered_at: Number(r.registered_at), updated_at: Number(r.updated_at),
+  };
+}
+
+function mapRolloutRow(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    workload_id: r.workload_id,
+    stable_version: r.stable_version,
+    candidate_version: r.candidate_version,
+    weight_percent: Number(r.weight_percent),
+    status: r.status,
+    reason: r.reason ?? "",
+    started_at: Number(r.started_at),
+    started_by: r.started_by ?? "",
+    ended_at: r.ended_at == null ? null : Number(r.ended_at),
+    ended_by: r.ended_by ?? null,
+    end_reason: r.end_reason ?? null,
+    auto_aborted: Number(r.auto_aborted) !== 0,
+    candidate_health_status: r.candidate_health_status || "no_data",
+    candidate_health_reason: r.candidate_health_reason ?? null,
+    candidate_health_probed_at: r.candidate_health_probed_at == null ? null : Number(r.candidate_health_probed_at),
   };
 }
 
@@ -354,9 +397,13 @@ export function createEventStore({ file, pgUri } = {}) {
     display_name TEXT NOT NULL,
     owner TEXT NOT NULL,
     endpoints_json TEXT NOT NULL,
+    thresholds_json TEXT NOT NULL DEFAULT '{}',
     registered_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  if (!db.prepare("PRAGMA table_info(managed_infra_objects)").all().some((c) => c.name === "thresholds_json")) {
+    db.exec("ALTER TABLE managed_infra_objects ADD COLUMN thresholds_json TEXT NOT NULL DEFAULT '{}'");
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS managed_infra_readings (
     id TEXT PRIMARY KEY,
     probed_at INTEGER NOT NULL,
@@ -433,6 +480,28 @@ export function createEventStore({ file, pgUri } = {}) {
     PRIMARY KEY (workload_id, version)
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_versions_wl ON runtime_workload_versions(workload_id)`);
+  // Runtime plane v12: canary rollout epochs. The active row (status='active')
+  // is the single source for weighted entry routing; ended rows are history.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_rollouts (
+    id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    stable_version TEXT NOT NULL,
+    candidate_version TEXT NOT NULL,
+    weight_percent INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    reason TEXT NOT NULL DEFAULT '',
+    started_at INTEGER NOT NULL,
+    started_by TEXT NOT NULL DEFAULT '',
+    ended_at INTEGER,
+    ended_by TEXT,
+    end_reason TEXT,
+    auto_aborted INTEGER NOT NULL DEFAULT 0,
+    candidate_health_status TEXT NOT NULL DEFAULT 'no_data',
+    candidate_health_reason TEXT,
+    candidate_health_probed_at INTEGER
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_wl ON runtime_workload_rollouts(workload_id, started_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_status ON runtime_workload_rollouts(workload_id, status)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_keys (
     key_id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -542,10 +611,31 @@ export function createEventStore({ file, pgUri } = {}) {
     error TEXT,
     attempted_at INTEGER NOT NULL,
     duration_ms INTEGER,
-    payload_json TEXT NOT NULL
+    payload_json TEXT NOT NULL,
+    job_id TEXT,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    max_attempts INTEGER NOT NULL DEFAULT 4,
+    retry_state TEXT NOT NULL DEFAULT 'done',
+    next_attempt_at INTEGER,
+    dead_lettered_at INTEGER,
+    replay_of TEXT
   )`);
+  for (const [col, ddl] of [
+    ["job_id", "TEXT"],
+    ["attempt_number", "INTEGER NOT NULL DEFAULT 1"],
+    ["max_attempts", "INTEGER NOT NULL DEFAULT 4"],
+    ["retry_state", "TEXT NOT NULL DEFAULT 'done'"],
+    ["next_attempt_at", "INTEGER"],
+    ["dead_lettered_at", "INTEGER"],
+    ["replay_of", "TEXT"],
+  ]) {
+    if (!db.prepare("PRAGMA table_info(runtime_alert_deliveries)").all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE runtime_alert_deliveries ADD COLUMN ${col} ${ddl}`);
+    }
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON runtime_alert_deliveries(webhook_id, attempted_at)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON runtime_alert_deliveries(webhook_id, alert_key, attempted_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_retry ON runtime_alert_deliveries(retry_state, next_attempt_at)`);
   // Runtime plane v11: alert silences (maintenance windows). A silence skips
   // matching alerts at dispatch time; rows are kept after expiry/cancel for
   // auditability, never silently deleted.
@@ -1086,31 +1176,25 @@ export function createEventStore({ file, pgUri } = {}) {
       const created = !db.prepare("SELECT id FROM managed_infra_objects WHERE id = ?").get(decl.id);
       const ts = Number(nowMs);
       db.prepare(`INSERT INTO managed_infra_objects
-        (id, kind, display_name, owner, endpoints_json, registered_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        (id, kind, display_name, owner, endpoints_json, thresholds_json, registered_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, display_name = excluded.display_name,
-          owner = excluded.owner, endpoints_json = excluded.endpoints_json, updated_at = excluded.updated_at`)
-        .run(decl.id, decl.kind, decl.display_name, decl.owner, JSON.stringify(decl.endpoints), ts, ts);
+          owner = excluded.owner, endpoints_json = excluded.endpoints_json,
+          thresholds_json = excluded.thresholds_json, updated_at = excluded.updated_at`)
+        .run(decl.id, decl.kind, decl.display_name, decl.owner, JSON.stringify(decl.endpoints),
+          JSON.stringify(decl.thresholds ?? {}), ts, ts);
       return { created, row: this.managedInfraGet(decl.id) };
     },
 
     managedInfraGet(id) {
       const r = db.prepare("SELECT * FROM managed_infra_objects WHERE id = ?").get(id);
       if (!r) return null;
-      return {
-        id: r.id, kind: r.kind, display_name: r.display_name, owner: r.owner,
-        endpoints: JSON.parse(r.endpoints_json || "{}"),
-        registered_at: Number(r.registered_at), updated_at: Number(r.updated_at),
-      };
+      return mapManagedInfraRow(r);
     },
 
     managedInfraList() {
       const rows = db.prepare("SELECT * FROM managed_infra_objects ORDER BY id").all();
-      return rows.map((r) => ({
-        id: r.id, kind: r.kind, display_name: r.display_name, owner: r.owner,
-        endpoints: JSON.parse(r.endpoints_json || "{}"),
-        registered_at: Number(r.registered_at), updated_at: Number(r.updated_at),
-      }));
+      return rows.map(mapManagedInfraRow);
     },
 
     managedInfraSaveReading(id, probedAt, status, statusReason, readings) {
@@ -1282,6 +1366,54 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadVersionGet(workloadId, version);
     },
 
+    // ── Runtime plane v12: canary rollouts ─────────────────────────────────
+    runtimeWorkloadRolloutAdd(r) {
+      db.prepare(`INSERT INTO runtime_workload_rollouts
+        (id, workload_id, stable_version, candidate_version, weight_percent, status, reason,
+         started_at, started_by, ended_at, ended_by, end_reason, auto_aborted,
+         candidate_health_status, candidate_health_reason, candidate_health_probed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        r.id, r.workload_id, r.stable_version, r.candidate_version, Number(r.weight_percent),
+        r.status ?? "active", String(r.reason ?? ""), Number(r.started_at), String(r.started_by ?? ""),
+        r.ended_at ?? null, r.ended_by ?? null, r.end_reason ?? null, r.auto_aborted ? 1 : 0,
+        r.candidate_health_status ?? "no_data", r.candidate_health_reason ?? null,
+        r.candidate_health_probed_at == null ? null : Number(r.candidate_health_probed_at),
+      );
+      return this.runtimeWorkloadRolloutGet(r.id);
+    },
+
+    runtimeWorkloadRolloutGet(id) {
+      return mapRolloutRow(db.prepare("SELECT * FROM runtime_workload_rollouts WHERE id = ?").get(id));
+    },
+
+    runtimeWorkloadRolloutActive(workloadId) {
+      return mapRolloutRow(db.prepare(
+        "SELECT * FROM runtime_workload_rollouts WHERE workload_id = ? AND status = 'active' ORDER BY started_at DESC, id DESC LIMIT 1",
+      ).get(workloadId));
+    },
+
+    runtimeWorkloadRolloutList(workloadId, limit = 20) {
+      const n = Math.max(1, Math.min(Number(limit) || 20, 200));
+      return db.prepare("SELECT * FROM runtime_workload_rollouts WHERE workload_id = ? ORDER BY started_at DESC, id DESC LIMIT ?")
+        .all(workloadId, n).map(mapRolloutRow);
+    },
+
+    runtimeWorkloadRolloutEnd(id, { status, endedAt, endedBy = "", endReason = null, autoAborted = false }) {
+      db.prepare(`UPDATE runtime_workload_rollouts SET
+        status = ?, ended_at = ?, ended_by = ?, end_reason = ?, auto_aborted = ?
+        WHERE id = ? AND status = 'active'`).run(
+        status, Number(endedAt), String(endedBy ?? ""), endReason ?? null, autoAborted ? 1 : 0, id,
+      );
+      return this.runtimeWorkloadRolloutGet(id);
+    },
+
+    runtimeWorkloadRolloutSetCandidateHealth(id, { status, reason = null, probedAt }) {
+      db.prepare(`UPDATE runtime_workload_rollouts SET
+        candidate_health_status = ?, candidate_health_reason = ?, candidate_health_probed_at = ?
+        WHERE id = ?`).run(status, reason ?? null, Number(probedAt), id);
+      return this.runtimeWorkloadRolloutGet(id);
+    },
+
     runtimeWorkloadKeyAdd(k) {
       db.prepare(`INSERT INTO runtime_workload_keys
         (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json)
@@ -1415,12 +1547,18 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeAlertDeliveryAdd(row) {
       db.prepare(`INSERT INTO runtime_alert_deliveries
-        (id, webhook_id, event, alert_key, level, status, http_status, error, attempted_at, duration_ms, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        (id, webhook_id, event, alert_key, level, status, http_status, error, attempted_at, duration_ms, payload_json,
+         job_id, attempt_number, max_attempts, retry_state, next_attempt_at, dead_lettered_at, replay_of)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         row.id, row.webhook_id, row.event, row.alert_key, row.level, row.status,
         row.http_status ?? null, row.error ?? null, Number(row.attempted_at),
         row.duration_ms == null ? null : Number(row.duration_ms),
         typeof row.payload_json === "string" ? row.payload_json : JSON.stringify(row.payload_json ?? {}),
+        row.job_id ?? row.id, Number(row.attempt_number ?? 1), Number(row.max_attempts ?? 4),
+        row.retry_state ?? "done",
+        row.next_attempt_at == null ? null : Number(row.next_attempt_at),
+        row.dead_lettered_at == null ? null : Number(row.dead_lettered_at),
+        row.replay_of ?? null,
       );
       return this.runtimeAlertDeliveryGet(row.id);
     },
@@ -1442,6 +1580,24 @@ export function createEventStore({ file, pgUri } = {}) {
       const r = db.prepare("SELECT attempted_at FROM runtime_alert_deliveries WHERE webhook_id = ? AND alert_key = ? ORDER BY attempted_at DESC, id DESC LIMIT 1")
         .get(webhookId, alertKey);
       return r ? Number(r.attempted_at) : null;
+    },
+
+    runtimeAlertDeliveryDueRetries(t) {
+      return db.prepare(`SELECT * FROM runtime_alert_deliveries
+        WHERE retry_state = 'scheduled' AND next_attempt_at IS NOT NULL AND next_attempt_at <= ?
+        ORDER BY next_attempt_at ASC, id ASC`).all(Number(t)).map(mapAlertDeliveryRow);
+    },
+
+    runtimeAlertDeliveryMarkRetryAttempted(id) {
+      const res = db.prepare("UPDATE runtime_alert_deliveries SET retry_state = 'superseded' WHERE id = ? AND retry_state = 'scheduled'").run(id);
+      return Number(res?.changes ?? 0) > 0;
+    },
+
+    runtimeAlertDeliveryMarkDeadLetter(id, { deadLetteredAt, error = null }) {
+      db.prepare(`UPDATE runtime_alert_deliveries SET retry_state = 'dead_letter', next_attempt_at = NULL,
+        dead_lettered_at = ?, error = COALESCE(?, error) WHERE id = ? AND retry_state = 'scheduled'`)
+        .run(Number(deadLetteredAt), error, id);
+      return this.runtimeAlertDeliveryGet(id);
     },
 
     // ── Runtime plane v11: alert silences (maintenance windows) ─────────────
@@ -1788,6 +1944,39 @@ export function createEventStore({ file, pgUri } = {}) {
         out.set(id, {
           ok: e.ok,
           failed: e.failed,
+          latency: {
+            samples: sorted.length,
+            p50_ms: pctNearest(sorted, 50),
+            p95_ms: pctNearest(sorted, 95),
+            max_ms: sorted.length ? sorted[sorted.length - 1] : null,
+          },
+        });
+      }
+      return out;
+    },
+
+    // SLA window by (workload, version) for canary auto-rollback evaluation.
+    // Same accepted-call caliber as runtimeInvocationWindow; keyed by composite
+    // string `${workload_id}\u0000${version}`.
+    runtimeInvocationWindowByVersion(sinceMs) {
+      const rows = db.prepare(`SELECT workload_id, version, outcome, duration_ms
+        FROM runtime_invocations WHERE started_at >= ? AND outcome IN ('ok', 'failed')`).all(Number(sinceMs));
+      const acc = new Map();
+      for (const r of rows) {
+        const key = `${r.workload_id}\u0000${r.version || ""}`;
+        let e = acc.get(key);
+        if (!e) { e = { ok: 0, failed: 0, durations: [] }; acc.set(key, e); }
+        if (r.outcome === "ok") e.ok += 1; else e.failed += 1;
+        if (r.duration_ms != null) e.durations.push(Number(r.duration_ms));
+      }
+      const out = new Map();
+      for (const [key, e] of acc) {
+        const sorted = [...e.durations].sort((a, b) => a - b);
+        out.set(key, {
+          ok: e.ok,
+          failed: e.failed,
+          calls: e.ok + e.failed,
+          availability: e.ok + e.failed > 0 ? Math.round((e.ok / (e.ok + e.failed)) * 10000) / 10000 : null,
           latency: {
             samples: sorted.length,
             p50_ms: pctNearest(sorted, 50),

@@ -80,10 +80,18 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         if (url.endsWith("/versions")) {
           return new Response(JSON.stringify({
             workload_id: "wx-demo", active_version: "v2",
+            rollout: { id: "wxro_1", workload_id: "wx-demo", stable_version: "v2", candidate_version: "v1", weight_percent: 20, status: "active", active: true },
             versions: [
               { version: "v1", entry_url: "http://v1", status: "active", active: false, pinned_keys: 1 },
               { version: "v2", entry_url: "http://v2", status: "active", active: true, pinned_keys: 0 },
             ],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
+        if (url.endsWith("/rollout")) {
+          return new Response(JSON.stringify({
+            generated_at: 1, workload_id: "wx-demo", active_version: "v2",
+            active_rollout: { id: "wxro_1", workload_id: "wx-demo", stable_version: "v2", candidate_version: "v1", weight_percent: 20, status: "active", active: true, candidate_health: { status: "healthy" }, candidate_sla_window: { window_hours: 24, calls: 1, ok: 1, failed: 0, availability: 1, target: 0.99 } },
+            rollouts: [{ id: "wxro_1", workload_id: "wx-demo", stable_version: "v2", candidate_version: "v1", weight_percent: 20, status: "active", active: true }],
           }), { headers: { "Content-Type": "application/json" } });
         }
         if (url.endsWith("/keys")) {
@@ -165,6 +173,29 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           version: { version: body.version, entry_url: body.entry_url, active: true },
           workload: { id: "wx-demo", active_version: body.version },
         }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          rollout: { id: "wxro_2", workload_id: "wx-demo", stable_version: "v2", candidate_version: body.candidate_version, weight_percent: body.weight_percent, status: "active", active: true },
+          workload: { id: "wx-demo", active_version: "v2" },
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/promote" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, previous_version: "v2", active_version: "v1",
+          rollout: { id: "wxro_2", workload_id: "wx-demo", status: "promoted", active: false, ended_by: init.headers?.["x-wanxing-actor"] || "service", end_reason: body.reason || "promoted" },
+          workload: { id: "wx-demo", active_version: "v1" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/abort" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          rollout: { id: "wxro_2", workload_id: "wx-demo", status: "aborted", active: false, ended_by: init.headers?.["x-wanxing-actor"] || "service" },
+          workload: { id: "wx-demo", active_version: "v2" },
+        }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.endsWith("/api/fleet/v1/workloads/wx-demo/versions/v1/retire") && init.method === "POST") {
         return new Response(JSON.stringify({
@@ -393,10 +424,17 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1" && init.method === "DELETE") {
         return new Response(JSON.stringify({ removed: true, id: "wxwh_1" }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url === "https://obs.internal/api/fleet/v1/alert-deliveries/wxad_1/replay" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          replayed_from: "wxad_1",
+          delivery: { id: "wxad_2", job_id: "wxad_2", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", state: "delivered", attempt_number: 1, max_attempts: 4, replay_of: "wxad_1", http_status: 200, error: null, attempted_at: 2, payload: { id: "wxad_2", replayed_from: "wxad_1" } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/alert-deliveries")) {
         return new Response(JSON.stringify({
           generated_at: 1,
-          deliveries: [{ id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", http_status: 200, error: null, attempted_at: 1, duration_ms: 5 }],
+          summary: { total: 1, delivered: 1, retrying: 0, dead_letter: 0 },
+          deliveries: [{ id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", state: "delivered", attempt_number: 1, max_attempts: 4, http_status: 200, error: null, attempted_at: 1, duration_ms: 5 }],
         }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/alert-silences") && (init.method || "GET") === "GET") {
@@ -1857,6 +1895,81 @@ test("runtime plane v11: console gate forwards version activate and alert silenc
     assert.equal(xc.url, "https://obs.internal/api/fleet/v1/alert-silences/wxsil_1");
     assert.equal(xc.method, "DELETE", "silence cancel forwards DELETE");
     assert.equal(xc.headers["x-wanxing-actor"], "console");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v12: canary rollout + alert delivery replay console forwarding ──
+test("runtime plane v12: console gate forwards canary rollout read/start/promote/abort and alert delivery replay with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    assert.equal((await fetch(`${base}/api/fleet/v1/workloads/wx-demo/rollout`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/rollout`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/alert-deliveries/wxad_1/replay`, { method: "POST" })).status, 401);
+
+    const read = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/rollout`, { headers: H });
+    assert.equal(read.status, 200);
+    const rj = await read.json();
+    assert.equal(rj.active_rollout.id, "wxro_1");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout");
+
+    const start = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/rollout`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ candidate_version: "v1", weight_percent: 25, reason: "canary from console" }),
+    });
+    assert.equal(start.status, 201);
+    const sj = await start.json();
+    assert.equal(sj.rollout.candidate_version, "v1");
+    assert.equal(sj.rollout.weight_percent, 25);
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout");
+    assert.equal(sc.method, "POST");
+    assert.equal(sc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(sc.body), { candidate_version: "v1", weight_percent: 25, reason: "canary from console" });
+
+    const promote = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/rollout/promote`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ reason: "looks good" }),
+    });
+    assert.equal(promote.status, 200);
+    const pj = await promote.json();
+    assert.equal(pj.active_version, "v1");
+    assert.equal(pj.rollout.ended_by, "console");
+    const pc = obsCalls.at(-1);
+    assert.equal(pc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/promote");
+    assert.equal(pc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(pc.body), { reason: "looks good" });
+
+    const abort = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/rollout/abort`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(abort.status, 200);
+    assert.equal((await abort.json()).rollout.status, "aborted");
+    const ac = obsCalls.at(-1);
+    assert.equal(ac.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/abort");
+    assert.equal(ac.headers["x-wanxing-actor"], "console");
+
+    const replay = await fetch(`${base}/api/wanxing/v1/console/alert-deliveries/wxad_1/replay`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(replay.status, 200);
+    const rp = await replay.json();
+    assert.equal(rp.replayed_from, "wxad_1");
+    assert.equal(rp.delivery.replay_of, "wxad_1");
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/alert-deliveries/wxad_1/replay");
+    assert.equal(rc.method, "POST");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

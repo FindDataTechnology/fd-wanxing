@@ -80,9 +80,12 @@ CREATE TABLE IF NOT EXISTS observer.managed_infra_objects (
   display_name TEXT NOT NULL,
   owner TEXT NOT NULL,
   endpoints_json TEXT NOT NULL,
+  thresholds_json TEXT NOT NULL DEFAULT '{}',
   registered_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
+-- v12 managed infra: optional alert thresholds (SLA min availability / cost cap).
+ALTER TABLE observer.managed_infra_objects ADD COLUMN IF NOT EXISTS thresholds_json TEXT NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS observer.managed_infra_readings (
   id TEXT PRIMARY KEY,
@@ -162,6 +165,29 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_versions (
   PRIMARY KEY (workload_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_versions_wl ON observer.runtime_workload_versions(workload_id);
+
+-- v12 runtime plane: canary rollout epochs (active row routes weighted traffic
+-- to candidate while stable stays active_version; ended rows are history).
+CREATE TABLE IF NOT EXISTS observer.runtime_workload_rollouts (
+  id TEXT PRIMARY KEY,
+  workload_id TEXT NOT NULL,
+  stable_version TEXT NOT NULL,
+  candidate_version TEXT NOT NULL,
+  weight_percent BIGINT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  reason TEXT NOT NULL DEFAULT '',
+  started_at BIGINT NOT NULL,
+  started_by TEXT NOT NULL DEFAULT '',
+  ended_at BIGINT,
+  ended_by TEXT,
+  end_reason TEXT,
+  auto_aborted BIGINT NOT NULL DEFAULT 0,
+  candidate_health_status TEXT NOT NULL DEFAULT 'no_data',
+  candidate_health_reason TEXT,
+  candidate_health_probed_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_wl ON observer.runtime_workload_rollouts(workload_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_rollouts_status ON observer.runtime_workload_rollouts(workload_id, status);
 
 -- v4 runtime plane: caller credentials ("凭据即门面"). Keys are scoped to one
 -- workload; only a SHA-256 hash is stored, the raw key is shown once at issue.
@@ -275,10 +301,26 @@ CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
   error TEXT,
   attempted_at BIGINT NOT NULL,
   duration_ms BIGINT,
-  payload_json TEXT NOT NULL
+  payload_json TEXT NOT NULL,
+  job_id TEXT,
+  attempt_number BIGINT NOT NULL DEFAULT 1,
+  max_attempts BIGINT NOT NULL DEFAULT 4,
+  retry_state TEXT NOT NULL DEFAULT 'done',
+  next_attempt_at BIGINT,
+  dead_lettered_at BIGINT,
+  replay_of TEXT
 );
+-- v12 alert delivery retry/dead-letter/replay columns (idempotent for pre-v12).
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS job_id TEXT;
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS attempt_number BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS max_attempts BIGINT NOT NULL DEFAULT 4;
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS retry_state TEXT NOT NULL DEFAULT 'done';
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS next_attempt_at BIGINT;
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS dead_lettered_at BIGINT;
+ALTER TABLE observer.runtime_alert_deliveries ADD COLUMN IF NOT EXISTS replay_of TEXT;
 CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON observer.runtime_alert_deliveries(webhook_id, attempted_at);
 CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON observer.runtime_alert_deliveries(webhook_id, alert_key, attempted_at);
+CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_retry ON observer.runtime_alert_deliveries(retry_state, next_attempt_at);
 
 -- v11 runtime plane: alert silences (maintenance windows). Matching alerts are
 -- skipped at dispatch time while active; expired/cancelled rows are kept.

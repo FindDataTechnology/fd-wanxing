@@ -178,7 +178,7 @@ test("v10 runtime quality alerts: workload_health + sla_breach, opt-in defaults,
     // Contract exposes the new events + tenant audit vocabulary.
     const contract = await call(h.base, "GET", "/api/fleet/v1/runtime/contract");
     assert.equal(contract.status, 200, contract.text);
-    assert.deepEqual(contract.json.alerts.events, ["budget", "managed_infra", "workload_health", "sla_breach"]);
+    assert.deepEqual(contract.json.alerts.events, ["budget", "managed_infra", "workload_health", "sla_breach", "managed_sla_breach", "managed_cost_threshold"]);
     assert.deepEqual(contract.json.alerts.default_events, ["budget", "managed_infra"]);
     assert.ok(contract.json.fields.tenant_audit_event.includes("tenant"));
     assert.deepEqual(contract.json.status.tenant_actions, TENANT_AUDIT_ACTIONS);

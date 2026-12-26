@@ -88,7 +88,16 @@
     "alert_silence_create": "POST /api/fleet/v1/alert-silences {event?, target?, reason?, duration_secs?}",
     "alert_silence_cancel": "DELETE /api/fleet/v1/alert-silences/:id",
     "console_alert_silence_create": "POST /api/wanxing/v1/console/alert-silences (console gate)",
-    "console_alert_silence_cancel": "POST /api/wanxing/v1/console/alert-silences/:id/cancel (console gate; DELETE upstream)"
+    "console_alert_silence_cancel": "POST /api/wanxing/v1/console/alert-silences/:id/cancel (console gate; DELETE upstream)",
+    "rollout_get": "GET /api/fleet/v1/workloads/:id/rollout",
+    "rollout_start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent 1..99, reason?}",
+    "rollout_promote": "POST /api/fleet/v1/workloads/:id/rollout/promote {reason?}",
+    "rollout_abort": "POST /api/fleet/v1/workloads/:id/rollout/abort {reason?}",
+    "console_rollout_start": "POST /api/wanxing/v1/console/workloads/:id/rollout (console gate)",
+    "console_rollout_promote": "POST /api/wanxing/v1/console/workloads/:id/rollout/promote (console gate)",
+    "console_rollout_abort": "POST /api/wanxing/v1/console/workloads/:id/rollout/abort (console gate)",
+    "alert_delivery_replay": "POST /api/fleet/v1/alert-deliveries/:id/replay (dead_letter/failed delivery)",
+    "console_alert_delivery_replay": "POST /api/wanxing/v1/console/alert-deliveries/:id/replay (console gate)"
   },
   "declaration": {
     "required": [
@@ -145,7 +154,8 @@
       "updated_at",
       "status_changed_at",
       "admission",
-      "budget"
+      "budget",
+      "rollout"
     ],
     "status": [
       "online",
@@ -350,7 +360,15 @@
     "MANAGED_INFRA_NOT_FOUND",
     "ALERT_DISPATCH_FAILED",
     "INVALID_ALERT_SILENCE",
-    "ALERT_SILENCE_NOT_FOUND"
+    "ALERT_SILENCE_NOT_FOUND",
+    "INVALID_ROLLOUT",
+    "ROLLOUT_ACTIVE",
+    "ROLLOUT_NOT_ACTIVE",
+    "ROLLOUT_SAME_VERSION",
+    "VERSION_IN_ROLLOUT",
+    "ALERT_DELIVERY_NOT_FOUND",
+    "ALERT_DELIVERY_NOT_REPLAYABLE",
+    "ALERT_DELIVERY_RETRY_PENDING"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -623,7 +641,7 @@
     },
     "alert_webhooks": {
       "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on all webhook/delivery routes; the 60s dispatch timer skips)",
-      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"], cooldown_secs?}; default events = budget + managed_infra (the two v10 quality events are opt-in), cooldown_secs 0..86400 default 300; returns 201 with secret ONCE; list/detail never include secret",
+      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"], cooldown_secs?}; default events = budget + managed_infra (all newer events are opt-in), cooldown_secs 0..86400 default 300; returns 201 with secret ONCE; list/detail never include secret",
       "webhook_view_fields": [
         "id",
         "label",
@@ -639,10 +657,10 @@
         "last_status",
         "last_error"
       ],
-      "sources": "budget alerts (warning|exceeded from /api/fleet/v1/budget-alerts), managed-infra degradations (status unhealthy|unreachable from managed-infra summary), and v10 workload quality signals for online workloads: workload_health (health.status unhealthy|unreachable) and sla_breach (24h window calls>0 and availability < sla_target); paused/retired workloads and no-call windows never alert; nothing else is inferred or fabricated",
-      "alert_key": "budget:<scope>:<id>:<level>, managed_infra:<id>:<status>, workload_health:<id>:<health_status> or sla_breach:<id>:<window_hours>h; cooldown is per (webhook, alert_key) so an escalation (warning->exceeded / unhealthy->unreachable) has a new key and is delivered immediately",
-      "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of the exact raw request body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery; 2xx = delivered, anything else = failed with http status or error recorded; every attempt lands in runtime_alert_deliveries",
-      "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|test, alert_key, level, generated_at, alert}; workload_health alert = {scope:'workload_health', id, display_name, owner, tenant, status, status_reason, probed_at}; sla_breach alert = {scope:'sla_breach', id, display_name, owner, tenant, availability, target, window_hours, calls, ok, failed, window_start, window_end}",
+      "sources": "budget alerts (warning|exceeded), managed-infra degradations (status unhealthy|unreachable), v10 workload quality signals for online workloads (workload_health, sla_breach), and v12 managed-infra thresholds: managed_sla_breach / managed_cost_threshold only when thresholds are declared AND the matching sla/cost reading state=ok and contains a valid availability (0..1) / cost_usd (>=0, period matching if present); undeclared thresholds or no_data/invalid readings never alert; paused/retired workloads and no-call windows never alert",
+      "alert_key": "budget:<scope>:<id>:<level>, managed_infra:<id>:<status>, managed_sla_breach:<id>, managed_cost_threshold:<id>:<period>, workload_health:<id>:<health_status> or sla_breach:<id>:<window_hours>h; cooldown is per (webhook, alert_key) so an escalation has a new key and is delivered immediately",
+      "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of exact raw body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery (= job id), x-wanxing-attempt; 2xx = delivered, else failed; failed attempts retry with exponential backoff (base 60s, x2 per attempt, capped 1h) up to max 4 attempts, then become dead_letter; every attempt lands in runtime_alert_deliveries with attempt_number/max_attempts/retry_state/next_attempt_at/dead_lettered_at",
+      "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|managed_sla_breach|managed_cost_threshold|test, alert_key, level, generated_at, alert, replayed_from?}; replayed_from is present only on manual replay",
       "test": "POST /api/fleet/v1/alert-webhooks/:id/test sends event=test immediately (bypasses cooldown, still recorded as a delivery) and returns {webhook_id, delivery}",
       "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped, silenced}; silenced = alert signals skipped by active alert silences, evaluated = signals after silence filtering",
       "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}",
@@ -654,6 +672,41 @@
         "matching": "only active (uncancelled and expires_at > now) silences filter alerts at dispatch time; event omitted = all events; target omitted = all targets, otherwise exact-token match against alert_key, any colon-separated segment of alert_key (workload id, managed object id, tenant, budget scope), or alert payload id/tenant/scope/workload_id; never substring. Silenced alerts do not consume cooldown and leave no delivery rows. test deliveries bypass silences.",
         "lifecycle": "expired or cancelled rows are kept (state=expired|cancelled) and never silently deleted; persisted in runtime_alert_silences",
         "console": "POST /api/wanxing/v1/console/alert-silences forwards POST upstream; POST /api/wanxing/v1/console/alert-silences/:id/cancel forwards DELETE upstream; both carry the console identity as actor; GET /api/fleet/v1/alert-silences is read-only under the console gate"
+      },
+      "delivery_fields": [
+        "id",
+        "webhook_id",
+        "event",
+        "alert_key",
+        "level",
+        "status",
+        "state",
+        "http_status",
+        "error",
+        "attempted_at",
+        "duration_ms",
+        "payload",
+        "job_id",
+        "attempt_number",
+        "max_attempts",
+        "retry_state",
+        "next_attempt_at",
+        "dead_lettered_at",
+        "replay_of"
+      ],
+      "retry": {
+        "max_attempts": 4,
+        "base_backoff_ms": 60000,
+        "backoff": "exponential base * 2^(attempt-1) capped 3600000ms",
+        "states": [
+          "delivered",
+          "retrying",
+          "dead_letter",
+          "superseded"
+        ],
+        "state_rule": "state=delivered when status=delivered; state=retrying while retry_state=scheduled; state=superseded when retry_state=superseded (an earlier failed attempt replaced by a later retry); state=dead_letter when retry_state=dead_letter or for legacy failed rows without a retry schedule; raw attempt status stays delivered|failed",
+        "cooldown": "cooldown for fresh alerts still keys off the latest attempt (including retries); due retries bypass cooldown and are processed before the fresh alert scan",
+        "replay": "POST /api/fleet/v1/alert-deliveries/:id/replay: only dead_letter/failed rows; delivered => 409 ALERT_DELIVERY_NOT_REPLAYABLE, retrying => 409 ALERT_DELIVERY_RETRY_PENDING, unknown => 404 ALERT_DELIVERY_NOT_FOUND, missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND; creates a new job with fresh id and replay_of=original job id, re-signs, and records the first replay attempt"
       }
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
@@ -669,5 +722,60 @@
       "semantics": "append-only tenant-level configuration audit (separate from workload lifecycle audit): quota set/reset and tenant budget set/clear; console writes carry the console identity as actor; no-op clears/resets do not write a row; newest first (at DESC, id DESC); since/until accept epoch ms or ISO-8601; limit default 50 max 500; malformed filters or since>until => 400 INVALID_QUERY; capability: workloads"
     },
     "managed_infra_removal": "DELETE /api/fleet/v1/managed-infra/:id (console: POST /api/wanxing/v1/console/managed-infra/:id/remove) removes only Wanxing's declaration and last reading; the object keeps running under its owner; 404 MANAGED_INFRA_NOT_FOUND when unknown"
+  },
+  "rollout": {
+    "endpoints": {
+      "read": "GET /api/fleet/v1/workloads/:id/rollout -> {generated_at, workload_id, active_version, active_rollout, rollouts:[...history]}",
+      "start": "POST /api/fleet/v1/workloads/:id/rollout {candidate_version, weight_percent, reason?} -> 201 {workload_id, changed, rollout, workload}",
+      "promote": "POST /api/fleet/v1/workloads/:id/rollout/promote {reason?} -> {workload_id, changed, previous_version, active_version, rollout, workload}",
+      "abort": "POST /api/fleet/v1/workloads/:id/rollout/abort {reason?} -> {workload_id, changed, rollout, workload}",
+      "console_start": "POST /api/wanxing/v1/console/workloads/:id/rollout",
+      "console_promote": "POST /api/wanxing/v1/console/workloads/:id/rollout/promote",
+      "console_abort": "POST /api/wanxing/v1/console/workloads/:id/rollout/abort"
+    },
+    "fields": [
+      "id",
+      "workload_id",
+      "stable_version",
+      "candidate_version",
+      "weight_percent",
+      "status",
+      "active",
+      "reason",
+      "started_at",
+      "started_by",
+      "ended_at",
+      "ended_by",
+      "end_reason",
+      "auto_aborted",
+      "candidate_health",
+      "candidate_sla_window",
+      "routing"
+    ],
+    "status": [
+      "active",
+      "promoted",
+      "aborted"
+    ],
+    "rules": {
+      "start": "candidate_version must exist and be non-retired and differ from active_version; weight_percent integer 1..99; only one active rollout per workload (409 ROLLOUT_ACTIVE); workload must be online",
+      "routing": "unpinned entry calls without explicit x-wanxing-version are routed by deterministic sha256(workload_id:tenant:holder) bucket in [0,100) < weight_percent to candidate_version; pinned keys and explicit x-wanxing-version bypass canary; response headers X-Wanxing-Version and X-Wanxing-Rollout: candidate|stable",
+      "promote": "promote switches active_version to candidate_version and ends the rollout status=promoted; response previous_version/active_version",
+      "abort": "abort keeps active_version at stable_version and ends the rollout status=aborted",
+      "auto_abort": "evaluated after workload health probes and entry invocations: candidate health unhealthy/unreachable -> abort; candidate-only 24h SLA below workload sla_target with calls>0 -> abort; no target or no accepted candidate calls -> no SLA decision; actor=system, auto_aborted=true",
+      "guards": "while a rollout is active: publish version -> 409 ROLLOUT_ACTIVE; activate another version -> 409 ROLLOUT_ACTIVE; retire candidate -> 409 VERSION_IN_ROLLOUT",
+      "audit_actions": [
+        "rollout_started",
+        "rollout_promoted",
+        "rollout_aborted"
+      ],
+      "error_codes": [
+        "INVALID_ROLLOUT",
+        "ROLLOUT_ACTIVE",
+        "ROLLOUT_NOT_ACTIVE",
+        "ROLLOUT_SAME_VERSION",
+        "VERSION_IN_ROLLOUT"
+      ]
+    }
   }
 }

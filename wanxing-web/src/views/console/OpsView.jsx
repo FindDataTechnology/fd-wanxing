@@ -106,6 +106,7 @@ export function OpsView() {
   const [workloadMetaBusy, setWorkloadMetaBusy] = useState(null); // `${id}:${op}`
   const [workloadMetaErr, setWorkloadMetaErr] = useState("");
   const [versionDrafts, setVersionDrafts] = useState({}); // id -> {version, entry_url}
+  const [rolloutDrafts, setRolloutDrafts] = useState({}); // id -> {candidate_version, weight_percent, reason}
   const [keyDrafts, setKeyDrafts] = useState({}); // id -> {label, pinned_version, tenant}
   const [issuedWorkloadKey, setIssuedWorkloadKey] = useState(null); // {workload_id,label,key,pinned_version}
   // Runtime plane v5: settlement records + billing disputes per workload.
@@ -137,7 +138,7 @@ export function OpsView() {
   const [managedFormOpen, setManagedFormOpen] = useState(false);
   const [managedBusy, setManagedBusy] = useState(null); // "register" | `probe:${id}`
   const [managedErr, setManagedErr] = useState("");
-  const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "" });
+  const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "", sla_min_availability: "", cost_max_usd: "", cost_period: "day" });
   // Runtime plane v9: tenant quota console editing, alert webhook management
   // (budget + managed-infra), delivery log, global audit feed.
   const [tenantQuotaDrafts, setTenantQuotaDrafts] = useState({ tenant: "", max_concurrent_leases: "", max_calls_per_minute: "" });
@@ -149,7 +150,7 @@ export function OpsView() {
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
-  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false }, cooldown_secs: "300" });
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret} shown once
   // Runtime plane v11: alert silences (maintenance windows).
   const [alertSilences, setAlertSilences] = useState([]);
@@ -460,17 +461,31 @@ export function OpsView() {
       if (d.usage.trim()) endpoints.usage = d.usage.trim();
       if (d.sla.trim()) endpoints.sla = d.sla.trim();
       if (d.cost.trim()) endpoints.cost = d.cost.trim();
+      const thresholds = {};
+      if (String(d.sla_min_availability ?? "").trim()) {
+        const v = Number(d.sla_min_availability);
+        if (!Number.isFinite(v) || v <= 0 || v > 1) throw new Error("SLA 最低可用率必须是 (0, 1] 的数字，例如 0.99");
+        thresholds.sla_min_availability = v;
+      }
+      if (String(d.cost_max_usd ?? "").trim()) {
+        const v = Number(d.cost_max_usd);
+        if (!Number.isFinite(v) || v <= 0) throw new Error("成本上限必须是正数（USD）");
+        thresholds.cost_max_usd = v;
+        if (d.cost_period) thresholds.cost_period = d.cost_period;
+      }
+      const payload = { id: d.id.trim(), kind: d.kind, display_name: d.display_name.trim(), owner: d.owner.trim(), endpoints };
+      if (Object.keys(thresholds).length) payload.thresholds = thresholds;
       const r = await authFetch("/api/wanxing/v1/console/managed-infra", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: d.id.trim(), kind: d.kind, display_name: d.display_name.trim(), owner: d.owner.trim(), endpoints }),
+        body: JSON.stringify(payload),
       });
       const body = await r.json().catch(() => null);
       if (!r.ok) {
         const details = Array.isArray(body?.details) ? `：${body.details.join("；")}` : "";
         throw new Error(`${body?.error?.message || body?.error || `HTTP ${r.status}`}${details}`);
       }
-      setManagedDraft({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "" });
+      setManagedDraft({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "", sla: "", cost: "", sla_min_availability: "", cost_max_usd: "", cost_period: "day" });
       await loadManagedInfra();
       await reloadWorkloadBoard();
     } catch (err) {
@@ -641,7 +656,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
       }
       setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
-      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false }, cooldown_secs: "300" });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300" });
       setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
       await loadAlertWebhooks();
     } catch (err) {
@@ -709,7 +724,28 @@ export function OpsView() {
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
-      setAlertMsg(`已扫描 ${d.evaluated ?? 0} 条告警：尝试 ${d.attempted ?? 0}，送达 ${d.delivered ?? 0}，失败 ${d.failed ?? 0}，冷却跳过 ${d.skipped ?? 0}，静默跳过 ${d.silenced ?? 0}`);
+      setAlertMsg(`已扫描 ${d.evaluated ?? 0} 条告警：尝试 ${d.attempted ?? 0}，送达 ${d.delivered ?? 0}，失败 ${d.failed ?? 0}，冷却跳过 ${d.skipped ?? 0}，静默跳过 ${d.silenced ?? 0}，重试 ${d.retried ?? 0}（送达 ${d.retry_delivered ?? 0}），死信 ${d.dead_lettered ?? 0}`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const replayAlertDelivery = async (id) => {
+    setAlertBusy(`replay:${id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-deliveries/${encodeURIComponent(id)}/replay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setAlertMsg(`已重放投递 ${d.replayed_from || id} → 新任务 ${d.delivery?.job_id || d.delivery?.id || ""}：${d.delivery?.state === "delivered" ? "送达" : d.delivery?.state === "retrying" ? "失败，已安排重试" : "进入死信"}`);
       await loadAlertWebhooks();
     } catch (err) {
       setAlertErr(String(err?.message || err));
@@ -1033,15 +1069,18 @@ export function OpsView() {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
     try {
       const enc = encodeURIComponent(id);
-      const [vr, kr] = await Promise.all([
+      const [vr, kr, rr] = await Promise.all([
         authFetch(`/api/fleet/v1/workloads/${enc}/versions`),
         authFetch(`/api/fleet/v1/workloads/${enc}/keys`),
+        authFetch(`/api/fleet/v1/workloads/${enc}/rollout`),
       ]);
       const vd = await vr.json().catch(() => null);
       const kd = await kr.json().catch(() => null);
+      const rd = await rr.json().catch(() => null);
       if (!vr.ok) throw new Error(vd?.error?.message || vd?.error || `HTTP ${vr.status}`);
       if (!kr.ok) throw new Error(kd?.error?.message || kd?.error || `HTTP ${kr.status}`);
-      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: "", data: { versions: vd, keys: kd } } }));
+      if (!rr.ok) throw new Error(rd?.error?.message || rd?.error || `HTTP ${rr.status}`);
+      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: "", data: { versions: vd, keys: kd, rollout: rd } } }));
     } catch (err) {
       setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
     }
@@ -1122,6 +1161,78 @@ export function OpsView() {
     setWorkloadMetaErr("");
     try {
       const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/versions/${encodeURIComponent(version)}/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  // Runtime plane v12: canary rollout start / promote / abort under the
+  // console gate; observer handles routing + auto-abort audit.
+  const startWorkloadRollout = async (e, id, fallbackCandidate = "") => {
+    if (e?.preventDefault) e.preventDefault();
+    setWorkloadMetaBusy(`${id}:rollout-start`);
+    setWorkloadMetaErr("");
+    try {
+      const draft = rolloutDrafts[id] || { candidate_version: "", weight_percent: "10", reason: "" };
+      const candidate = String(draft.candidate_version || fallbackCandidate || "").trim();
+      if (!candidate) throw new Error("请选择灰度候选版本");
+      const weight = Number(draft.weight_percent);
+      if (!Number.isInteger(weight) || weight < 1 || weight > 99) throw new Error("灰度权重必须是 1–99 的整数");
+      const body = { candidate_version: candidate, weight_percent: weight };
+      if (String(draft.reason || "").trim()) body.reason = String(draft.reason).trim();
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/rollout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setRolloutDrafts((prev) => ({ ...prev, [id]: { candidate_version: "", weight_percent: "10", reason: "" } }));
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  const promoteWorkloadRollout = async (id) => {
+    setWorkloadMetaBusy(`${id}:rollout-promote`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/rollout/promote`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  const abortWorkloadRollout = async (id) => {
+    setWorkloadMetaBusy(`${id}:rollout-abort`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/rollout/abort`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
@@ -1664,11 +1775,32 @@ export function OpsView() {
                   onChange={(e) => setManagedDraft((d) => ({ ...d, cost: e.target.value }))} />
               </label>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">SLA 最低可用率阈值（可空，0–1）</span>
+                <input data-testid="managed-infra-threshold-sla" className={wInputCls} value={managedDraft.sla_min_availability} placeholder="例如 0.99"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, sla_min_availability: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">成本上限 USD（可空）</span>
+                <input data-testid="managed-infra-threshold-cost" className={wInputCls} value={managedDraft.cost_max_usd} placeholder="例如 100"
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, cost_max_usd: e.target.value }))} />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="block text-slate-500">成本周期</span>
+                <select data-testid="managed-infra-threshold-period" className={wInputCls} value={managedDraft.cost_period}
+                  onChange={(e) => setManagedDraft((d) => ({ ...d, cost_period: e.target.value }))}>
+                  <option value="day">day</option>
+                  <option value="month">month</option>
+                  <option value="total">total</option>
+                </select>
+              </label>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
               <button type="submit" data-testid="managed-infra-submit" disabled={Boolean(managedBusy)}
                 className="px-2 py-0.5 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
               >{managedBusy === "register" ? "提交中…" : "登记 / 重指向"}</button>
-              <span className="text-xs text-slate-400">只发 GET · 只存最近一次读数 · 不改对象归属与实现</span>
+              <span className="text-xs text-slate-400">只发 GET · 只存最近一次读数 · 阈值仅对已声明且 state=ok 的对应读数告警（SLA 读 availability，成本读 cost_usd）</span>
             </div>
           </form>
         )}
@@ -1726,6 +1858,24 @@ export function OpsView() {
                   {readingLine("usage")}
                   {readingLine("sla")}
                   {readingLine("cost")}
+                </div>
+              )}
+              {o.threshold_status && (o.threshold_status.sla?.declared || o.threshold_status.cost?.declared) && (
+                <div className="text-xs flex flex-wrap gap-x-3 gap-y-1" data-testid={`managed-infra-thresholds-${o.id}`}>
+                  {o.threshold_status.sla?.declared && (
+                    <span className={o.threshold_status.sla.state === "breached" ? "text-rose-600 dark:text-rose-400" : "text-slate-500"}>
+                      SLA 阈值 {o.threshold_status.sla.threshold}
+                      {o.threshold_status.sla.value != null ? ` · 读数 ${o.threshold_status.sla.value}` : ""}
+                      {" · "}{o.threshold_status.sla.state}{o.threshold_status.sla.reason ? `（${o.threshold_status.sla.reason}）` : ""}
+                    </span>
+                  )}
+                  {o.threshold_status.cost?.declared && (
+                    <span className={o.threshold_status.cost.state === "breached" ? "text-rose-600 dark:text-rose-400" : "text-slate-500"}>
+                      成本阈值 ${o.threshold_status.cost.threshold}/{o.threshold_status.cost.period}
+                      {o.threshold_status.cost.value != null ? ` · 读数 $${o.threshold_status.cost.value}` : ""}
+                      {" · "}{o.threshold_status.cost.state}{o.threshold_status.cost.reason ? `（${o.threshold_status.cost.reason}）` : ""}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -2434,6 +2584,11 @@ export function OpsView() {
                 const keys = meta.data?.keys?.keys ?? [];
                 const vd = versionDrafts[w.id] || { version: "", entry_url: "" };
                 const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
+                const rolloutData = meta.data?.rollout || null;
+                const activeRollout = rolloutData?.active_rollout || null;
+                const rolloutHistory = Array.isArray(rolloutData?.rollouts) ? rolloutData.rollouts : [];
+                const rolloutDraft = rolloutDrafts[w.id] || { candidate_version: "", weight_percent: "10", reason: "" };
+                const rolloutCandidates = versions.filter((v) => !v.active && v.status !== "retired");
                 return (
                   <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-meta-${w.id}`}>
                     {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
@@ -2521,6 +2676,84 @@ export function OpsView() {
                             >{workloadMetaBusy === `${w.id}:publish` ? "发布中…" : "发布版本"}</button>
                           </form>
                           <div className="text-xs text-slate-400">发布新版本会切 active；可把非退役旧版本一键「设为当前」回滚（记 version_activated 审计）；锁定旧版本的调用方继续走旧版本；有锁定凭据时旧版本下线会被拒绝并列出锁定方。</div>
+                          <div className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-1.5" data-testid={`workload-rollout-panel-${w.id}`}>
+                            <div className="text-xs font-medium">灰度发布（canary · 按 tenant/holder 稳定分桶 · X-Wanxing-Version 标注）</div>
+                            {activeRollout ? (
+                              <div className="space-y-1 text-xs" data-testid={`workload-rollout-active-${w.id}`}>
+                                <div>
+                                  进行中 <span className="font-mono">{activeRollout.id}</span>：stable <span className="font-mono">{activeRollout.stable_version}</span>
+                                  {" → "}candidate <span className="font-mono">{activeRollout.candidate_version}</span> · <b>{activeRollout.weight_percent}%</b>
+                                </div>
+                                <div className="text-slate-500">
+                                  候选健康：{activeRollout.candidate_health?.status || "no_data"}
+                                  {activeRollout.candidate_health?.reason ? `（${activeRollout.candidate_health.reason}）` : ""}
+                                  {" · "}候选 24h SLA：{activeRollout.candidate_sla_window?.availability != null ? `${activeRollout.candidate_sla_window.availability}（${activeRollout.candidate_sla_window.ok}/${activeRollout.candidate_sla_window.calls}）` : "无已接受调用"}
+                                  {activeRollout.candidate_sla_window?.target != null ? ` · 目标 ${activeRollout.candidate_sla_window.target}` : ""}
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  <button
+                                    type="button"
+                                    data-testid={`workload-rollout-promote-${w.id}`}
+                                    disabled={Boolean(workloadMetaBusy)}
+                                    onClick={() => promoteWorkloadRollout(w.id)}
+                                    className="px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs disabled:opacity-50"
+                                  >{workloadMetaBusy === `${w.id}:rollout-promote` ? "提升中…" : "提升为当前"}</button>
+                                  <button
+                                    type="button"
+                                    data-testid={`workload-rollout-abort-${w.id}`}
+                                    disabled={Boolean(workloadMetaBusy)}
+                                    onClick={() => abortWorkloadRollout(w.id)}
+                                    className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs disabled:opacity-50"
+                                  >{workloadMetaBusy === `${w.id}:rollout-abort` ? "中止中…" : "中止灰度"}</button>
+                                </div>
+                              </div>
+                            ) : (
+                              <form onSubmit={(e) => startWorkloadRollout(e, w.id, rolloutCandidates[0]?.version || "")} className="flex flex-wrap gap-1 items-end">
+                                <label className="text-xs space-y-1">
+                                  <span className="block text-slate-500">候选版本</span>
+                                  <select
+                                    data-testid={`workload-rollout-candidate-${w.id}`}
+                                    className={wInputCls}
+                                    value={rolloutDraft.candidate_version}
+                                    onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, candidate_version: e.target.value } }))}
+                                  >
+                                    <option value="">{rolloutCandidates.length ? "请选择" : "无可用候选版本"}</option>
+                                    {rolloutCandidates.map((v) => <option key={v.version} value={v.version}>{v.version}</option>)}
+                                  </select>
+                                </label>
+                                <label className="text-xs space-y-1 w-20">
+                                  <span className="block text-slate-500">权重 %</span>
+                                  <input
+                                    data-testid={`workload-rollout-weight-${w.id}`}
+                                    className={wInputCls}
+                                    value={rolloutDraft.weight_percent}
+                                    onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, weight_percent: e.target.value } }))}
+                                  />
+                                </label>
+                                <label className="text-xs space-y-1 flex-1 min-w-32">
+                                  <span className="block text-slate-500">原因（可空）</span>
+                                  <input
+                                    data-testid={`workload-rollout-reason-${w.id}`}
+                                    className={wInputCls}
+                                    value={rolloutDraft.reason}
+                                    onChange={(e) => setRolloutDrafts((prev) => ({ ...prev, [w.id]: { ...rolloutDraft, reason: e.target.value } }))}
+                                  />
+                                </label>
+                                <button
+                                  type="submit"
+                                  data-testid={`workload-rollout-start-${w.id}`}
+                                  disabled={Boolean(workloadMetaBusy) || rolloutCandidates.length === 0}
+                                  className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                                >{workloadMetaBusy === `${w.id}:rollout-start` ? "启动中…" : "开始灰度"}</button>
+                              </form>
+                            )}
+                            {rolloutHistory.length > 0 && (
+                              <div className="text-xs text-slate-400" data-testid={`workload-rollout-history-${w.id}`}>
+                                历史：{rolloutHistory.slice(0, 3).map((r) => `${r.id.slice(-6)} ${r.status}${r.auto_aborted ? "(auto)" : ""} ${r.candidate_version}@${r.weight_percent}%`).join(" · ")}
+                              </div>
+                            )}
+                            <div className="text-xs text-slate-400">候选健康为 unhealthy/unreachable 或候选 24h SLA 低于目标时自动中止（actor=system）；灰度期间暂停发布/激活/退役候选版本。</div>
+                          </div>
                         </div>
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
@@ -2952,6 +3185,24 @@ export function OpsView() {
             />
             <span>SLA 违约</span>
           </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-managed-sla-breach"
+              checked={Boolean(alertDraft.events?.managed_sla_breach)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, managed_sla_breach: e.target.checked } }))}
+            />
+            <span>被管 SLA 阈值</span>
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-managed-cost-threshold"
+              checked={Boolean(alertDraft.events?.managed_cost_threshold)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, managed_cost_threshold: e.target.checked } }))}
+            />
+            <span>被管成本阈值</span>
+          </label>
           <button
             type="submit"
             data-testid="alert-webhook-submit"
@@ -2977,7 +3228,7 @@ export function OpsView() {
               <div key={w.id} data-testid={`alert-webhook-row-${w.id}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
                 <span className="font-medium">{w.label}</span>
                 <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
-                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev)).join(" / ")}</span>
+                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev === "managed_sla_breach" ? "被管SLA阈值" : ev === "managed_cost_threshold" ? "被管成本阈值" : ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
                 <span className={`px-1.5 rounded ${w.last_status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : w.last_status === "failed" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
                   {w.last_status === "delivered" ? "最近送达" : w.last_status === "failed" ? "最近失败" : "尚未投递"}
@@ -3006,19 +3257,40 @@ export function OpsView() {
         )}
         {alertDeliveries.length > 0 && (
           <div className="space-y-1" data-testid="alert-deliveries-list">
-            <div className="text-xs font-medium text-slate-500">最近投递（含测试；失败也留痕）</div>
-            {alertDeliveries.map((d) => (
-              <div key={d.id} data-testid={`alert-delivery-${d.id}`} className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-400">{fmtWhen(d.attempted_at)}</span>
-                <span className={`px-1.5 rounded ${d.status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"}`}>
-                  {d.status === "delivered" ? "送达" : "失败"}
-                </span>
-                <span className="text-slate-500">{d.event} · {d.level}</span>
-                <span className="font-mono text-slate-500 break-all">{d.alert_key}</span>
-                {d.http_status != null && <span className="text-slate-400">HTTP {d.http_status}</span>}
-                {d.error && <span className="text-rose-600 dark:text-rose-400">{d.error}</span>}
-              </div>
-            ))}
+            <div className="text-xs font-medium text-slate-500">最近投递（含测试；失败按指数退避自动重试，超限进入死信可手动重放）</div>
+            {alertDeliveries.map((d) => {
+              const state = d.state || (d.status === "delivered" ? "delivered" : "dead_letter");
+              const stateLabel = state === "delivered" ? "送达" : state === "retrying" ? "重试中" : state === "superseded" ? "历史尝试" : "死信";
+              const stateCls = state === "delivered"
+                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+                : state === "retrying"
+                  ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+                  : state === "superseded"
+                    ? "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                    : "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300";
+              return (
+                <div key={d.id} data-testid={`alert-delivery-${d.id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-slate-400">{fmtWhen(d.attempted_at)}</span>
+                  <span data-testid={`alert-delivery-state-${d.id}`} className={`px-1.5 rounded ${stateCls}`}>{stateLabel}</span>
+                  <span className="text-slate-500">{d.event} · {d.level}</span>
+                  <span className="font-mono text-slate-500 break-all">{d.alert_key}</span>
+                  <span className="text-slate-400">第 {d.attempt_number ?? 1}/{d.max_attempts ?? 4} 次</span>
+                  {d.http_status != null && <span className="text-slate-400">HTTP {d.http_status}</span>}
+                  {state === "retrying" && d.next_attempt_at && <span className="text-amber-600 dark:text-amber-400">下次 {fmtWhen(d.next_attempt_at)}</span>}
+                  {d.replay_of && <span className="text-slate-400 font-mono">replay of {d.replay_of}</span>}
+                  {d.error && <span className="text-rose-600 dark:text-rose-400">{d.error}</span>}
+                  {state === "dead_letter" && (
+                    <button
+                      type="button"
+                      data-testid={`alert-delivery-replay-${d.id}`}
+                      disabled={Boolean(alertBusy)}
+                      onClick={() => replayAlertDelivery(d.id)}
+                      className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                    >{alertBusy === `replay:${d.id}` ? "重放中…" : "手动重放"}</button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -3049,6 +3321,8 @@ export function OpsView() {
               <option value="managed_infra">被管对象退化</option>
               <option value="workload_health">健康退化</option>
               <option value="sla_breach">SLA 违约</option>
+              <option value="managed_sla_breach">被管 SLA 阈值</option>
+              <option value="managed_cost_threshold">被管成本阈值</option>
             </select>
           </label>
           <label className="text-xs space-y-1">

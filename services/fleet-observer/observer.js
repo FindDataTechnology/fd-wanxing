@@ -1406,6 +1406,19 @@ export function createObserver({
     res.json(alertNotifier.deliveries({ limit: req.query?.limit, webhookId: req.query?.webhook_id }));
   });
 
+  // v12: manual replay of a dead-letter/failed delivery (delivered or still
+  // retrying rows are rejected 409; replay creates a new job with replay_of).
+  app.post("/api/fleet/v1/alert-deliveries/:id/replay", capGate("alert_webhooks"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const result = await alertNotifier.replayDelivery(req.params.id, { actor: actorFrom(req) });
+      if (!result.ok) return res.status(result.status).json(result.error);
+      res.json({ replayed_from: result.replayed_from, delivery: result.delivery });
+    } catch (e) {
+      res.status(500).json({ error: { code: "ALERT_DISPATCH_FAILED", message: String(e?.message ?? e) } });
+    }
+  });
+
   // v11: alert silences (maintenance windows) — active silences skip matching
   // alerts at dispatch time; rows survive expiry/cancel for auditability.
   app.get("/api/fleet/v1/alert-silences", capGate("alert_webhooks"), (req, res) => {
@@ -1622,6 +1635,47 @@ export function createObserver({
       workload_id: req.params.id, changed: result.changed,
       previous_version: result.previous_version, active_version: result.active_version,
       version: result.version, workload: result.workload,
+    });
+  });
+
+  // v12: canary rollout — read / start weighted rollout / promote / abort.
+  app.get("/api/fleet/v1/workloads/:id/rollout", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listRollout(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/rollout", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.startRollout(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({
+      workload_id: req.params.id, changed: result.changed,
+      rollout: result.rollout, workload: result.workload,
+    });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/rollout/promote", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;
+    const result = workloadPlane.promoteRollout(req.params.id, { actor: actorFrom(req), reason });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: req.params.id, changed: result.changed,
+      previous_version: result.previous_version, active_version: result.active_version,
+      rollout: result.rollout, workload: result.workload,
+    });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/rollout/abort", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;
+    const result = workloadPlane.abortRollout(req.params.id, { actor: actorFrom(req), reason });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: req.params.id, changed: result.changed,
+      rollout: result.rollout, workload: result.workload,
     });
   });
 

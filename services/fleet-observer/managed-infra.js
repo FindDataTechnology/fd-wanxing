@@ -36,6 +36,9 @@ export const ENDPOINT_KEYS = ["health", "capacity", "usage", "sla", "cost"];
 /** 对外状态词（互斥，合计 = 总数）。 */
 export const MANAGED_INFRA_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
 
+/** v12 阈值告警支持的评估周期。 */
+export const MANAGED_INFRA_COST_PERIODS = ["day", "month", "total"];
+
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 function isHttpUrl(value) {
@@ -101,8 +104,105 @@ export function validateDeclaration(input) {
     }
   }
 
+  // v12: optional alert thresholds. Stored with the declaration; evaluation is
+  // strict — each threshold only compares against its own endpoint's ok reading
+  // (sla.availability for SLA, cost.cost_usd for cost). Anything missing yields
+  // no_data and never an inferred alert.
+  const thresholds = {};
+  const th = input.thresholds;
+  if (th !== undefined && th !== null) {
+    if (typeof th !== "object" || Array.isArray(th)) {
+      errors.push("thresholds must be an object");
+    } else {
+      for (const key of Object.keys(th)) {
+        if (!["sla_min_availability", "cost_max_usd", "cost_period"].includes(key)) {
+          errors.push(`unsupported threshold "${key}" (allowed: sla_min_availability, cost_max_usd, cost_period)`);
+        }
+      }
+      if (th.sla_min_availability !== undefined && th.sla_min_availability !== null) {
+        const n = typeof th.sla_min_availability === "boolean" ? NaN : Number(th.sla_min_availability);
+        if (!Number.isFinite(n) || n <= 0 || n > 1) {
+          errors.push("thresholds.sla_min_availability must be a number in (0, 1]");
+        } else {
+          thresholds.sla_min_availability = n;
+          if (!endpoints.sla) errors.push("thresholds.sla_min_availability requires endpoints.sla");
+        }
+      }
+      if (th.cost_max_usd !== undefined && th.cost_max_usd !== null) {
+        const n = typeof th.cost_max_usd === "boolean" ? NaN : Number(th.cost_max_usd);
+        if (!Number.isFinite(n) || n <= 0) {
+          errors.push("thresholds.cost_max_usd must be a positive number");
+        } else {
+          thresholds.cost_max_usd = n;
+          if (!endpoints.cost) errors.push("thresholds.cost_max_usd requires endpoints.cost");
+        }
+      }
+      if (th.cost_period !== undefined && th.cost_period !== null) {
+        const p = typeof th.cost_period === "string" ? th.cost_period.trim() : "";
+        if (!MANAGED_INFRA_COST_PERIODS.includes(p)) {
+          errors.push(`thresholds.cost_period must be one of: ${MANAGED_INFRA_COST_PERIODS.join(", ")}`);
+        } else if (th.cost_max_usd === undefined || th.cost_max_usd === null) {
+          errors.push("thresholds.cost_period requires thresholds.cost_max_usd");
+        } else {
+          thresholds.cost_period = p;
+        }
+      }
+      if (thresholds.cost_max_usd !== undefined && thresholds.cost_period === undefined) {
+        thresholds.cost_period = "day";
+      }
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
-  return { ok: true, value: { id, kind, display_name: displayName, owner, endpoints } };
+  return { ok: true, value: { id, kind, display_name: displayName, owner, endpoints, thresholds } };
+}
+
+/**
+ * v12: evaluate declared thresholds against the stored endpoint readings.
+ * Pure and explicit; never infers a value or an alert from a missing endpoint.
+ */
+export function evaluateThresholds(thresholds, readings) {
+  const th = thresholds && typeof thresholds === "object" ? thresholds : {};
+  const out = {
+    sla: { declared: false, state: "not_declared" },
+    cost: { declared: false, state: "not_declared" },
+  };
+  if (th.sla_min_availability != null) {
+    const threshold = Number(th.sla_min_availability);
+    const base = { declared: true, threshold, value: null, state: "no_data" };
+    const reading = readings?.sla;
+    if (!reading || reading.state !== "ok") {
+      out.sla = { ...base, reason: reading?.reason || "endpoint_not_declared" };
+    } else if (!reading.data || typeof reading.data !== "object" || Array.isArray(reading.data)
+      || typeof reading.data.availability !== "number" || !Number.isFinite(reading.data.availability)
+      || reading.data.availability < 0 || reading.data.availability > 1) {
+      out.sla = { ...base, reason: "invalid_reading_missing_availability" };
+    } else {
+      const value = reading.data.availability;
+      const breached = value < threshold;
+      out.sla = { ...base, value, state: breached ? "breached" : "ok" };
+    }
+  }
+  if (th.cost_max_usd != null) {
+    const threshold = Number(th.cost_max_usd);
+    const period = th.cost_period || "day";
+    const base = { declared: true, threshold, period, value: null, state: "no_data" };
+    const reading = readings?.cost;
+    if (!reading || reading.state !== "ok") {
+      out.cost = { ...base, reason: reading?.reason || "endpoint_not_declared" };
+    } else if (!reading.data || typeof reading.data !== "object" || Array.isArray(reading.data)
+      || typeof reading.data.cost_usd !== "number" || !Number.isFinite(reading.data.cost_usd)
+      || reading.data.cost_usd < 0) {
+      out.cost = { ...base, reason: "invalid_reading_missing_cost_usd" };
+    } else if (typeof reading.data.period === "string" && reading.data.period && reading.data.period !== period) {
+      out.cost = { ...base, reason: `period_mismatch:${reading.data.period}` };
+    } else {
+      const value = reading.data.cost_usd;
+      const breached = value > threshold;
+      out.cost = { ...base, value, state: breached ? "breached" : "ok" };
+    }
+  }
+  return out;
 }
 
 function noDataReadings(reason) {
@@ -175,6 +275,7 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
       display_name: row.display_name,
       owner: row.owner,
       endpoints: row.endpoints,
+      thresholds: row.thresholds ?? {},
       // Ownership boundary: the object stays with its owner; Wanxing holds
       // contract readings only (ADR-0005 borrowed-contract discipline).
       ownership: "owner-kept",
@@ -184,6 +285,7 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
       probed_at: reading?.probed_at ?? null,
       status,
       status_reason: reason,
+      threshold_status: evaluateThresholds(row.thresholds, readings),
       readings,
     };
   }
@@ -279,6 +381,9 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
         status: o.status,
         status_reason: o.status_reason,
         probed_at: o.probed_at,
+        thresholds: o.thresholds,
+        threshold_status: o.threshold_status,
+        readings: o.readings,
       })),
     };
   }

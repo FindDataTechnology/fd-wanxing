@@ -330,6 +330,7 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads/:id/settlements", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id/settlements/:settlementId", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements/${encodeURIComponent(req.params.settlementId)}`));
     app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
+    app.get("/api/fleet/v1/workloads/:id/rollout", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout`));
     app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
     // Runtime plane v6: listing review queue + catalog reads under the console gate.
@@ -407,6 +408,14 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v11: explicit activate / rollback to a non-retired version.
     app.post("/api/wanxing/v1/console/workloads/:id/versions/:version/activate", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions/${encodeURIComponent(req.params.version)}/activate`));
+    // Runtime plane v12: canary rollout start / promote / abort under the
+    // console gate; observer stays single validator/auditor/routing authority.
+    app.post("/api/wanxing/v1/console/workloads/:id/rollout", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout`));
+    app.post("/api/wanxing/v1/console/workloads/:id/rollout/promote", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout/promote`));
+    app.post("/api/wanxing/v1/console/workloads/:id/rollout/abort", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout/abort`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys", express.json({ limit: "8kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
@@ -479,6 +488,9 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost(() => "/api/fleet/v1/alert-silences"));
     app.post("/api/wanxing/v1/console/alert-silences/:id/cancel", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/alert-silences/${encodeURIComponent(req.params.id)}`, "DELETE"));
+    // Runtime plane v12: manual replay of a dead-letter / failed alert delivery.
+    app.post("/api/wanxing/v1/console/alert-deliveries/:id/replay", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-deliveries/${encodeURIComponent(req.params.id)}/replay`));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

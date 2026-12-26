@@ -22,15 +22,21 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
 
-export const ALERT_WEBHOOK_EVENTS = ["budget", "managed_infra", "workload_health", "sla_breach"];
+export const ALERT_WEBHOOK_EVENTS = ["budget", "managed_infra", "workload_health", "sla_breach", "managed_sla_breach", "managed_cost_threshold"];
 // Backward compatible default: existing callers that omit `events` keep the two
-// v9 sources; the new v10 quality signals are opt-in.
+// v9 sources; the v10/v12 quality/threshold signals are opt-in.
 export const ALERT_WEBHOOK_DEFAULT_EVENTS = ["budget", "managed_infra"];
 export const ALERT_WEBHOOK_DEFAULT_COOLDOWN_SECS = 300;
 export const ALERT_WEBHOOK_MAX_COOLDOWN_SECS = 86400;
 export const ALERT_WEBHOOK_MIN_COOLDOWN_SECS = 0;
 export const MANAGED_INFRA_ALERT_STATUSES = ["unhealthy", "unreachable"];
 export const WORKLOAD_HEALTH_ALERT_STATUSES = ["unhealthy", "unreachable"];
+// Runtime plane v12: failed deliveries retry with exponential backoff up to
+// max attempts, then become dead_letter and can be manually replayed.
+export const ALERT_DELIVERY_MAX_ATTEMPTS = 4;
+export const ALERT_RETRY_BASE_MS = 60_000;
+export const ALERT_RETRY_MAX_DELAY_MS = 3_600_000;
+export const ALERT_DELIVERY_STATES = ["delivered", "retrying", "dead_letter", "superseded"];
 // Runtime plane v11: maintenance windows that silence matching alerts at
 // dispatch time. Default one hour, bounded so an operator cannot forget a
 // permanent mute (max 7 days); rows are kept after expiry/cancel for audit.
@@ -180,10 +186,39 @@ export function createAlertNotifier({
   fetchImpl = null,
   now = Date.now,
   timeoutMs = 5000,
+  maxAttempts = ALERT_DELIVERY_MAX_ATTEMPTS,
+  retryBaseMs = ALERT_RETRY_BASE_MS,
   log = () => {},
 } = {}) {
   const doFetch = fetchImpl ?? globalThis.fetch;
   const sendTimeoutMs = Math.max(100, Number(timeoutMs) || 5000);
+  const retryMaxAttempts = Math.max(1, Math.min(10, Number(maxAttempts) || ALERT_DELIVERY_MAX_ATTEMPTS));
+  const retryDelayBaseMs = Math.max(0, Number.isFinite(Number(retryBaseMs)) ? Number(retryBaseMs) : ALERT_RETRY_BASE_MS);
+
+  function backoffMs(attempt) {
+    const n = Math.max(1, Number(attempt) || 1);
+    return Math.min(ALERT_RETRY_MAX_DELAY_MS, retryDelayBaseMs * (2 ** (n - 1)));
+  }
+
+  function deliveryView(row, t = now()) {
+    if (!row) return null;
+    const jobId = row.job_id || row.id;
+    let state = "dead_letter";
+    if (row.status === "delivered") state = "delivered";
+    else if (row.retry_state === "scheduled") state = "retrying";
+    else if (row.retry_state === "superseded") state = "superseded";
+    return {
+      ...row,
+      job_id: jobId,
+      attempt_number: Number(row.attempt_number ?? 1),
+      max_attempts: Number(row.max_attempts ?? retryMaxAttempts),
+      retry_state: row.retry_state ?? (row.status === "delivered" ? "delivered" : "dead_letter"),
+      state,
+      next_attempt_at: row.next_attempt_at == null ? null : Number(row.next_attempt_at),
+      dead_lettered_at: row.dead_lettered_at == null ? null : Number(row.dead_lettered_at),
+      replay_of: row.replay_of ?? null,
+    };
+  }
 
   function listWebhooks() {
     const webhooks = store.runtimeAlertWebhookList().map(webhookView);
@@ -334,16 +369,42 @@ export function createAlertNotifier({
     }
     const objects = managedInfra()?.objects ?? [];
     for (const o of objects) {
-      if (!MANAGED_INFRA_ALERT_STATUSES.includes(o.status)) continue;
-      out.push({
-        event: "managed_infra",
-        alert_key: `managed_infra:${o.id}:${o.status}`,
-        level: "warning",
-        alert: {
-          scope: "managed_infra", id: o.id, display_name: o.display_name, kind: o.kind, owner: o.owner,
-          status: o.status, status_reason: o.status_reason ?? null, probed_at: o.probed_at ?? null,
-        },
-      });
+      if (MANAGED_INFRA_ALERT_STATUSES.includes(o.status)) {
+        out.push({
+          event: "managed_infra",
+          alert_key: `managed_infra:${o.id}:${o.status}`,
+          level: "warning",
+          alert: {
+            scope: "managed_infra", id: o.id, display_name: o.display_name, kind: o.kind, owner: o.owner,
+            status: o.status, status_reason: o.status_reason ?? null, probed_at: o.probed_at ?? null,
+          },
+        });
+      }
+      // v12: thresholds only fire when declared AND evaluated against an ok
+      // reading (evaluateThresholds); undeclared/no_data never reaches here.
+      const ts = o.threshold_status;
+      if (ts?.sla?.state === "breached") {
+        out.push({
+          event: "managed_sla_breach",
+          alert_key: `managed_sla_breach:${o.id}`,
+          level: "warning",
+          alert: {
+            scope: "managed_sla_breach", id: o.id, display_name: o.display_name, kind: o.kind, owner: o.owner,
+            availability: ts.sla.value, threshold: ts.sla.threshold, probed_at: o.probed_at ?? null,
+          },
+        });
+      }
+      if (ts?.cost?.state === "breached") {
+        out.push({
+          event: "managed_cost_threshold",
+          alert_key: `managed_cost_threshold:${o.id}:${ts.cost.period}`,
+          level: "warning",
+          alert: {
+            scope: "managed_cost_threshold", id: o.id, display_name: o.display_name, kind: o.kind, owner: o.owner,
+            cost_usd: ts.cost.value, threshold_usd: ts.cost.threshold, period: ts.cost.period, probed_at: o.probed_at ?? null,
+          },
+        });
+      }
     }
     // v10 quality signals are projected from workload-plane.alertSignals():
     // only `online` workloads can alert (a paused workload is intentionally not
@@ -396,24 +457,40 @@ export function createAlertNotifier({
     return { alerts, silenced: raw.length - alerts.length };
   }
 
-  async function attemptSend(hook, { event, alert_key, level, alert }) {
+  async function attemptSend(hook, {
+    event, alert_key, level, alert,
+    jobId = null, attemptNumber = 1, maxAttempts: attemptCap = null,
+    payloadRaw = null, payloadObj = null, replayOf = null,
+  }) {
     const t = now();
-    const deliveryId = `wxad_${ulid()}`;
-    const payload = {
-      contract: "wanxing-runtime.v1",
-      id: deliveryId,
-      event,
-      alert_key,
-      level,
-      generated_at: t,
-      alert,
-    };
-    const raw = JSON.stringify(payload);
+    const job = jobId ? String(jobId) : `wxad_${ulid()}`;
+    const attempt = Math.max(1, Number(attemptNumber) || 1);
+    const cap = Math.max(1, Number(attemptCap) || retryMaxAttempts);
+    let payload = null;
+    let raw;
+    if (typeof payloadRaw === "string") {
+      raw = payloadRaw;
+      try { payload = JSON.parse(raw); } catch { payload = null; }
+    } else {
+      payload = payloadObj ?? {
+        contract: "wanxing-runtime.v1",
+        id: job,
+        event,
+        alert_key,
+        level,
+        generated_at: t,
+        alert,
+        ...(replayOf ? { replayed_from: replayOf } : {}),
+      };
+      raw = JSON.stringify(payload);
+    }
+    const rowId = attempt === 1 ? job : `wxad_${ulid()}`;
     const headers = {
       "content-type": "application/json",
       "user-agent": "wanxing-runtime-alerts/1",
       "x-wanxing-event": event,
-      "x-wanxing-delivery": deliveryId,
+      "x-wanxing-delivery": job,
+      "x-wanxing-attempt": String(attempt),
       "x-wanxing-timestamp": String(t),
       [SIGNATURE_HEADER]: signAlertPayload(hook.secret, raw),
     };
@@ -439,8 +516,21 @@ export function createAlertNotifier({
       error = msg.length > 200 ? `${msg.slice(0, 200)}…` : msg;
     }
     const durationMs = Math.max(0, Date.now() - startedAt);
+    let retryState = "delivered";
+    let nextAttemptAt = null;
+    let deadLetteredAt = null;
+    if (status !== "delivered") {
+      if (attempt < cap) {
+        retryState = "scheduled";
+        nextAttemptAt = t + backoffMs(attempt);
+      } else {
+        retryState = "dead_letter";
+        deadLetteredAt = t;
+      }
+    }
     const delivery = store.runtimeAlertDeliveryAdd({
-      id: deliveryId,
+      id: rowId,
+      job_id: job,
       webhook_id: hook.id,
       event,
       alert_key,
@@ -451,16 +541,66 @@ export function createAlertNotifier({
       attempted_at: t,
       duration_ms: durationMs,
       payload_json: raw,
+      attempt_number: attempt,
+      max_attempts: cap,
+      retry_state: retryState,
+      next_attempt_at: nextAttemptAt,
+      dead_lettered_at: deadLetteredAt,
+      replay_of: replayOf,
     });
     store.runtimeAlertWebhookTouch(hook.id, { lastAttemptAt: t, lastStatus: status, lastError: error });
-    return delivery;
+    return deliveryView(delivery, t);
   }
 
   async function dispatchAll() {
     const t = now();
-    const hooks = store.runtimeAlertWebhookList().filter((h) => h.enabled);
+    const allHooks = store.runtimeAlertWebhookList();
+    const hooks = allHooks.filter((h) => h.enabled);
+    const hookById = new Map(allHooks.map((h) => [h.id, h]));
+    const summary = {
+      generated_at: t, evaluated: 0, attempted: 0, delivered: 0, failed: 0, skipped: 0, silenced: 0,
+      retried: 0, retry_delivered: 0, retry_failed: 0, dead_lettered: 0,
+    };
+
+    // 1) Due retries first: a successful retry refreshes the webhook last
+    // attempt and therefore naturally suppresses a duplicate fresh alert in
+    // the same pass (cooldown from delivery).
+    const due = store.runtimeAlertDeliveryDueRetries(t);
+    for (const row of due) {
+      const hook = hookById.get(row.webhook_id);
+      if (!hook || !hook.enabled) {
+        store.runtimeAlertDeliveryMarkDeadLetter(row.id, { deadLetteredAt: t, error: "webhook_removed" });
+        summary.dead_lettered += 1;
+        continue;
+      }
+      if (!store.runtimeAlertDeliveryMarkRetryAttempted(row.id)) continue;
+      summary.retried += 1;
+      try {
+        const delivery = await attemptSend(hook, {
+          event: row.event,
+          alert_key: row.alert_key,
+          level: row.level,
+          jobId: row.job_id || row.id,
+          attemptNumber: Number(row.attempt_number || 1) + 1,
+          maxAttempts: row.max_attempts,
+          payloadRaw: row.payload ? JSON.stringify(row.payload) : null,
+          replayOf: row.replay_of ?? null,
+        });
+        if (delivery.status === "delivered") summary.retry_delivered += 1;
+        else {
+          summary.retry_failed += 1;
+          if (delivery.state === "dead_letter") summary.dead_lettered += 1;
+        }
+      } catch (e) {
+        summary.retry_failed += 1;
+        log(`alert webhook ${row.webhook_id} retry error: ${e?.message ?? e}`);
+      }
+    }
+
+    // 2) Fresh alert scan with cooldown + silences.
     const { alerts, silenced } = collectAlertsWithSilences(t);
-    const summary = { generated_at: t, evaluated: alerts.length, attempted: 0, delivered: 0, failed: 0, skipped: 0, silenced };
+    summary.evaluated = alerts.length;
+    summary.silenced = silenced;
     if (!hooks.length) return summary;
     for (const hook of hooks) {
       for (const a of alerts) {
@@ -474,7 +614,10 @@ export function createAlertNotifier({
         try {
           const delivery = await attemptSend(hook, a);
           if (delivery.status === "delivered") summary.delivered += 1;
-          else summary.failed += 1;
+          else {
+            summary.failed += 1;
+            if (delivery.state === "dead_letter") summary.dead_lettered += 1;
+          }
         } catch (e) {
           summary.failed += 1;
           log(`alert webhook ${hook.id} attempt error: ${e?.message ?? e}`);
@@ -502,14 +645,72 @@ export function createAlertNotifier({
     return { ok: true, status: 200, delivery };
   }
 
+  // v12: manually replay a dead-letter/failed delivery. A retry-pending or
+  // already-delivered row is rejected (never silent duplicate sends). Replay
+  // creates a new delivery job with a fresh id and re-signs the payload; the
+  // original alert content and webhook are reused and the new job records
+  // replay_of for traceability.
+  async function replayDelivery(id, { actor = "service" } = {}) {
+    const key = String(id || "").trim();
+    const raw = store.runtimeAlertDeliveryGet(key);
+    if (!raw) {
+      return { ok: false, status: 404, error: errorBody("ALERT_DELIVERY_NOT_FOUND", `unknown alert delivery: ${key}`) };
+    }
+    const row = deliveryView(raw, now());
+    if (row.status === "delivered" || row.state === "delivered") {
+      return { ok: false, status: 409, error: errorBody("ALERT_DELIVERY_NOT_REPLAYABLE", "delivered delivery cannot be replayed", { id: key, state: row.state }) };
+    }
+    if (row.retry_state === "scheduled" || row.state === "retrying") {
+      return { ok: false, status: 409, error: errorBody("ALERT_DELIVERY_RETRY_PENDING", "delivery is still scheduled for retry; dispatch or wait for the retry window", { id: key, state: row.state, next_attempt_at: row.next_attempt_at }) };
+    }
+    if (row.retry_state === "superseded" || row.state === "superseded") {
+      return { ok: false, status: 409, error: errorBody("ALERT_DELIVERY_NOT_REPLAYABLE", "superseded delivery attempt was replaced by a later retry; replay the latest dead-letter row for its job instead", { id: key, state: row.state, job_id: row.job_id }) };
+    }
+    const hook = store.runtimeAlertWebhookGet(row.webhook_id);
+    if (!hook || !hook.enabled) {
+      return { ok: false, status: 404, error: errorBody("ALERT_WEBHOOK_NOT_FOUND", `alert webhook no longer exists: ${row.webhook_id}`) };
+    }
+    let original = null;
+    try { original = JSON.parse(raw.payload_json || "null"); } catch { original = null; }
+    const originalJob = row.job_id || row.id;
+    const t = now();
+    const newJobId = `wxad_${ulid()}`;
+    const payloadObj = {
+      contract: "wanxing-runtime.v1",
+      id: newJobId,
+      event: row.event,
+      alert_key: row.alert_key,
+      level: row.level,
+      generated_at: t,
+      alert: original && typeof original === "object" ? original.alert : null,
+      replayed_from: originalJob,
+    };
+    const delivery = await attemptSend(hook, {
+      event: row.event,
+      alert_key: row.alert_key,
+      level: row.level,
+      jobId: newJobId,
+      attemptNumber: 1,
+      maxAttempts: row.max_attempts,
+      payloadObj,
+      replayOf: originalJob,
+    });
+    log(`alert delivery ${originalJob} replayed by ${String(actor || "service").slice(0, 200)} as ${newJobId}`);
+    return { ok: true, status: 200, replayed_from: originalJob, delivery };
+  }
+
   function deliveries({ limit = 50, webhookId = null } = {}) {
     const n = Math.max(1, Math.min(Number(limit) || 50, 500));
     const wid = webhookId ? String(webhookId).trim() : null;
-    return {
-      generated_at: now(),
-      deliveries: store.runtimeAlertDeliveries({ limit: n, webhookId: wid }),
-    };
+    const t = now();
+    const rows = store.runtimeAlertDeliveries({ limit: n, webhookId: wid }).map((r) => deliveryView(r, t));
+    const summary = { total: rows.length, delivered: 0, retrying: 0, dead_letter: 0, superseded: 0 };
+    for (const d of rows) summary[d.state] = (summary[d.state] ?? 0) + 1;
+    return { generated_at: t, summary, deliveries: rows };
   }
 
-  return { listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, deliveries, collectAlerts, listSilences, createSilence, cancelSilence };
+  return {
+    listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, replayDelivery, deliveries,
+    collectAlerts, listSilences, createSilence, cancelSilence,
+  };
 }

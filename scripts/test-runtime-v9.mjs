@@ -386,13 +386,17 @@ test("v9 alert webhooks: validation, secret-once, HMAC signature, budget + manag
     assert.ok(skipped.json.skipped >= 1);
     assert.equal(target.requests.length, beforeSkip);
 
-    // Advance past cooldown and recover target => signed delivery succeeds.
+    // Advance past the retry backoff and recover target => the due retry is the
+    // signed delivery that succeeds; because that delivery refreshes the
+    // webhook's last attempt, the fresh same-key scan is cooldown-skipped.
     clock.advance(301_000);
     target.setStatus(200);
     const deliveredDispatch = await call(h.base, "POST", "/api/fleet/v1/alert-webhooks/dispatch", {});
     assert.equal(deliveredDispatch.status, 200, deliveredDispatch.text);
-    assert.equal(deliveredDispatch.json.attempted, 1);
-    assert.equal(deliveredDispatch.json.delivered, 1);
+    assert.equal(deliveredDispatch.json.retried, 1);
+    assert.equal(deliveredDispatch.json.retry_delivered, 1);
+    assert.equal(deliveredDispatch.json.attempted, 0);
+    assert.ok(deliveredDispatch.json.skipped >= 1);
     const okReq = target.requests.at(-1);
     assert.equal(okReq.headers["x-wanxing-event"], "budget");
     assert.equal(okReq.headers["x-wanxing-signature"], signAlertPayload(hookA.secret, okReq.raw));

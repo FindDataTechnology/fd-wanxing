@@ -1348,3 +1348,43 @@ test("runtime plane v11: OpsView exposes version activate, alert silence mainten
     assert.ok(src.includes(needle), `OpsView missing v11 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v12: alert delivery retry/replay, canary rollout, managed thresholds ──
+test("runtime plane v12: OpsView exposes delivery retry/replay states, canary rollout controls and managed threshold markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "alert-delivery-state-",
+    "alert-delivery-replay-",
+    "replayAlertDelivery",
+    "重试中",
+    "死信",
+    "手动重放",
+    "alert-webhook-event-managed-sla-breach",
+    "alert-webhook-event-managed-cost-threshold",
+    "managed_sla_breach",
+    "managed_cost_threshold",
+    "workload-rollout-panel-",
+    "workload-rollout-candidate-",
+    "workload-rollout-weight-",
+    "workload-rollout-reason-",
+    "workload-rollout-start-",
+    "workload-rollout-promote-",
+    "workload-rollout-abort-",
+    "workload-rollout-history-",
+    "startWorkloadRollout",
+    "promoteWorkloadRollout",
+    "abortWorkloadRollout",
+    "/rollout",
+    "X-Wanxing-Version",
+    "managed-infra-threshold-sla",
+    "managed-infra-threshold-cost",
+    "managed-infra-threshold-period",
+    "managed-infra-thresholds-",
+    "sla_min_availability",
+    "cost_max_usd",
+    "cost_period",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v12 surface marker: ${needle}`);
+  }
+});

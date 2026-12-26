@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wanxing.finddatatech.cloud/contracts/managed-infra.v1.json",
   "title": "Wanxing managed-infrastructure plane — declaration & reading contract",
-  "x-contract-rev": "3",
+  "x-contract-rev": "4",
   "x-ownership": "owner-kept",
-  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage、sla、cost 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。v9 起提供移除纳管（DELETE /api/fleet/v1/managed-infra/:id）：只删萬星侧声明与最近一次读数，对象本身继续由原主运行。v11 起 capacity/usage/sla/cost 均为独立只读端点（sla=可用性/SLO 读数，cost=成本读数），读数由对象自述、原样保存不重算。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
+  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage、sla、cost 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。v9 起提供移除纳管（DELETE /api/fleet/v1/managed-infra/:id）：只删萬星侧声明与最近一次读数，对象本身继续由原主运行。v11 起 capacity/usage/sla/cost 均为独立只读端点（sla=可用性/SLO 读数，cost=成本读数），读数由对象自述、原样保存不重算。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。 v12 起声明支持可选 thresholds：sla_min_availability (0,1] 仅对比 sla 读数 state=ok 的 availability；cost_max_usd>0 + cost_period day|month|total(默认 day) 仅对比 cost 读数 state=ok 的 cost_usd（若读数带 period 需一致）；未声明阈值或读数 no_data/invalid 绝不告警、不推断。",
   "$defs": {
     "httpUrl": {
       "type": "string",
@@ -73,6 +73,32 @@
               "$ref": "#/$defs/httpUrl"
             }
           }
+        },
+        "thresholds": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "v12 可选告警阈值声明；只与对应端点的 state=ok 读数比较，缺失/非法读数不评估。",
+          "properties": {
+            "sla_min_availability": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "description": "最低可用率；要求声明 endpoints.sla，读 sla.data.availability (0..1)，低于阈值触发 managed_sla_breach。"
+            },
+            "cost_max_usd": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "description": "成本上限 USD；要求声明 endpoints.cost，读 cost.data.cost_usd (>=0)，超过阈值触发 managed_cost_threshold。"
+            },
+            "cost_period": {
+              "enum": [
+                "day",
+                "month",
+                "total"
+              ],
+              "description": "成本周期，默认 day；需要 cost_max_usd；若 cost 读数包含 period 则必须一致。"
+            }
+          }
         }
       }
     },
@@ -124,7 +150,9 @@
         "ownership",
         "reads_only",
         "status",
-        "readings"
+        "readings",
+        "thresholds",
+        "threshold_status"
       ],
       "properties": {
         "id": {
@@ -199,6 +227,79 @@
             },
             "cost": {
               "$ref": "#/$defs/reading"
+            }
+          }
+        },
+        "thresholds": {
+          "type": "object",
+          "description": "声明的可选阈值（未声明为空对象）。"
+        },
+        "threshold_status": {
+          "type": "object",
+          "description": "阈值评估结果（纯函数、只读最近一次读数）。",
+          "properties": {
+            "sla": {
+              "type": "object",
+              "properties": {
+                "declared": {
+                  "type": "boolean"
+                },
+                "threshold": {
+                  "type": "number"
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "not_declared",
+                    "no_data",
+                    "ok",
+                    "breached"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            },
+            "cost": {
+              "type": "object",
+              "properties": {
+                "declared": {
+                  "type": "boolean"
+                },
+                "threshold": {
+                  "type": "number"
+                },
+                "period": {
+                  "enum": [
+                    "day",
+                    "month",
+                    "total"
+                  ]
+                },
+                "value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "not_declared",
+                    "no_data",
+                    "ok",
+                    "breached"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
             }
           }
         }

@@ -22,7 +22,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
-import { ALERT_WEBHOOK_EVENTS, ALERT_WEBHOOK_DEFAULT_EVENTS } from "./alert-webhooks.js";
+import { ALERT_WEBHOOK_EVENTS, ALERT_WEBHOOK_DEFAULT_EVENTS, WORKLOAD_HEALTH_ALERT_STATUSES } from "./alert-webhooks.js";
 
 export const RUNTIME_CONTRACT = "wanxing-runtime.v1";
 
@@ -37,6 +37,9 @@ export const WORKLOAD_KINDS = [
 
 export const WORKLOAD_STATUSES = ["online", "paused", "retired"];
 export const HEALTH_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
+export const ROLLOUT_STATUSES = ["active", "promoted", "aborted"];
+export const ROLLOUT_WEIGHT_MIN = 1;
+export const ROLLOUT_WEIGHT_MAX = 99;
 export const LEASE_STATUSES = ["active", "released", "expired"];
 export const INVOCATION_OUTCOMES = ["ok", "failed", "pending", "rejected"];
 
@@ -471,18 +474,27 @@ export function createWorkloadPlane({
         workload: [
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
-          "sla_target", "unit_price_usd", "active_version", "listing", "retirement",
+          "sla_target", "unit_price_usd", "active_version", "rollout", "listing", "retirement",
           "admission", "budget",
           "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
+        rollout: [
+          "id", "workload_id", "stable_version", "candidate_version", "weight_percent", "status", "active",
+          "reason", "started_at", "started_by", "ended_at", "ended_by", "end_reason", "auto_aborted",
+          "candidate_health", "candidate_sla_window", "routing",
+        ],
         key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
         tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
         alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error"],
-        alert_delivery: ["id", "webhook_id", "event", "alert_key", "level", "status", "http_status", "error", "attempted_at", "duration_ms", "payload"],
+        alert_delivery: [
+          "id", "webhook_id", "event", "alert_key", "level", "status", "state", "http_status", "error",
+          "attempted_at", "duration_ms", "payload", "job_id", "attempt_number", "max_attempts",
+          "retry_state", "next_attempt_at", "dead_lettered_at", "replay_of",
+        ],
         alert_silence: ["id", "event", "target", "reason", "created_at", "created_by", "expires_at", "cancelled_at", "cancelled_by", "state", "active"],
       },
       alerts: {
@@ -491,8 +503,17 @@ export function createWorkloadPlane({
         test_event: "test",
         signature_header: "x-wanxing-signature",
         signature_scheme: "sha256=<hex hmac-sha256 of the exact raw request body>",
-        headers: ["x-wanxing-signature", "x-wanxing-timestamp", "x-wanxing-event", "x-wanxing-delivery"],
+        headers: ["x-wanxing-signature", "x-wanxing-timestamp", "x-wanxing-event", "x-wanxing-delivery", "x-wanxing-attempt"],
         cooldown_key: "per webhook + alert_key + level; escalation has a new key and is not suppressed",
+        retry: {
+          max_attempts: 4,
+          base_backoff_ms: 60000,
+          backoff: "exponential (base * 2^(attempt-1), capped at 3600000ms)",
+          states: ["delivered", "retrying", "dead_letter"],
+          dead_letter: "failed attempts at max_attempts become dead_letter and are kept for replay",
+          replay_endpoint: "POST /api/fleet/v1/alert-deliveries/:id/replay",
+          replay_semantics: "dead_letter/failed deliveries only; delivered or still-retrying deliveries are rejected 409; replay creates a new job with replay_of and re-signs the payload",
+        },
         silences: {
           endpoint: "/api/fleet/v1/alert-silences",
           default_duration_secs: 3600,
@@ -501,12 +522,25 @@ export function createWorkloadPlane({
           matching: "active silence (uncancelled, expires_at > now) skips matching alerts at dispatch time; event omitted = all events; target omitted = all targets, otherwise exact match against alert_key, any alert_key colon segment, or alert payload id/tenant/scope; test deliveries bypass silences; expired/cancelled rows are kept",
         },
       },
+      rollout: {
+        read_endpoint: "GET /api/fleet/v1/workloads/:id/rollout",
+        start_endpoint: "POST /api/fleet/v1/workloads/:id/rollout",
+        promote_endpoint: "POST /api/fleet/v1/workloads/:id/rollout/promote",
+        abort_endpoint: "POST /api/fleet/v1/workloads/:id/rollout/abort",
+        weight_percent: [1, 99],
+        routing: "unpinned entry calls without x-wanxing-version are split by deterministic sha256(workload_id:tenant:holder) bucket < weight_percent to candidate; responses carry X-Wanxing-Version and X-Wanxing-Rollout",
+        auto_abort: "candidate health unhealthy/unreachable on probe, or candidate-only 24h SLA below workload sla_target with at least one accepted call; audited actor=system",
+        audit_actions: ["rollout_started", "rollout_promoted", "rollout_aborted"],
+      },
       status: {
         workload: WORKLOAD_STATUSES,
         health: HEALTH_STATUSES,
         lease: LEASE_STATUSES,
         invocation: INVOCATION_OUTCOMES,
         version: VERSION_STATUSES,
+        rollout: ROLLOUT_STATUSES,
+        alert_delivery: ["delivered", "retrying", "dead_letter", "superseded"],
+        alert_delivery_attempt: ["delivered", "failed"],
         listing: LISTING_STATUSES,
         caller_kind: CALLER_KINDS,
         actions: WORKLOAD_ACTIONS,
@@ -521,14 +555,17 @@ export function createWorkloadPlane({
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
-        "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED",
+        "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED", "VERSION_IN_ROLLOUT",
+        "INVALID_ROLLOUT", "ROLLOUT_ACTIVE", "ROLLOUT_NOT_ACTIVE", "ROLLOUT_SAME_VERSION",
         "INVALID_KEY_REQUEST", "KEY_NOT_FOUND",
         "INVALID_LISTING_REQUEST", "INVALID_LISTING_REVIEW", "INVALID_LISTING_STATE",
         "CATALOG_WORKLOAD_NOT_FOUND", "INVALID_RETIREMENT",
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
         "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
         "TENANT_BUDGET_EXCEEDED", "KEY_SCOPE_DENIED",
-        "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "INVALID_ALERT_SILENCE", "ALERT_SILENCE_NOT_FOUND", "MANAGED_INFRA_NOT_FOUND",
+        "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "INVALID_ALERT_SILENCE", "ALERT_SILENCE_NOT_FOUND",
+        "ALERT_DELIVERY_NOT_FOUND", "ALERT_DELIVERY_NOT_REPLAYABLE", "ALERT_DELIVERY_RETRY_PENDING",
+        "MANAGED_INFRA_NOT_FOUND",
       ],
       generated_at: now(),
     };
@@ -744,6 +781,10 @@ export function createWorkloadPlane({
       },
       sla_target: row.sla_target,
       unit_price_usd: row.unit_price_usd,
+      rollout: (() => {
+        const ar = store.runtimeWorkloadRolloutActive(row.id);
+        return ar ? rolloutView(row, ar, t) : null;
+      })(),
       admission: admissionView(row.id),
       budget: budgetView(row, t),
       listing: listingOf(row),
@@ -856,6 +897,265 @@ export function createWorkloadPlane({
     return row.active_version || "v1";
   }
 
+  // ── Runtime plane v12: canary rollout helpers ────────────────────────────
+  // Deterministic tenant/holder bucket in [0, 100): the same tenant+holder
+  // always maps to the same version for the life of a rollout.
+  function rolloutBucket(workloadId, tenant, holder) {
+    const digest = createHash("sha256").update(`${workloadId}:${tenant || ""}:${holder || ""}`).digest();
+    return (digest.readUInt32BE(0) / 0x100000000) * 100;
+  }
+
+  function candidateSlaWindow(row, candidateVersion, t) {
+    const windowMs = 24 * 3600_000;
+    const win = store.runtimeInvocationWindowByVersion(t - windowMs).get(`${row.id}\u0000${candidateVersion}`) || {
+      ok: 0, failed: 0, calls: 0, availability: null,
+      latency: { samples: 0, p50_ms: null, p95_ms: null, max_ms: null },
+    };
+    return {
+      window_hours: 24,
+      window_start: t - windowMs,
+      window_end: t,
+      calls: Number(win.calls ?? (win.ok + win.failed)) || 0,
+      ok: Number(win.ok) || 0,
+      failed: Number(win.failed) || 0,
+      availability: win.availability ?? null,
+      latency_ms: win.latency ?? { samples: 0, p50_ms: null, p95_ms: null, max_ms: null },
+      target: row.sla_target,
+    };
+  }
+
+  function rolloutView(row, r, t = now()) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      workload_id: r.workload_id,
+      stable_version: r.stable_version,
+      candidate_version: r.candidate_version,
+      weight_percent: Number(r.weight_percent),
+      status: r.status,
+      active: r.status === "active",
+      reason: r.reason ?? "",
+      started_at: Number(r.started_at),
+      started_by: r.started_by ?? "",
+      ended_at: r.ended_at == null ? null : Number(r.ended_at),
+      ended_by: r.ended_by ?? null,
+      end_reason: r.end_reason ?? null,
+      auto_aborted: Boolean(r.auto_aborted),
+      candidate_health: {
+        status: r.candidate_health_status || "no_data",
+        reason: r.candidate_health_reason ?? null,
+        probed_at: r.candidate_health_probed_at == null ? null : Number(r.candidate_health_probed_at),
+      },
+      candidate_sla_window: candidateSlaWindow(row, r.candidate_version, t),
+      routing: "deterministic hash of workload id + tenant + holder; pinned keys and explicit x-wanxing-version bypass canary",
+    };
+  }
+
+  function listRollout(workloadId) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const t = now();
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    const rows = store.runtimeWorkloadRolloutList(workloadId, 20);
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        workload_id: workloadId,
+        active_version: activeVersionOf(row),
+        active_rollout: active ? rolloutView(row, active, t) : null,
+        rollouts: rows.map((r) => rolloutView(row, r, t)),
+      },
+    };
+  }
+
+  function startRollout(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot start a rollout") };
+    }
+    if (row.status !== "online") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_PAUSED", `workload is ${row.status}; resume it before starting a rollout`) };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ROLLOUT", "rollout body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (!["candidate_version", "weight_percent", "reason"].includes(k)) errors.push(`unsupported field "${k}"`);
+    }
+    const candidate = typeof input.candidate_version === "string" ? input.candidate_version.trim() : "";
+    if (!VERSION_RE.test(candidate)) errors.push("candidate_version must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$");
+    const weightRaw = input.weight_percent;
+    const weight = typeof weightRaw === "boolean" || weightRaw === null || weightRaw === "" || weightRaw === undefined ? NaN : Number(weightRaw);
+    if (!Number.isInteger(weight) || weight < ROLLOUT_WEIGHT_MIN || weight > ROLLOUT_WEIGHT_MAX) {
+      errors.push(`weight_percent must be an integer ${ROLLOUT_WEIGHT_MIN}..${ROLLOUT_WEIGHT_MAX}`);
+    }
+    let reason = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string" || input.reason.length > 500 || /[\u0000-\u001f]/.test(input.reason)) {
+        errors.push("reason must be a single-line string (<=500)");
+      } else {
+        reason = input.reason.trim();
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ROLLOUT", "rollout request rejected", { details: errors }) };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    ensureBaselineVersion(row, t);
+    const stable = activeVersionOf(row);
+    const ver = store.runtimeWorkloadVersionGet(workloadId, candidate);
+    if (!ver) return { ok: false, status: 404, error: errorBody("VERSION_NOT_FOUND", `unknown version: ${candidate}`, { version: candidate }) };
+    if (ver.status === "retired" || ver.retired_at != null) {
+      return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `version ${candidate} is retired; publish a new version tag`, { version: candidate }) };
+    }
+    if (candidate === stable) {
+      return { ok: false, status: 409, error: errorBody("ROLLOUT_SAME_VERSION", `candidate version ${candidate} is already the active stable version`, { version: candidate }) };
+    }
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    if (active) {
+      return { ok: false, status: 409, error: errorBody("ROLLOUT_ACTIVE", `workload already has an active rollout ${active.id}; promote or abort it first`, { rollout_id: active.id }) };
+    }
+    const rollout = store.runtimeWorkloadRolloutAdd({
+      id: `wxro_${ulid()}`,
+      workload_id: workloadId,
+      stable_version: stable,
+      candidate_version: candidate,
+      weight_percent: weight,
+      status: "active",
+      reason,
+      started_at: t,
+      started_by: actorStr,
+      ended_at: null,
+      ended_by: null,
+      end_reason: null,
+      auto_aborted: false,
+      candidate_health_status: "no_data",
+      candidate_health_reason: null,
+      candidate_health_probed_at: null,
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_started", actor: actorStr,
+      reason: `started rollout ${rollout.id}: candidate ${candidate} at ${weight}% against stable ${stable}${reason ? ` — ${reason}` : ""}`,
+      at: t,
+    });
+    const fresh = store.runtimeWorkloadGet(workloadId);
+    return {
+      ok: true, status: 201, changed: true,
+      rollout: rolloutView(fresh, rollout, t),
+      workload: viewOf(fresh, { events: true }),
+    };
+  }
+
+  function promoteRollout(workloadId, { actor = "service", reason = null } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot promote a rollout") };
+    }
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    if (!active) return { ok: false, status: 409, error: errorBody("ROLLOUT_NOT_ACTIVE", "workload has no active rollout to promote") };
+    const ver = store.runtimeWorkloadVersionGet(workloadId, active.candidate_version);
+    if (!ver) return { ok: false, status: 404, error: errorBody("VERSION_NOT_FOUND", `unknown version: ${active.candidate_version}`, { version: active.candidate_version }) };
+    if (ver.status === "retired" || ver.retired_at != null) {
+      return { ok: false, status: 409, error: errorBody("VERSION_RETIRED", `candidate version ${active.candidate_version} is retired`, { version: active.candidate_version }) };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    const cleanReason = reason == null ? null : String(reason).trim().slice(0, 500) || null;
+    const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
+      version: active.candidate_version,
+      entryUrl: ver.entry_url,
+      requirements: ver.requirements,
+      nowMs: t,
+    });
+    const ended = store.runtimeWorkloadRolloutEnd(active.id, {
+      status: "promoted", endedAt: t, endedBy: actorStr,
+      endReason: cleanReason || `promoted candidate ${active.candidate_version}`,
+      autoAborted: false,
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_promoted", actor: actorStr,
+      reason: `promoted version ${active.candidate_version} from rollout ${active.id} (stable was ${active.stable_version}, weight ${active.weight_percent}%)${cleanReason ? ` — ${cleanReason}` : ""}`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      previous_version: active.stable_version,
+      active_version: active.candidate_version,
+      rollout: rolloutView(updated, ended, t),
+      workload: viewOf(updated, { events: true }),
+    };
+  }
+
+  function abortRollout(workloadId, { actor = "service", reason = null, auto = false } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    if (!active) return { ok: false, status: 409, error: errorBody("ROLLOUT_NOT_ACTIVE", "workload has no active rollout to abort") };
+    const t = now();
+    const actorStr = auto ? "system" : String(actor || "service").slice(0, 200);
+    const cleanReason = reason == null ? null : String(reason).trim().slice(0, 500) || null;
+    const endReason = cleanReason || (auto ? "auto-aborted" : "aborted by operator");
+    const ended = store.runtimeWorkloadRolloutEnd(active.id, {
+      status: "aborted", endedAt: t, endedBy: actorStr, endReason, autoAborted: Boolean(auto),
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_aborted", actor: actorStr,
+      reason: `${auto ? "auto-aborted" : "aborted"} rollout ${active.id}: ${endReason} (candidate ${active.candidate_version} remains behind stable ${active.stable_version})`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      rollout: rolloutView(row, ended, t),
+      workload: viewOf(row, { events: true }),
+    };
+  }
+
+  // v12 auto-rollback: evaluate candidate health + candidate-specific 24h SLA
+  // against the workload's declared sla_target. No threshold / no accepted
+  // candidate calls => no SLA decision (never inferred); health only aborts on
+  // explicit unhealthy/unreachable probe results.
+  function evaluateRollout(workloadId, { source = "system" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { aborted: false, reason: null, rollout: null };
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    if (!active) return { aborted: false, reason: null, rollout: null };
+    let abortReason = null;
+    if (row.status === "retired") {
+      abortReason = "workload retired";
+    } else {
+      const ver = store.runtimeWorkloadVersionGet(workloadId, active.candidate_version);
+      if (!ver || ver.status === "retired" || ver.retired_at != null) {
+        abortReason = `candidate version ${active.candidate_version} is no longer available`;
+      } else if (WORKLOAD_HEALTH_ALERT_STATUSES.includes(active.candidate_health_status)) {
+        abortReason = `candidate health ${active.candidate_health_status}${active.candidate_health_reason ? `: ${active.candidate_health_reason}` : ""}`;
+      } else if (typeof row.sla_target === "number" && Number.isFinite(row.sla_target)) {
+        const sla = candidateSlaWindow(row, active.candidate_version, now());
+        if (sla.calls > 0 && sla.availability != null && sla.availability < row.sla_target) {
+          abortReason = `candidate 24h SLA ${sla.availability} below target ${row.sla_target} (${sla.ok}/${sla.calls} ok)`;
+        }
+      }
+    }
+    if (!abortReason) return { aborted: false, reason: null, rollout: rolloutView(row, active, now()) };
+    const res = abortRollout(workloadId, { actor: "system", reason: `auto (${source}): ${abortReason}`, auto: true });
+    if (!res.ok) return { aborted: false, reason: null, rollout: null };
+    log(`workload rollout auto-aborted for ${workloadId}: ${abortReason}`);
+    return { aborted: true, reason: abortReason, rollout: res.rollout };
+  }
+
+  function maybeEvaluateRollout(workloadId, source) {
+    try {
+      return evaluateRollout(workloadId, { source });
+    } catch (e) {
+      log(`workload rollout evaluation failed for ${workloadId}: ${e?.message ?? e}`);
+      return null;
+    }
+  }
+
   function versionView(row, ver, pinnedCount = 0) {
     return {
       workload_id: row.id,
@@ -890,11 +1190,13 @@ export function createWorkloadPlane({
         pinCounts.set(k.pinned_version, (pinCounts.get(k.pinned_version) ?? 0) + 1);
       }
     }
+    const activeRollout = store.runtimeWorkloadRolloutActive(workloadId);
     return {
       ok: true, status: 200,
       body: {
         workload_id: workloadId,
         active_version: active,
+        rollout: activeRollout ? rolloutView(row, activeRollout, now()) : null,
         versions: rows.map((v) => versionView(row, v, pinCounts.get(v.version) ?? 0)),
       },
     };
@@ -925,6 +1227,13 @@ export function createWorkloadPlane({
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
     if (row.status === "retired") {
       return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot publish versions") };
+    }
+    const blockingRollout = store.runtimeWorkloadRolloutActive(workloadId);
+    if (blockingRollout) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("ROLLOUT_ACTIVE", `workload has an active rollout ${blockingRollout.id}; promote or abort it before publishing versions`, { rollout_id: blockingRollout.id }),
+      };
     }
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       return { ok: false, status: 400, error: errorBody("INVALID_VERSION", "version body must be an object") };
@@ -1002,6 +1311,15 @@ export function createWorkloadPlane({
     if (v === activeVersionOf(row)) {
       return { ok: false, status: 409, error: errorBody("VERSION_ACTIVE", `version ${v} is the active version; publish another version before retiring it`, { version: v }) };
     }
+    const activeRollout = store.runtimeWorkloadRolloutActive(workloadId);
+    if (activeRollout && activeRollout.candidate_version === v) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("VERSION_IN_ROLLOUT", `version ${v} is the active rollout candidate; promote or abort the rollout before retiring it`, {
+          version: v, rollout_id: activeRollout.id,
+        }),
+      };
+    }
     const pinned = store.runtimeWorkloadKeysPinned(workloadId, v);
     if (pinned.length) {
       return {
@@ -1050,6 +1368,13 @@ export function createWorkloadPlane({
         ok: true, status: 200, changed: false,
         previous_version: activeNow, active_version: activeNow,
         version: versionView(row, ver, pins), workload: viewOf(row, { events: true }),
+      };
+    }
+    const blockingRollout = store.runtimeWorkloadRolloutActive(workloadId);
+    if (blockingRollout) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("ROLLOUT_ACTIVE", `workload has an active rollout ${blockingRollout.id}; promote or abort it before activating another version`, { rollout_id: blockingRollout.id }),
       };
     }
     const updated = store.runtimeWorkloadSetActiveVersion(workloadId, {
@@ -2798,11 +3123,24 @@ export function createWorkloadPlane({
     const callerKind = isKey ? "workload-key" : "platform";
     const keyId = isKey ? credential.keyId ?? null : null;
     const requestedVersion = credential.pinnedVersion || headerVersion || null;
+    // v12 canary routing: only unpinned / unversioned entry calls participate;
+    // stable hash on tenant+holder keeps a caller on one version per rollout.
+    let routedVersion = requestedVersion;
+    let rolloutMarker = null;
+    if (row.status === "online" && !routedVersion) {
+      const activeRollout = store.runtimeWorkloadRolloutActive(workloadId);
+      if (activeRollout && activeRollout.stable_version === activeVersionOf(row)) {
+        const bucket = rolloutBucket(workloadId, tenant || row.tenant, holder || caller);
+        const chooseCandidate = bucket < Number(activeRollout.weight_percent);
+        if (chooseCandidate) routedVersion = activeRollout.candidate_version;
+        rolloutMarker = { id: activeRollout.id, selected: chooseCandidate ? "candidate" : "stable", bucket };
+      }
+    }
     const scopeDenied = isKey ? keyScopeDenied(credential, req) : null;
     if (scopeDenied) {
       recordRejected({
         workloadId, tenant: tenant || row.tenant, caller, callerKind, keyId,
-        version: requestedVersion || row.active_version || "v1",
+        version: routedVersion || row.active_version || "v1",
         method: req.method, path: req.originalUrl,
         httpStatus: scopeDenied.status, errorCode: scopeDenied.error.error.code,
       });
@@ -2810,11 +3148,11 @@ export function createWorkloadPlane({
     }
     let versionSpec;
     if (row.status === "online") {
-      versionSpec = resolveVersionSpec(row, requestedVersion);
+      versionSpec = resolveVersionSpec(row, routedVersion);
       if (!versionSpec.ok) {
         recordRejected({
           workloadId, tenant: tenant || row.tenant, caller, callerKind, keyId,
-          version: requestedVersion || "", method: req.method, path: req.originalUrl,
+          version: routedVersion || "", method: req.method, path: req.originalUrl,
           httpStatus: versionSpec.status, errorCode: versionSpec.error.error.code,
         });
         return res.status(versionSpec.status).json(versionSpec.error);
@@ -2822,7 +3160,7 @@ export function createWorkloadPlane({
     } else {
       versionSpec = {
         ok: true,
-        version: requestedVersion || row.active_version || "v1",
+        version: routedVersion || row.active_version || "v1",
         entry_url: row.entry_url,
         requirements: row.requirements,
       };
@@ -2856,6 +3194,10 @@ export function createWorkloadPlane({
     headers["x-wanxing-version"] = versionSpec.version;
     headers["x-wanxing-lease-id"] = lease.lease_id;
     headers["x-wanxing-tenant"] = lease.tenant;
+    if (rolloutMarker) {
+      headers["x-wanxing-rollout"] = rolloutMarker.selected;
+      headers["x-wanxing-rollout-id"] = rolloutMarker.id;
+    }
 
     let body;
     if (req.method !== "GET" && req.method !== "HEAD" && req.body !== undefined) {
@@ -2881,6 +3223,7 @@ export function createWorkloadPlane({
         errorCode: okStatus ? null : `http_${up.status}`,
         startedAt,
       });
+      maybeEvaluateRollout(workloadId, "entry");
       res.status(up.status);
       const ct = up.headers.get("content-type");
       if (ct) res.type(ct);
@@ -2888,6 +3231,10 @@ export function createWorkloadPlane({
       res.set("X-Wanxing-Version", versionSpec.version);
       res.set("X-Wanxing-Lease-Id", lease.lease_id);
       res.set("X-Wanxing-Invocation-Id", invocationId);
+      if (rolloutMarker) {
+        res.set("X-Wanxing-Rollout", rolloutMarker.selected);
+        res.set("X-Wanxing-Rollout-Id", rolloutMarker.id);
+      }
       if (req.method === "HEAD") return res.end();
       return res.send(buf);
     } catch (e) {
@@ -2900,26 +3247,30 @@ export function createWorkloadPlane({
         errorCode: code,
         startedAt,
       });
+      maybeEvaluateRollout(workloadId, "entry");
       if (isTimeout) return res.status(504).json(errorBody(code, "upstream timed out before the declared timeout_ms"));
       return res.status(502).json(errorBody(code, String(e?.message ?? e).slice(0, 300)));
     }
   }
 
-  async function probeWorkload(id) {
-    const row = store.runtimeWorkloadGet(id);
-    if (!row) return null;
-    const url = resolveHealthUrl(row);
-    if (!url) {
-      store.runtimeWorkloadSetHealth(id, now(), "no_data", "health_endpoint_not_declared");
-      return viewOf(store.runtimeWorkloadGet(id), { events: true });
+  function resolveHealthUrlFor(entryUrl, requirements) {
+    const declared = requirements?.health_url;
+    if (typeof declared !== "string" || !declared.trim()) return null;
+    if (declared.startsWith("/")) {
+      try { return new URL(declared, entryUrl).toString(); } catch { return null; }
     }
+    return declared;
+  }
+
+  async function probeHealthEndpoint(url, timeoutMs) {
+    if (!url) return { status: "no_data", reason: "health_endpoint_not_declared" };
     let status = "unknown";
     let reason = null;
     try {
       const r = await doFetch(url, {
         method: "GET",
         headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(Math.min(healthTimeout, Number(row.requirements?.timeout_ms) || healthTimeout)),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!r.ok) {
         status = "unreachable";
@@ -2947,7 +3298,35 @@ export function createWorkloadPlane({
       const msg = String(e?.message ?? e ?? "fetch_failed");
       reason = msg.length > 200 ? `${msg.slice(0, 200)}…` : msg;
     }
-    store.runtimeWorkloadSetHealth(id, now(), status, reason);
+    return { status, reason };
+  }
+
+  async function probeWorkload(id) {
+    const row = store.runtimeWorkloadGet(id);
+    if (!row) return null;
+    const stableUrl = resolveHealthUrlFor(row.entry_url, row.requirements);
+    const stable = await probeHealthEndpoint(
+      stableUrl,
+      Math.min(healthTimeout, Number(row.requirements?.timeout_ms) || healthTimeout),
+    );
+    store.runtimeWorkloadSetHealth(id, now(), stable.status, stable.reason);
+    const activeRollout = store.runtimeWorkloadRolloutActive(id);
+    if (activeRollout) {
+      const candVer = store.runtimeWorkloadVersionGet(id, activeRollout.candidate_version);
+      if (candVer) {
+        const candReq = candVer.requirements ?? row.requirements;
+        const candUrl = resolveHealthUrlFor(candVer.entry_url, candReq);
+        const cand = await probeHealthEndpoint(candUrl, Math.min(healthTimeout, Number(candReq?.timeout_ms) || healthTimeout));
+        store.runtimeWorkloadRolloutSetCandidateHealth(activeRollout.id, {
+          status: cand.status, reason: cand.reason, probedAt: now(),
+        });
+      } else {
+        store.runtimeWorkloadRolloutSetCandidateHealth(activeRollout.id, {
+          status: "no_data", reason: "candidate_version_missing", probedAt: now(),
+        });
+      }
+      maybeEvaluateRollout(id, "probe");
+    }
     return viewOf(store.runtimeWorkloadGet(id), { events: true });
   }
 
@@ -3009,6 +3388,11 @@ export function createWorkloadPlane({
     publishVersion,
     activateVersion,
     retireVersion,
+    listRollout,
+    startRollout,
+    promoteRollout,
+    abortRollout,
+    evaluateRollout,
     listKeys,
     createKey,
     revokeKey,
