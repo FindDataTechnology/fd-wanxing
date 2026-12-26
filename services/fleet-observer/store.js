@@ -1567,6 +1567,21 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadKeyGet(keyId);
     },
 
+    // Runtime plane v18: online update of a caller key's non-secret policy
+    // (label / permissions / expires_at / rate_limit_per_minute).
+    runtimeWorkloadKeyUpdate(workloadId, keyId, patch) {
+      db.prepare(`UPDATE runtime_workload_keys
+        SET label = ?, permissions_json = ?, expires_at = ?, rate_limit_per_minute = ?
+        WHERE workload_id = ? AND key_id = ? AND revoked_at IS NULL`).run(
+        patch.label,
+        JSON.stringify(patch.permissions ?? {}),
+        patch.expires_at == null ? null : Number(patch.expires_at),
+        patch.rate_limit_per_minute == null ? null : Number(patch.rate_limit_per_minute),
+        workloadId, keyId,
+      );
+      return this.runtimeWorkloadKeyGet(keyId);
+    },
+
     // Runtime plane v15: shorten a source key's expiry during a grace-period
     // rotation (never touches revoked_at; NULL clears expiry).
     runtimeWorkloadKeySetExpiresAt(workloadId, keyId, expiresAt) {
@@ -2062,6 +2077,15 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeLeaseGet(leaseId);
     },
 
+    // Runtime plane v18: all currently active leases of one workload, oldest
+    // first, with no pagination cap (bulk administrative reclaim must not miss
+    // leases beyond the list page ceiling).
+    runtimeLeaseActiveByWorkload(workloadId) {
+      return db.prepare(`SELECT * FROM runtime_leases
+        WHERE workload_id = ? AND status = 'active'
+        ORDER BY created_at ASC, lease_id ASC`).all(workloadId).map(mapLease);
+    },
+
     runtimeLeaseSweepExpired(nowMs) {
       const ts = Number(nowMs);
       const res = db.prepare(`UPDATE runtime_leases
@@ -2251,9 +2275,9 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
-    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null, since = null, until = null } = {}) {
+    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null, since = null, until = null, maxLimit = 500 } = {}) {
       const { where, args } = invocationWhere(workloadId, { outcome, tenant, since, until });
-      const n = Math.max(1, Math.min(Number(limit) || 50, 500));
+      const n = Math.max(1, Math.min(Number(limit) || 50, Number(maxLimit) || 500));
       const rows = db.prepare(`SELECT i.*, l.holder AS holder
         FROM runtime_invocations i
         LEFT JOIN runtime_leases l ON l.lease_id = i.lease_id

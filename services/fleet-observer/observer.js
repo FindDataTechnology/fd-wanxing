@@ -1506,6 +1506,20 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v18: CSV export of one workload's invocation trace with the
+  // same filters as GET /invocations and a larger row ceiling (default 1000, max 5000).
+  app.get("/api/fleet/v1/workloads/:id/invocations/export", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.exportInvocationsCsv(req.params.id, req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.set("X-Wanxing-Invocations-Total", String(result.total));
+    res.set("X-Wanxing-Invocations-Shown", String(result.shown));
+    res.set("X-Wanxing-Invocations-Limit", String(result.limit));
+    res.send(result.csv);
+  });
+
   // Runtime plane v5: SLA readout (explicit window) + settlements + disputes.
   app.get("/api/fleet/v1/workloads/:id/sla", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
@@ -1826,6 +1840,14 @@ export function createObserver({
     });
   });
 
+  // Runtime plane v18: online update of a caller key's non-secret policy.
+  app.patch("/api/fleet/v1/workloads/:id/keys/:keyId", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.updateKey(req.params.id, req.params.keyId, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ workload_id: req.params.id, changed: result.changed, key: result.key });
+  });
+
   app.get("/api/fleet/v1/workloads/:id", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const obj = workloadPlane.get(req.params.id);
@@ -1892,6 +1914,18 @@ export function createObserver({
     const result = workloadPlane.reclaimLease(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json({ lease: result.lease, workload: result.workload });
+  });
+
+  // Runtime plane v18: reclaim every active lease of one workload at once.
+  app.post("/api/fleet/v1/workloads/:id/leases/reclaim", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.bulkReclaimLeases(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: result.workload_id, changed: result.changed,
+      reclaimed_count: result.reclaimed_count, lease_ids: result.lease_ids,
+      leases: result.leases, workload: result.workload,
+    });
   });
 
   app.get("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {

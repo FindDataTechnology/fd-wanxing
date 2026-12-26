@@ -1591,3 +1591,48 @@ test("runtime plane v17: OpsView exposes SLA target adjust form, active lease re
     assert.ok(src.includes(needle), `OpsView.jsx should contain v17 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v18: caller-key policy edit + bulk lease reclaim + invocation CSV export ──
+test("runtime plane v18: OpsView exposes caller-key policy edit row, bulk active-lease reclaim form and invocation CSV export button", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "runtime-leases-bulk-form",
+    "runtime-leases-bulk-workload",
+    "runtime-leases-bulk-reason",
+    "runtime-leases-bulk-reclaim",
+    "runtime-leases-bulk-msg",
+    "bulkReclaimLeases",
+    "/leases/reclaim",
+    "批量回收该负载全部活跃租约",
+    "lease_reclaimed",
+    "[bulk]",
+    "workload-key-edit-open-",
+    "workload-key-edit-row-",
+    "workload-key-edit-label-",
+    "workload-key-edit-methods-",
+    "workload-key-edit-prefixes-",
+    "workload-key-edit-rate-",
+    "workload-key-edit-expires-",
+    "workload-key-edit-save-",
+    "workload-key-edit-cancel-",
+    "openWorkloadKeyEdit",
+    "saveWorkloadKeyEdit",
+    "closeWorkloadKeyEdit",
+    "/keys/",
+    "/update",
+    "key_updated",
+    "KEY_NOT_ACTIVE",
+    "保存策略",
+    "不可改",
+    "workload-trace-export-",
+    "workload-trace-export-error-",
+    "exportWorkloadTraceCsv",
+    "/invocations/export",
+    "导出轨迹 CSV",
+    "traceExportBusy",
+    "traceExportErr",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v18 marker: ${needle}`);
+  }
+});

@@ -426,6 +426,9 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v14: caller key rotation under the console gate.
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/rotate`));
+    // Runtime plane v18: online update of a caller key's non-secret policy.
+    app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/update", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}`, "PATCH"));
     // Runtime plane v5: settlement statement generation and per-invocation
     // dispute marking under the console gate.
     app.post("/api/wanxing/v1/console/workloads/:id/settlements", express.json({ limit: "8kb" }),
@@ -457,6 +460,9 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v17: administrative reclaim of an active lease.
     app.post("/api/wanxing/v1/console/leases/:id/reclaim", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/leases/${encodeURIComponent(req.params.id)}/reclaim`));
+    // Runtime plane v18: bulk reclaim every active lease of one workload.
+    app.post("/api/wanxing/v1/console/workloads/:id/leases/reclaim", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/leases/reclaim`));
     // Runtime plane v15: planned maintenance windows (schedule / cancel).
     app.post("/api/wanxing/v1/console/workloads/:id/maintenance", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance`));
@@ -497,6 +503,26 @@ export function registerConsoleRoutes(app, {
       res.status(r.status);
       res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
       for (const h of ["content-disposition", "x-wanxing-audit-total", "x-wanxing-audit-shown", "x-wanxing-audit-limit"]) {
+        const v = r.headers.get(h);
+        if (v) res.set(h, v);
+      }
+      return res.send(body);
+    });
+    // Runtime plane v18: invocation trace CSV export through the console gate;
+    // pass filename/count headers through verbatim and keep the BOM bytes intact.
+    app.get("/api/wanxing/v1/console/workloads/:id/invocations/export", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations/export${new URL(req.originalUrl, "http://local").search}`);
+      } catch (e) {
+        const status = Number.isInteger(e?.status) ? e.status : 502;
+        return res.status(status === 503 ? 503 : 502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.status(r.status);
+      res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
+      for (const h of ["content-disposition", "x-wanxing-invocations-total", "x-wanxing-invocations-shown", "x-wanxing-invocations-limit"]) {
         const v = r.headers.get(h);
         if (v) res.set(h, v);
       }

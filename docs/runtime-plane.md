@@ -396,6 +396,26 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 响应：`Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-audit-<ms>.csv"`，列固定为 `id,at,workload_id,action,actor,reason`（`at` 为 ISO-8601），带 UTF-8 BOM 与 RFC 4180 引号转义；以 `= + - @` 或 tab 开头的单元格前置单引号防止电子表格公式注入；响应头 `X-Wanxing-Audit-Total` / `X-Wanxing-Audit-Shown` / `X-Wanxing-Audit-Limit` 报告计数。
 - 契约新增 `audit_export` 段；控制台 `OpsView` 运行审计面板新增「导出 CSV」按钮（`audit-export`），经 console gate 下载当前审计 CSV。
 
+### 2.17 调用方凭据策略在线更新、工作负载批量回收活跃租约、调用轨迹 CSV 导出（v18）
+
+**调用方凭据策略在线更新（能力 `workloads`）**
+
+- 新端点 `PATCH /api/fleet/v1/workloads/:id/keys/:keyId`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/update`，以 PATCH 发往 observer，actor 归属 console 身份）。请求体至少包含一个字段，仅允许 `label` / `permissions` / `rate_limit_per_minute` / `expires_at`；未知字段或非法值 → `400 INVALID_KEY_REQUEST` + `details`；未知 workload → `404 WORKLOAD_NOT_FOUND`；未知 key 或属于其他 workload → `404 KEY_NOT_FOUND`；已退役 workload → `409 WORKLOAD_RETIRED`；已吊销或已过期 key → `409 KEY_NOT_ACTIVE`（error 带 `key_id / workload_id / status=revoked|expired`，不允许借更新复活）。
+- 语义：在线修改凭据的非密钥策略——`label`、`permissions`（`null` 或 `{}` 清空作用域）、`rate_limit_per_minute`（`null` 清空限速）、`expires_at`（未来 epoch-ms 或 `null` 清除有效期）；secret、tenant 与 pinned_version 不可改（要换请轮换或重新签发）。与当前策略相同返回 `200 {workload_id, changed:false, key}` 且不写审计；发生变化写审计 `key_updated`（reason 含 label/prefix 与变更摘要）并返回 `200 {workload_id, changed:true, key}`；新策略立即作用于入口鉴权、作用域、限速与过期判定。
+- 契约 `caller_keys.update_endpoint / console_update_endpoint` 与 `versions_and_credentials.update` 同步，`error_codes` 新增 `KEY_NOT_ACTIVE`；控制台 `OpsView` 凭据行新增「编辑」按钮与行内编辑表单（`workload-key-edit-open-*`、`-label-*`、`-methods-*`、`-prefixes-*`、`-rate-*`、`-expires-*`、`-save-*`、`-cancel-*`），提示立即生效、审计名与 `KEY_NOT_ACTIVE`。
+
+**工作负载批量回收活跃租约（能力 `leases`）**
+
+- 新端点 `POST /api/fleet/v1/workloads/:id/leases/reclaim`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/leases/reclaim`）。请求体可选且仅允许单行 `reason`（≤200 字符）；未知字段/非法值 → `400 INVALID_LEASE_RECLAIM` + `details`；未知 workload → `404 WORKLOAD_NOT_FOUND`；允许 retired / paused workload。无分页上限，取该 workload 全部 active 租约。
+- 语义：逐个把 active 租约置为 `reclaimed` 并写 `reclaimed_at / released_at`，立即释放并发与租户配额；每租约写一条 `lease_reclaimed` workload 审计（reason 形如 `reclaimed lease <id> (holder X, tenant Y) — note [bulk]`，actor 为 console/service）。返回 `{workload_id, changed, reclaimed_count, lease_ids, leases, workload}`；无活跃租约返回 `200 changed:false` 且不写审计。单条回收（§2.16）行为不变。
+- 契约 `lease_control` 段补 `bulk_reclaim_endpoint / console_bulk_reclaim_endpoint` 与 `bulk_reclaim_semantics`；控制台 `OpsView` 活跃租约面板新增批量回收表单（`runtime-leases-bulk-form`、`runtime-leases-bulk-workload`、`runtime-leases-bulk-reason`、`runtime-leases-bulk-reclaim`、`runtime-leases-bulk-msg`）。
+
+**调用轨迹 CSV 导出（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/workloads/:id/invocations/export?outcome=&tenant=&since=&until=&limit=`（控制台经 `GET /api/wanxing/v1/console/workloads/:id/invocations/export` 专用代理，保留 `content-type`、`content-disposition` 与计数头并逐字节透传 BOM）。过滤与校验同 `GET /workloads/:id/invocations`：`outcome ∈ all|ok|failed|pending|rejected`，非法 outcome/时间或 `since > until` → `400 INVALID_QUERY`；未知 workload → `404 WORKLOAD_NOT_FOUND`；`limit` 默认 1000、上限 5000（超出按 5000）。
+- 响应：`Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-invocations-<workloadId>-<ms>.csv"`；列固定为 `id,started_at,ended_at,outcome,http_status,error_code,tenant,caller,caller_kind,key_id,version,holder,method,path,duration_ms,cost_usd,dispute_status`；时间为 ISO-8601；`cost_usd` 仅在已定价且 outcome 非 `pending/rejected` 时输出 `round6(unit_price_usd)`，否则为空；UTF-8 BOM、RFC 4180 引号转义与公式注入防护（与审计导出共用 `csvCellText`）；响应头 `X-Wanxing-Invocations-Total` / `X-Wanxing-Invocations-Shown` / `X-Wanxing-Invocations-Limit`。
+- 契约新增 `invocation_export` 段；控制台 `OpsView` 调用轨迹面板新增「导出轨迹 CSV」按钮（`workload-trace-export-*`）与错误行（`workload-trace-export-error-*`），按当前时间窗请求并下载附件。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -404,6 +424,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - `POST /api/fleet/v1/leases/:id/heartbeat` `{ttl_ms?}` → 延长 `expires_at`；非 active 返回 `409 LEASE_NOT_ACTIVE`（过期租约不能心跳复活）。
 - `POST /api/fleet/v1/leases/:id/release` → `released`。
 - `POST /api/fleet/v1/leases/:id/reclaim` `{reason?}` → `reclaimed`（v17 管理员强制回收：立即释放并发/配额、写 `lease_reclaimed` workload 审计；非 active 409 `LEASE_NOT_ACTIVE`，未知 404 `LEASE_NOT_FOUND`）。
+- `POST /api/fleet/v1/workloads/:id/leases/reclaim` `{reason?}` → 批量回收该 workload 全部活跃租约（v18：无分页上限，每个租约独立留 `[bulk]` 审计，无活跃返回 `changed:false`；非法 body 400 `INVALID_LEASE_RECLAIM`，未知 workload 404 `WORKLOAD_NOT_FOUND`）。
 - `GET /api/fleet/v1/leases?status=&workload_id=&tenant=&limit=` → `{summary:{active, released, expired, reclaimed, leaked_active, total}, leases:[...]}`（`status=reclaimed` 可过滤）。
 - 过期回收：observer 每 `FLEET_LEASE_SWEEP_SECS`（默认 5s）跑一次 sweeper；所有租约读路径（list/detail/board）也先同步 sweep。整秒超过 `expires_at` 的 active 租约被标 `expired` 并写 `reclaimed_at`；`summary.leaked_active` 恒为 0。runner 被 `kill -9` 后最迟 `ttl_ms + sweep`（默认 20s，30s 内）被回收。
 
@@ -472,3 +493,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-sla-target-adjust` | 已声明 workload 可在线修改/清除 SLA 目标，无需重新声明；变更写 sla_target_updated 审计并立即作用于 sla_breach 告警、灰度自动回滚/晋级与 SLA 读数；未变化不写审计；控制台可填可清 | 本文件 §2.16；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` SLA 表单；生产实测见 change tasks |
 | `us-wx-lease-admin-reclaim` | 管理员可强制回收 active 租约：状态变 reclaimed、释放并发/配额、写 lease_reclaimed 审计，非 active 409、未知 404；summary 含 reclaimed 并计入 total；控制台活跃租约面板可填原因并强制回收 | 本文件 §2.16/§3；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` 活跃租约管理；生产实测见 change tasks |
 | `us-wx-audit-csv-export` | 全局运行审计可按 workload/action/时间窗导出 CSV（默认 1000、上限 5000 行）：UTF-8 BOM、RFC 4180 转义、公式注入防护、下载文件名与计数响应头；控制台审计面板可一键导出 | 本文件 §2.16；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` 导出 CSV；生产实测见 change tasks |
+| `us-wx-key-policy-update` | 调用方凭据可在线更新标签/作用域/限速/有效期且立即生效：密钥、租户、锁定版本不可改；同值 changed=false 不写审计，变化写 key_updated；未知 workload/key 404、已退役 409 WORKLOAD_RETIRED、已吊销/已过期 409 KEY_NOT_ACTIVE，非法 body 400 INVALID_KEY_REQUEST；控制台行内编辑并展示提示 | 本文件 §2.17；`scripts/test-runtime-v18.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据行内编辑；生产实测见 change tasks |
+| `us-wx-workload-bulk-lease-reclaim` | 按工作负载一次回收全部活跃租约（无分页上限）：逐个置 reclaimed+reclaimed_at/released_at 并立即释放并发/配额，每租约写 lease_reclaimed `[bulk]` 审计；无活跃 200 changed=false 不写审计；非法 body 400 INVALID_LEASE_RECLAIM、未知 workload 404；允许 retired/paused；控制台可填原因批量回收 | 本文件 §2.17/§3；`scripts/test-runtime-v18.mjs`；`test-wanxing-console.mjs`；`OpsView` 活跃租约批量回收；生产实测见 change tasks |
+| `us-wx-invocation-csv-export` | 调用轨迹可按 outcome/tenant/时间窗导出 CSV（默认 1000、上限 5000 行）：固定 17 列、ISO-8601 时间、cost_usd 仅已定价且非 pending/rejected、UTF-8 BOM、RFC 4180 转义、公式注入防护、文件名与三计数响应头；非法过滤 400 INVALID_QUERY、未知 workload 404；控制台轨迹面板一键导出 | 本文件 §2.17；`scripts/test-runtime-v18.mjs`；`test-wanxing-console.mjs`；`OpsView` 导出轨迹 CSV；生产实测见 change tasks |

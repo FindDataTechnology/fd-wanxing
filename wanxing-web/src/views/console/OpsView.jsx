@@ -4,7 +4,7 @@
 // (add-plan-requests-and-move-statement). Moved verbatim from the ConsoleView
 // monolith; the ops token's management gate is unchanged (logged-in
 // identities read).
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { authFetch } from "../../auth.js";
 import { fmtAgo, fmtMs, planRequestBadge, fmtSpan, healthCauseLabel } from "./shared.jsx";
 import { SkeletonLines, SkeletonCards } from "../../components/Skeleton.jsx";
@@ -199,6 +199,13 @@ export function OpsView() {
   const [leaseErr, setLeaseErr] = useState("");
   const [leaseBusy, setLeaseBusy] = useState(null);
   const [leaseReclaimDrafts, setLeaseReclaimDrafts] = useState({}); // lease_id -> reason
+  // Runtime plane v18: caller-key policy editing, bulk active-lease reclaim,
+  // and invocation trace CSV export.
+  const [keyEdit, setKeyEdit] = useState(null); // {key: `${workloadId}:${keyId}`, draft:{label, methods, prefixes, rate_limit_per_minute, expires_secs}}
+  const [leaseBulkDraft, setLeaseBulkDraft] = useState({ workload_id: "", reason: "" });
+  const [leaseBulkMsg, setLeaseBulkMsg] = useState("");
+  const [traceExportBusy, setTraceExportBusy] = useState(null);
+  const [traceExportErr, setTraceExportErr] = useState("");
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), alongside the workload audit above.
   const [tenantAudit, setTenantAudit] = useState(null); // {events,total,shown}
@@ -383,6 +390,37 @@ export function OpsView() {
     }
     setWorkloadTraceId(id);
     if (!workloadTrace[id]?.data) await loadWorkloadTrace(id, workloadTraceWindow);
+  };
+
+  const exportWorkloadTraceCsv = async (id) => {
+    setTraceExportBusy(id);
+    setTraceExportErr("");
+    try {
+      const since = workloadTraceWindow === "1h" ? `&since=${Date.now() - 3600000}` : workloadTraceWindow === "24h" ? `&since=${Date.now() - 86400000}` : "";
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/invocations/export?limit=5000${since}`);
+      if (!r.ok) {
+        const d = await r.json().catch(() => null);
+        throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      }
+      const blob = await r.blob();
+      const cd = r.headers?.get?.("content-disposition") || "";
+      const match = /filename="?([^";]+)"?/.exec(cd);
+      const filename = match ? match[1] : `wanxing-invocations-${id}.csv`;
+      if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      setTraceExportErr(String(err?.message || err));
+    } finally {
+      setTraceExportBusy(null);
+    }
   };
 
   const submitWorkloadDeclaration = async (e) => {
@@ -715,6 +753,42 @@ export function OpsView() {
         delete next[leaseId];
         return next;
       });
+      await loadActiveLeases();
+      await loadAuditEvents();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setLeaseErr(String(err?.message || err));
+    } finally {
+      setLeaseBusy(null);
+    }
+  };
+
+  const bulkReclaimLeases = async (e) => {
+    e.preventDefault();
+    const workloadId = String(leaseBulkDraft.workload_id ?? "").trim();
+    if (!workloadId) {
+      setLeaseErr("请填写要批量回收的工作负载 ID");
+      return;
+    }
+    setLeaseBusy("__bulk__");
+    setLeaseErr("");
+    setLeaseBulkMsg("");
+    try {
+      const reason = String(leaseBulkDraft.reason ?? "").trim();
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(workloadId)}/leases/reclaim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reason ? { reason } : {}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      const n = Number(d?.reclaimed_count) || 0;
+      setLeaseBulkMsg(n > 0 ? `已回收 ${workloadId} 的 ${n} 个活跃租约` : `${workloadId} 当前没有活跃租约`);
+      setLeaseBulkDraft((prev) => ({ ...prev, reason: "" }));
       await loadActiveLeases();
       await loadAuditEvents();
       await reloadWorkloadBoard();
@@ -1777,6 +1851,80 @@ export function OpsView() {
     }
   };
 
+  const openWorkloadKeyEdit = (w, k) => {
+    setWorkloadMetaErr("");
+    setKeyEdit({
+      key: `${w.id}:${k.key_id}`,
+      draft: {
+        label: k.label || "",
+        methods: (k.permissions?.methods ?? []).join(", "),
+        prefixes: (k.permissions?.path_prefixes ?? []).join(", "),
+        rate_limit_per_minute: k.rate_limit_per_minute == null ? "" : String(k.rate_limit_per_minute),
+        expires_secs: "",
+      },
+    });
+  };
+
+  const closeWorkloadKeyEdit = () => {
+    setKeyEdit(null);
+    setWorkloadMetaErr("");
+  };
+
+  const saveWorkloadKeyEdit = async (id, keyId) => {
+    if (!keyEdit || keyEdit.key !== `${id}:${keyId}`) return;
+    const draft = keyEdit.draft || {};
+    setWorkloadMetaBusy(`${id}:key-update:${keyId}`);
+    setWorkloadMetaErr("");
+    try {
+      const body = { label: String(draft.label ?? "").trim() };
+      const scopeMethods = String(draft.methods ?? "").split(/[,\s]+/).map((m) => m.trim().toUpperCase()).filter(Boolean);
+      const scopePrefixes = String(draft.prefixes ?? "").split(/[,\s]+/).map((m) => m.trim()).filter(Boolean);
+      if (scopeMethods.length || scopePrefixes.length) {
+        body.permissions = {};
+        if (scopeMethods.length) body.permissions.methods = scopeMethods;
+        if (scopePrefixes.length) body.permissions.path_prefixes = scopePrefixes;
+      } else {
+        body.permissions = null;
+      }
+      const rateRaw = String(draft.rate_limit_per_minute ?? "").trim();
+      if (rateRaw !== "") {
+        if (rateRaw === "0") body.rate_limit_per_minute = null;
+        else {
+          const rate = Number(rateRaw);
+          if (!Number.isInteger(rate) || rate < 1 || rate > 100000) throw new Error("每分钟调用上限必须是 1–100000 的整数（0=不限，空=保持不变）");
+          body.rate_limit_per_minute = rate;
+        }
+      }
+      const expiresRaw = String(draft.expires_secs ?? "").trim();
+      if (expiresRaw !== "") {
+        if (expiresRaw === "0") body.expires_at = null;
+        else {
+          const secs = Number(expiresRaw);
+          if (!Number.isInteger(secs) || secs < 1 || secs > 31536000) throw new Error("有效秒数必须是 1–31536000 的整数（0=永久，空=保持不变）");
+          body.expires_at = Date.now() + secs * 1000;
+        }
+      }
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys/${encodeURIComponent(keyId)}/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setKeyEdit(null);
+      await refreshWorkloadMeta(id);
+      await loadAuditEvents();
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
   const loadWorkloadBilling = async (id) => {
     setWorkloadBilling((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), loading: true, error: "" } }));
     try {
@@ -2416,6 +2564,36 @@ export function OpsView() {
               >{leaseBusy === l.lease_id ? "回收中…" : "强制回收"}</button>
             </div>
           ))}
+          <form onSubmit={bulkReclaimLeases} data-testid="runtime-leases-bulk-form" className="flex flex-wrap gap-2 items-end border-t border-slate-100 dark:border-slate-900 pt-2">
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">工作负载 ID *</span>
+              <input
+                data-testid="runtime-leases-bulk-workload"
+                className={wInputCls}
+                value={leaseBulkDraft.workload_id}
+                placeholder="例如 wx-demo"
+                onChange={(e) => setLeaseBulkDraft((d) => ({ ...d, workload_id: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">回收原因（可空）</span>
+              <input
+                data-testid="runtime-leases-bulk-reason"
+                className={`${wInputCls} max-w-[16rem]`}
+                value={leaseBulkDraft.reason}
+                placeholder="批量回收原因"
+                onChange={(e) => setLeaseBulkDraft((d) => ({ ...d, reason: e.target.value }))}
+              />
+            </label>
+            <button
+              type="submit"
+              data-testid="runtime-leases-bulk-reclaim"
+              disabled={Boolean(leaseBusy)}
+              className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+            >{leaseBusy === "__bulk__" ? "批量回收中…" : "批量回收该负载全部活跃租约"}</button>
+            {leaseBulkMsg && <span data-testid="runtime-leases-bulk-msg" className="text-xs text-emerald-700 dark:text-emerald-300">{leaseBulkMsg}</span>}
+            <span className="text-[11px] text-slate-400 w-full">POST /workloads/:id/leases/reclaim · 一次回收该负载全部活跃租约（无分页上限），每个租约写 lease_reclaimed [bulk] 审计并立即释放并发配额</span>
+          </form>
         </div>
         {budgetAlerts && (budgetAlerts.summary?.total ?? 0) > 0 && (
           <div data-testid="budget-alerts-panel" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/10 p-2 text-xs space-y-1">
@@ -3518,7 +3696,8 @@ export function OpsView() {
                                   <tr><td colSpan={8} className="px-2 py-2 text-slate-500">尚无调用方凭据——平台服务凭据仍可调用入口；签发 wxk_ 凭据可绑定调用方/租户/版本/作用域权限/有效期/每分钟限速。</td></tr>
                                 )}
                                 {keys.map((k) => (
-                                  <tr key={k.key_id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
+                                  <Fragment key={k.key_id}>
+                                  <tr className="border-b last:border-0 border-slate-50 dark:border-slate-900">
                                     <td className="px-2 py-1">{k.label}</td>
                                     <td className="px-2 py-1 font-mono">
                                       {k.key_prefix}…
@@ -3556,6 +3735,13 @@ export function OpsView() {
                                           >{workloadMetaBusy === `${w.id}:key-rotate:${k.key_id}` ? "轮换中…" : "轮换"}</button>
                                           <button
                                             type="button"
+                                            data-testid={`workload-key-edit-open-${w.id}-${k.key_id}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => (keyEdit?.key === `${w.id}:${k.key_id}` ? closeWorkloadKeyEdit() : openWorkloadKeyEdit(w, k))}
+                                            className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                                          >{keyEdit?.key === `${w.id}:${k.key_id}` ? "取消编辑" : "编辑"}</button>
+                                          <button
+                                            type="button"
                                             data-testid={`workload-key-revoke-${w.id}-${k.key_id}`}
                                             disabled={Boolean(workloadMetaBusy)}
                                             onClick={() => revokeWorkloadKey(w.id, k.key_id)}
@@ -3565,6 +3751,78 @@ export function OpsView() {
                                       ) : "—"}
                                     </td>
                                   </tr>
+                                  {keyEdit?.key === `${w.id}:${k.key_id}` && (
+                                    <tr data-testid={`workload-key-edit-row-${w.id}-${k.key_id}`} className="border-b border-slate-50 dark:border-slate-900 bg-slate-50/50 dark:bg-slate-900/30">
+                                      <td colSpan={8} className="px-2 py-2">
+                                        <div className="flex flex-wrap gap-2 items-end">
+                                          <label className="text-xs space-y-1">
+                                            <span className="block text-slate-500">标签 *</span>
+                                            <input
+                                              data-testid={`workload-key-edit-label-${w.id}-${k.key_id}`}
+                                              className={wInputCls}
+                                              value={keyEdit.draft.label}
+                                              onChange={(e) => setKeyEdit((prev) => (prev ? { ...prev, draft: { ...prev.draft, label: e.target.value } } : prev))}
+                                            />
+                                          </label>
+                                          <label className="text-xs space-y-1">
+                                            <span className="block text-slate-500">允许方法（空=不限）</span>
+                                            <input
+                                              data-testid={`workload-key-edit-methods-${w.id}-${k.key_id}`}
+                                              className={wInputCls}
+                                              value={keyEdit.draft.methods}
+                                              placeholder="GET, POST"
+                                              onChange={(e) => setKeyEdit((prev) => (prev ? { ...prev, draft: { ...prev.draft, methods: e.target.value } } : prev))}
+                                            />
+                                          </label>
+                                          <label className="text-xs space-y-1">
+                                            <span className="block text-slate-500">允许路径前缀（空=不限）</span>
+                                            <input
+                                              data-testid={`workload-key-edit-prefixes-${w.id}-${k.key_id}`}
+                                              className={wInputCls}
+                                              value={keyEdit.draft.prefixes}
+                                              placeholder="/health, /docs"
+                                              onChange={(e) => setKeyEdit((prev) => (prev ? { ...prev, draft: { ...prev.draft, prefixes: e.target.value } } : prev))}
+                                            />
+                                          </label>
+                                          <label className="text-xs space-y-1 w-40">
+                                            <span className="block text-slate-500">每分钟调用上限（空=不变；0=不限）</span>
+                                            <input
+                                              data-testid={`workload-key-edit-rate-${w.id}-${k.key_id}`}
+                                              className={wInputCls}
+                                              value={keyEdit.draft.rate_limit_per_minute}
+                                              placeholder="例如 60；0=不限"
+                                              onChange={(e) => setKeyEdit((prev) => (prev ? { ...prev, draft: { ...prev.draft, rate_limit_per_minute: e.target.value } } : prev))}
+                                            />
+                                          </label>
+                                          <label className="text-xs space-y-1 w-40">
+                                            <span className="block text-slate-500">有效秒数（空=不变；0=永久）</span>
+                                            <input
+                                              data-testid={`workload-key-edit-expires-${w.id}-${k.key_id}`}
+                                              className={wInputCls}
+                                              value={keyEdit.draft.expires_secs}
+                                              placeholder="例如 3600；0=永久"
+                                              onChange={(e) => setKeyEdit((prev) => (prev ? { ...prev, draft: { ...prev.draft, expires_secs: e.target.value } } : prev))}
+                                            />
+                                          </label>
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-key-edit-save-${w.id}-${k.key_id}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => saveWorkloadKeyEdit(w.id, k.key_id)}
+                                            className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                                          >{workloadMetaBusy === `${w.id}:key-update:${k.key_id}` ? "保存中…" : "保存策略"}</button>
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-key-edit-cancel-${w.id}-${k.key_id}`}
+                                            onClick={closeWorkloadKeyEdit}
+                                            className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-xs"
+                                          >取消</button>
+                                        </div>
+                                        <div className="text-[11px] text-slate-400 mt-1">在线更新标签 / 作用域 / 限速 / 有效期（立即生效并写审计 key_updated）；密钥、租户与锁定版本不可改；已吊销或已过期凭据返回 KEY_NOT_ACTIVE。</div>
+                                      </td>
+                                    </tr>
+                                  )}
+                                  </Fragment>
                                 ))}
                               </tbody>
                             </table>
@@ -3829,7 +4087,15 @@ export function OpsView() {
                         disabled={Boolean(tr.loading)}
                         className="ml-auto underline disabled:opacity-50"
                       >{tr.loading ? "刷新中…" : "刷新"}</button>
+                      <button
+                        type="button"
+                        data-testid={`workload-trace-export-${w.id}`}
+                        onClick={() => exportWorkloadTraceCsv(w.id)}
+                        disabled={traceExportBusy === w.id}
+                        className="underline disabled:opacity-50"
+                      >{traceExportBusy === w.id ? "导出中…" : "导出轨迹 CSV"}</button>
                     </div>
+                    {traceExportErr && <div data-testid={`workload-trace-export-error-${w.id}`} className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">导出失败：{traceExportErr}</div>}
                     {tr.error && <div className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">加载失败：{tr.error}</div>}
                     {tr.loading && !data && <div className="px-2 py-2 text-xs text-slate-500">加载中…</div>}
                     {data && rows.length === 0 && (

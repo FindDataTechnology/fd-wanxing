@@ -109,6 +109,12 @@
     "console_workload_maintenance_cancel": "POST /api/wanxing/v1/console/workloads/:id/maintenance/:maintenanceId/cancel (console gate)",
     "key_rotate": "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate {revoke_old?, expires_at?, rate_limit_per_minute?, grace_period_secs?}",
     "console_key_rotate": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate (console gate)",
+    "key_update": "PATCH /api/fleet/v1/workloads/:id/keys/:keyId {label?, permissions?, rate_limit_per_minute?, expires_at?}",
+    "console_key_update": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/update (console gate; forwards PATCH)",
+    "workload_bulk_lease_reclaim": "POST /api/fleet/v1/workloads/:id/leases/reclaim {reason? <=200 single-line}",
+    "console_workload_bulk_lease_reclaim": "POST /api/wanxing/v1/console/workloads/:id/leases/reclaim (console gate)",
+    "invocation_export": "GET /api/fleet/v1/workloads/:id/invocations/export?outcome=&tenant=&since=&until=&limit= (default 1000, max 5000)",
+    "console_invocation_export": "GET /api/wanxing/v1/console/workloads/:id/invocations/export (console gate; text/csv attachment)",
     "alert_webhook_update": "PATCH /api/fleet/v1/alert-webhooks/:id {label?, url?, events?, workload_ids? (array or null/[] to clear), cooldown_secs?, max_attempts?, retry_base_secs?, enabled?}",
     "console_alert_webhook_update": "POST /api/wanxing/v1/console/alert-webhooks/:id/update (console gate; forwards PATCH)",
     "alert_webhook_rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
@@ -237,6 +243,7 @@
       "sweep": "active leases past expires_at -> expired + reclaimed_at set; summary.leaked_active must be 0",
       "every_entry_call": "stable entry acquires a lease, records one invocation and releases the lease on completion",
       "reclaim": "administrative reclaim of an active lease via POST /leases/:id/reclaim (or console gate): status -> reclaimed with reclaimed_at and released_at set, active concurrency/quota freed immediately, lease_reclaimed workload audit event written; non-active -> 409 LEASE_NOT_ACTIVE; unknown -> 404 LEASE_NOT_FOUND; already-accrued charges untouched",
+      "bulk_reclaim": "reclaim every active lease of one workload via POST /workloads/:id/leases/reclaim (console gate POST /api/wanxing/v1/console/workloads/:id/leases/reclaim): optional single-line reason <=200, bad input -> 400 INVALID_LEASE_RECLAIM, unknown workload -> 404 WORKLOAD_NOT_FOUND; all active leases become reclaimed with reclaimed_at/released_at and each writes a lease_reclaimed workload audit event tagged [bulk]; response {workload_id, changed, reclaimed_count, lease_ids, leases, workload}; zero active leases -> 200 changed=false without audit; no pagination cap",
       "summary": "summary includes active, released, expired, reclaimed, leaked_active, total (active+released+expired+reclaimed)"
     }
   },
@@ -362,6 +369,7 @@
     "VERSION_ALREADY_PUBLISHED",
     "INVALID_KEY_REQUEST",
     "KEY_NOT_FOUND",
+    "KEY_NOT_ACTIVE",
     "WORKLOAD_NOT_PRICED",
     "INVALID_SETTLEMENT",
     "NO_BILLABLE_CALLS",
@@ -470,6 +478,13 @@
         "body": "optional {revoke_old?: boolean (default true), expires_at?: epoch-ms future | null, rate_limit_per_minute?: integer 1..100000 | null, grace_period_secs?: integer 1..86400}; unknown fields -> 400 INVALID_KEY_REQUEST",
         "semantics": "issues a successor key inheriting label/tenant/pinned_version/permissions and (unless overridden) expires_at/rate_limit_per_minute; new key rotated_from=source key_id; revoke_old!==false revokes the source key; when grace_period_secs is given the source key is NOT revoked and its expires_at is set to min(existing source expires_at, now + grace_period_secs*1000) so both keys work until that instant and the old key then fails 401 CALLER_KEY_EXPIRED (revoked_at stays null); audit records key_created (rotated from source, with grace note when present) and, unless grace or revoke_old=false, key_revoked; response 201 {rotated_from, revoked_old, grace_period_secs, grace_expires_at, key:{...key view, key: raw secret}, previous_key: key view}",
         "errors": "unknown key/wrong workload -> 404 KEY_NOT_FOUND; revoked source -> 409 KEY_NOT_ROTATABLE; retired workload -> 409 WORKLOAD_RETIRED; expired source without a new future expires_at/null -> 400 INVALID_KEY_REQUEST; grace_period_secs combined with revoke_old=true or with an already-expired source -> 400 INVALID_KEY_REQUEST"
+      },
+      "update": {
+        "endpoint": "PATCH /api/fleet/v1/workloads/:id/keys/:keyId",
+        "console_endpoint": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/update",
+        "body": "at least one of label?, permissions?, rate_limit_per_minute?, expires_at?; permissions=null/{} clears the scope, rate_limit_per_minute=null clears the limit, expires_at=future epoch-ms or null to clear; unknown fields -> 400 INVALID_KEY_REQUEST with details",
+        "semantics": "online update of a key's non-secret policy; the raw secret, tenant and pinned_version stay immutable (rotate or reissue to change them); unchanged input -> 200 changed=false with no audit; a change writes key_updated and takes effect immediately for entry auth, scope, rate limit and expiry; response 200 {workload_id, changed, key: key view}",
+        "errors": "unknown workload -> 404 WORKLOAD_NOT_FOUND; unknown key or key of another workload -> 404 KEY_NOT_FOUND; retired workload -> 409 WORKLOAD_RETIRED; revoked or expired key -> 409 KEY_NOT_ACTIVE with key_id/workload_id/status; malformed body -> 400 INVALID_KEY_REQUEST"
       }
     },
     "caller_kinds": [
@@ -917,6 +932,21 @@
     ],
     "rules": "sla_target is required and must be a number in (0, 1] or null (clears the target); reason optional single-line <=500 chars; unknown fields / bad values -> 400 INVALID_SLA_TARGET + details; retired workload -> 409 WORKLOAD_RETIRED; unchanged -> 200 changed=false without audit; change is audited as sla_target_updated and takes effect immediately for sla_breach alerts, rollout auto-abort and auto-promote"
   },
+  "lease_control": {
+    "list_endpoint": "GET /api/fleet/v1/leases",
+    "reclaim_endpoint": "POST /api/fleet/v1/leases/:id/reclaim",
+    "console_reclaim_endpoint": "POST /api/wanxing/v1/console/leases/:id/reclaim",
+    "bulk_reclaim_endpoint": "POST /api/fleet/v1/workloads/:id/leases/reclaim",
+    "console_bulk_reclaim_endpoint": "POST /api/wanxing/v1/console/workloads/:id/leases/reclaim",
+    "statuses": [
+      "active",
+      "released",
+      "expired",
+      "reclaimed"
+    ],
+    "reclaim_semantics": "administratively reclaims an active lease without waiting for expiry: status becomes reclaimed, reclaimed_at and released_at are set, active concurrency/quota is released immediately, and a lease_reclaimed workload audit event records the lease, holder, tenant and optional single-line reason (<=200 chars); non-active leases return 409 LEASE_NOT_ACTIVE, unknown leases 404 LEASE_NOT_FOUND; charges already accrued are untouched; counts summary includes reclaimed and total counts active+released+expired+reclaimed",
+    "bulk_reclaim_semantics": "reclaims every active lease of one workload in one call: only optional single-line reason <=200 is accepted (unknown fields -> 400 INVALID_LEASE_RECLAIM), unknown workload -> 404 WORKLOAD_NOT_FOUND; each reclaimed lease gets reclaimed_at/released_at and its own lease_reclaimed audit event tagged [bulk]; response {workload_id, changed, reclaimed_count, lease_ids, leases, workload}; zero active -> changed=false without audit; no pagination cap"
+  },
   "audit_export": {
     "endpoint": "GET /api/fleet/v1/audit/export",
     "console_endpoint": "GET /api/wanxing/v1/console/audit/export",
@@ -939,5 +969,39 @@
       "reason"
     ],
     "semantics": "same workload_id/action/since/until filters as GET /api/fleet/v1/audit; returns UTF-8 CSV with BOM and RFC 4180 quoting, at as ISO-8601; cells beginning with = + - @ or tab are prefixed with an apostrophe against spreadsheet formula injection; headers X-Wanxing-Audit-Total and X-Wanxing-Audit-Shown report counts; malformed since/until or since > until -> 400 INVALID_QUERY"
+  },
+  "invocation_export": {
+    "endpoint": "GET /api/fleet/v1/workloads/:id/invocations/export",
+    "console_endpoint": "GET /api/wanxing/v1/console/workloads/:id/invocations/export",
+    "query": [
+      "outcome",
+      "tenant",
+      "since",
+      "until",
+      "limit"
+    ],
+    "limit_default": 1000,
+    "limit_max": 5000,
+    "content_type": "text/csv; charset=utf-8",
+    "columns": [
+      "id",
+      "started_at",
+      "ended_at",
+      "outcome",
+      "http_status",
+      "error_code",
+      "tenant",
+      "caller",
+      "caller_kind",
+      "key_id",
+      "version",
+      "holder",
+      "method",
+      "path",
+      "duration_ms",
+      "cost_usd",
+      "dispute_status"
+    ],
+    "semantics": "same outcome/tenant/since/until filters and validation as GET /api/fleet/v1/workloads/:id/invocations; returns UTF-8 CSV with BOM and RFC 4180 quoting, timestamps as ISO-8601, cost_usd from unit_price_usd for accepted calls (blank for pending/rejected or unpriced), cells beginning with = + - @ or tab prefixed with an apostrophe against spreadsheet formula injection; headers X-Wanxing-Invocations-Total, X-Wanxing-Invocations-Shown and X-Wanxing-Invocations-Limit report counts and effective limit; unknown workload 404 WORKLOAD_NOT_FOUND, malformed filter 400 INVALID_QUERY"
   }
 }

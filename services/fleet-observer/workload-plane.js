@@ -253,6 +253,12 @@ function errorBody(code, message, extra = {}) {
 }
 
 const round6 = (n) => Number(Number(n).toFixed(6));
+// Runtime plane v17/v18: one CSV cell encoder for audit and invocation exports.
+function csvCellText(value) {
+  let text = value == null ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
 
 // Time-window query values accept epoch milliseconds or ISO-8601 timestamps.
 // Anything else is a 400 INVALID_QUERY rather than a silently ignored filter.
@@ -575,6 +581,10 @@ export function createWorkloadPlane({
         rate_limit: "optional rate_limit_per_minute is an integer 1..100000; accepted (non-rejected) calls in the trailing 60s count; excess calls are rejected 429 KEY_RATE_LIMITED with Retry-After",
         rotation_endpoint: "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate",
         rotation_semantics: "creates a new key inheriting label/tenant/pinned_version/permissions plus expires_at/rate_limit_per_minute unless overridden (null clears); rotated_from records the source key; revoke_old defaults true and revokes the source key; revoked source keys are 409 KEY_NOT_ROTATABLE; an expired source key requires an explicit future expires_at or null; optional grace_period_secs (integer 1..86400) keeps the source key valid without revoking it by setting its expires_at to min(existing source expires_at, now + grace_period_secs*1000), after which it fails 401 CALLER_KEY_EXPIRED; grace_period_secs is mutually exclusive with revoke_old=true and requires a source key that is not already expired",
+        update_endpoint: "PATCH /api/fleet/v1/workloads/:id/keys/:keyId",
+        console_update_endpoint: "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/update",
+        update_fields: ["label", "permissions", "rate_limit_per_minute", "expires_at"],
+        update_semantics: "online update of a key's non-secret policy (at least one field); permissions=null/{} clears scope, rate_limit_per_minute=null clears the limit, expires_at must be a future epoch-ms or null to clear; secret/tenant/pinned_version are immutable; unknown key 404 KEY_NOT_FOUND, retired workload 409 WORKLOAD_RETIRED, revoked or expired key 409 KEY_NOT_ACTIVE, bad input 400 INVALID_KEY_REQUEST + details; unchanged returns 200 changed=false without audit; a change is audited as key_updated and takes effect immediately for entry auth, scope, rate limit and expiry",
       },
       workload_limits: {
         endpoint: "PUT /api/fleet/v1/workloads/:id/limits",
@@ -604,6 +614,9 @@ export function createWorkloadPlane({
         console_reclaim_endpoint: "POST /api/wanxing/v1/console/leases/:id/reclaim",
         statuses: LEASE_STATUSES,
         reclaim_semantics: "administratively reclaims an active lease without waiting for expiry: status becomes reclaimed, reclaimed_at and released_at are set, active concurrency/quota is released immediately, and a lease_reclaimed workload audit event records the lease, holder, tenant and optional single-line reason (<=200 chars); non-active leases return 409 LEASE_NOT_ACTIVE, unknown leases 404 LEASE_NOT_FOUND; charges already accrued are untouched; counts summary includes reclaimed and total counts active+released+expired+reclaimed",
+        bulk_reclaim_endpoint: "POST /api/fleet/v1/workloads/:id/leases/reclaim",
+        console_bulk_reclaim_endpoint: "POST /api/wanxing/v1/console/workloads/:id/leases/reclaim",
+        bulk_reclaim_semantics: "reclaims every active lease of one workload in a single call (no pagination cap); body accepts only optional single-line reason (<=200 chars), bad input 400 INVALID_LEASE_RECLAIM + details, unknown workload 404 WORKLOAD_NOT_FOUND; each reclaimed lease gets reclaimed_at/released_at and its own lease_reclaimed workload audit event tagged [bulk] (actor console via console gate, else service); returns {workload_id, changed, reclaimed_count, lease_ids, leases, workload}; zero active leases returns changed=false without audit; already-accrued charges untouched",
       },
       audit_export: {
         endpoint: "GET /api/fleet/v1/audit/export",
@@ -614,6 +627,16 @@ export function createWorkloadPlane({
         content_type: "text/csv; charset=utf-8",
         columns: ["id", "at", "workload_id", "action", "actor", "reason"],
         semantics: "same workload_id/action/since/until filters as GET /api/fleet/v1/audit; returns UTF-8 CSV with BOM and RFC 4180 quoting, at as ISO-8601; cells beginning with = + - @ or tab are prefixed with an apostrophe against spreadsheet formula injection; headers X-Wanxing-Audit-Total and X-Wanxing-Audit-Shown report counts; malformed since/until or since > until is 400 INVALID_QUERY",
+      },
+      invocation_export: {
+        endpoint: "GET /api/fleet/v1/workloads/:id/invocations/export",
+        console_endpoint: "GET /api/wanxing/v1/console/workloads/:id/invocations/export",
+        query: ["outcome", "tenant", "since", "until", "limit"],
+        limit_default: 1000,
+        limit_max: 5000,
+        content_type: "text/csv; charset=utf-8",
+        columns: ["id", "started_at", "ended_at", "outcome", "http_status", "error_code", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "method", "path", "duration_ms", "cost_usd", "dispute_status"],
+        semantics: "same outcome/tenant/since/until filters and validation as GET /api/fleet/v1/workloads/:id/invocations; returns UTF-8 CSV with BOM and RFC 4180 quoting, timestamps as ISO-8601, cost_usd from unit_price_usd for accepted calls (blank for pending/rejected or unpriced), cells beginning with = + - @ or tab prefixed with an apostrophe; headers X-Wanxing-Invocations-Total and X-Wanxing-Invocations-Shown report counts and X-Wanxing-Invocations-Limit reports the effective limit; unknown workload 404 WORKLOAD_NOT_FOUND, malformed filter 400 INVALID_QUERY",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -644,7 +667,7 @@ export function createWorkloadPlane({
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
         "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED", "VERSION_IN_ROLLOUT",
         "INVALID_ROLLOUT", "ROLLOUT_ACTIVE", "ROLLOUT_NOT_ACTIVE", "ROLLOUT_SAME_VERSION",
-        "INVALID_KEY_REQUEST", "KEY_NOT_FOUND",
+        "INVALID_KEY_REQUEST", "KEY_NOT_FOUND", "KEY_NOT_ACTIVE",
         "INVALID_LISTING_REQUEST", "INVALID_LISTING_REVIEW", "INVALID_LISTING_STATE",
         "CATALOG_WORKLOAD_NOT_FOUND", "INVALID_RETIREMENT",
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
@@ -1791,6 +1814,104 @@ export function createWorkloadPlane({
       reason: `revoked caller key ${existing.label} (${existing.key_prefix})`, at: t,
     });
     return { ok: true, status: 200, changed: true, key: keyView(revoked) };
+  }
+
+  // Runtime plane v18: online update of a caller key's non-secret policy.
+  // The secret, tenant and pinned_version stay immutable (rotate/reissue to
+  // change those); revoked or expired keys are dead and cannot be revived.
+  function updateKey(workloadId, keyId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const existing = store.runtimeWorkloadKeyGet(keyId);
+    if (!existing || existing.workload_id !== workloadId) {
+      return { ok: false, status: 404, error: errorBody("KEY_NOT_FOUND", `unknown caller key: ${keyId}`) };
+    }
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot update caller keys") };
+    }
+    const t = now();
+    const existingExpired = existing.expires_at != null && Number(existing.expires_at) <= t;
+    if (existing.revoked_at != null || existingExpired) {
+      return {
+        ok: false, status: 409,
+        error: errorBody("KEY_NOT_ACTIVE", "only an active caller key can be updated", {
+          key_id: keyId, workload_id: workloadId, status: existing.revoked_at != null ? "revoked" : "expired",
+        }),
+      };
+    }
+    if (input == null) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "key update body must be an object") };
+    }
+    const errors = [];
+    const allowed = ["label", "permissions", "rate_limit_per_minute", "expires_at"];
+    for (const k of Object.keys(input)) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
+    if (!Object.keys(input).some((k) => allowed.includes(k))) errors.push("at least one of label, permissions, rate_limit_per_minute, expires_at is required");
+    const existingPerm = normalizeKeyPermissions(existing.permissions ?? {}).value;
+    let label = existing.label;
+    if (input.label !== undefined) {
+      const next = typeof input.label === "string" ? input.label.trim() : "";
+      if (!next || !LABEL_RE.test(next)) errors.push("label must be a non-empty string (<=100 chars, no control characters)");
+      else label = next;
+    }
+    let permissions = existingPerm;
+    if (input.permissions !== undefined) {
+      const parsed = normalizeKeyPermissions(input.permissions);
+      if (!parsed.ok) errors.push(...parsed.errors);
+      else permissions = parsed.value;
+    }
+    let rateLimit = existing.rate_limit_per_minute == null ? null : Number(existing.rate_limit_per_minute);
+    if (input.rate_limit_per_minute !== undefined) {
+      if (input.rate_limit_per_minute === null) rateLimit = null;
+      else {
+        const raw = input.rate_limit_per_minute;
+        const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+        if (!Number.isInteger(n) || n < 1 || n > 100000) errors.push("rate_limit_per_minute must be an integer 1..100000 or null");
+        else rateLimit = n;
+      }
+    }
+    let expiresAt = existing.expires_at == null ? null : Number(existing.expires_at);
+    if (input.expires_at !== undefined) {
+      if (input.expires_at === null) expiresAt = null;
+      else {
+        const raw = input.expires_at;
+        const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+        if (!Number.isInteger(n) || n <= t) errors.push("expires_at must be an integer epoch-ms timestamp in the future");
+        else if (n > 4102444800000) errors.push("expires_at is too far in the future");
+        else expiresAt = n;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key update request", { details: errors }) };
+    }
+    const oldPermJson = JSON.stringify(existingPerm);
+    const newPermJson = JSON.stringify(permissions);
+    const oldRate = existing.rate_limit_per_minute == null ? null : Number(existing.rate_limit_per_minute);
+    const oldExpires = existing.expires_at == null ? null : Number(existing.expires_at);
+    const unchanged = label === existing.label && newPermJson === oldPermJson && rateLimit === oldRate && expiresAt === oldExpires;
+    if (unchanged) return { ok: true, status: 200, changed: false, key: keyView(existing) };
+    const updated = store.runtimeWorkloadKeyUpdate(workloadId, keyId, {
+      label, permissions, expires_at: expiresAt, rate_limit_per_minute: rateLimit,
+    });
+    const changes = [];
+    if (label !== existing.label) changes.push(`label ${existing.label} -> ${label}`);
+    if (newPermJson !== oldPermJson) {
+      const oldPv = permissionView(existingPerm);
+      const newPv = permissionView(permissions);
+      const scopeText = (pv) => pv.restricted
+        ? `${pv.methods ? pv.methods.join(",") : "ANY"} ${pv.path_prefixes ? pv.path_prefixes.join(",") : "/*"}`
+        : "unrestricted";
+      changes.push(`scope ${scopeText(oldPv)} -> ${scopeText(newPv)}`);
+    }
+    if (rateLimit !== oldRate) changes.push(`rate_limit ${oldRate == null ? "unlimited" : `${oldRate}/min`} -> ${rateLimit == null ? "unlimited" : `${rateLimit}/min`}`);
+    if (expiresAt !== oldExpires) changes.push(`expires_at ${oldExpires == null ? "never" : new Date(oldExpires).toISOString()} -> ${expiresAt == null ? "never" : new Date(expiresAt).toISOString()}`);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "key_updated",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `updated caller key ${updated.label} (${updated.key_prefix}): ${changes.join("; ")}`.slice(0, 1000),
+      at: t,
+    });
+    return { ok: true, status: 200, changed: true, key: keyView(updated) };
   }
 
   // Runtime plane v14: rotate a caller key by issuing a successor with the
@@ -3418,6 +3539,59 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v18: reclaim every active lease of one workload in a single
+  // operator action. Each reclaimed lease gets its own lease_reclaimed audit
+  // event (tagged [bulk]) and its concurrency/quota is released immediately.
+  function bulkReclaimLeases(workloadId, input = {}, { actor = "service" } = {}) {
+    const workloadRow = store.runtimeWorkloadGet(workloadId);
+    if (!workloadRow) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (input == null) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_RECLAIM", "bulk reclaim body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) if (k !== "reason") errors.push(`unsupported field "${k}"`);
+    let note = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") {
+        errors.push("reason must be a single-line string (<=200 chars)");
+      } else {
+        const trimmed = input.reason.trim();
+        if (/[\r\n]/.test(trimmed)) errors.push("reason must be a single-line string");
+        else if (trimmed.length > 200) errors.push("reason must be <=200 chars");
+        else note = trimmed;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_RECLAIM", "invalid bulk lease reclaim request", { details: errors }) };
+    }
+    const t = now();
+    store.runtimeLeaseSweepExpired(t);
+    const active = store.runtimeLeaseActiveByWorkload(workloadId);
+    const leases = [];
+    for (const row of active) {
+      const updated = store.runtimeLeaseReclaim(row.lease_id, t);
+      if (!updated || updated.status !== "reclaimed") continue;
+      leases.push(updated);
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: workloadId, action: "lease_reclaimed",
+        actor: String(actor || "service").slice(0, 200),
+        reason: `reclaimed lease ${row.lease_id} (holder ${row.holder || "-"}, tenant ${row.tenant || "-"})${note ? ` — ${note}` : ""} [bulk]`,
+        at: t,
+      });
+    }
+    const fresh = store.runtimeWorkloadGet(workloadId);
+    return {
+      ok: true, status: 200,
+      changed: leases.length > 0,
+      workload_id: workloadId,
+      reclaimed_count: leases.length,
+      lease_ids: leases.map((l) => l.lease_id),
+      leases,
+      workload: fresh ? viewOf(fresh, { events: true }) : null,
+    };
+  }
+
   function listLeases(query = {}) {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -3488,11 +3662,7 @@ export function createWorkloadPlane({
     const workloadId = query.workload_id ? String(query.workload_id).trim() : null;
     const action = query.action ? String(query.action).trim() : null;
     const { total, events } = store.runtimeWorkloadEventsAll({ limit, workloadId, action, since, until });
-    const csvCell = (value) => {
-      let text = value == null ? "" : String(value);
-      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-    };
+    const csvCell = csvCellText;
     const header = ["id", "at", "workload_id", "action", "actor", "reason"];
     const lines = [header.join(",")];
     for (const ev of events) {
@@ -3606,6 +3776,59 @@ export function createWorkloadPlane({
         },
         invocations,
       },
+    };
+  }
+
+  // Runtime plane v18: CSV export of one workload's invocation trace. Reuses
+  // the exact outcome/tenant/since/until filters of listInvocations with a
+  // larger ceiling (default 1000, max 5000) and the same CSV safety rules as
+  // the audit export (BOM, RFC 4180 quoting, formula-injection guard).
+  function exportInvocationsCsv(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const outcomeRaw = query.outcome ? String(query.outcome) : null;
+    if (outcomeRaw && outcomeRaw !== "all" && !INVOCATION_OUTCOMES.includes(outcomeRaw)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `outcome must be one of: ${INVOCATION_OUTCOMES.join(", ")}, all`) };
+    }
+    const outcome = outcomeRaw && outcomeRaw !== "all" ? outcomeRaw : null;
+    const tenant = query.tenant ? String(query.tenant) : null;
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 1000;
+    const priced = row.unit_price_usd != null && Number.isFinite(Number(row.unit_price_usd));
+    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, since, until, maxLimit: 5000 });
+    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, since, until });
+    const header = [
+      "id", "started_at", "ended_at", "outcome", "http_status", "error_code",
+      "tenant", "caller", "caller_kind", "key_id", "version", "holder",
+      "method", "path", "duration_ms", "cost_usd", "dispute_status",
+    ];
+    const iso = (ms) => (ms == null ? "" : new Date(Number(ms)).toISOString());
+    const lines = [header.join(",")];
+    for (const inv of invocations) {
+      const cost = priced && inv.outcome !== "pending" && inv.outcome !== "rejected" ? round6(row.unit_price_usd) : "";
+      lines.push([
+        inv.id, iso(inv.started_at), iso(inv.ended_at), inv.outcome, inv.http_status, inv.error_code,
+        inv.tenant, inv.caller, inv.caller_kind, inv.key_id, inv.version, inv.holder,
+        inv.method, inv.path, inv.duration_ms, cost, inv.dispute?.status ?? "none",
+      ].map(csvCellText).join(","));
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      csv: `\ufeff${lines.join("\r\n")}\r\n`,
+      filename: `wanxing-invocations-${row.id}-${t}.csv`,
+      total: counts.total,
+      shown: invocations.length,
+      limit,
+      filters: { outcome, tenant, since, until, limit },
     };
   }
 
@@ -4283,6 +4506,7 @@ export function createWorkloadPlane({
     listKeys,
     createKey,
     revokeKey,
+    updateKey,
     rotateKey,
     setWorkloadLimits,
     setWorkloadSlaTarget,
@@ -4306,12 +4530,14 @@ export function createWorkloadPlane({
     heartbeatLease,
     releaseLease,
     reclaimLease,
+    bulkReclaimLeases,
     listLeases,
     listAuditEvents,
     exportAuditEvents,
     listTenantAuditEvents,
     alertSignals,
     listInvocations,
+    exportInvocationsCsv,
     slaFor,
     listSettlements,
     getSettlement,
