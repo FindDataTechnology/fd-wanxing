@@ -50,6 +50,7 @@ export const WORKLOAD_CAPABILITIES = [
   "listing_review",
   "playground",
   "admission_budgets",
+  "alert_webhooks",
 ];
 export const WORKLOAD_ACTIONS = ["pause", "resume", "retire"];
 export const VERSION_STATUSES = ["active", "retired"];
@@ -474,6 +475,17 @@ export function createWorkloadPlane({
         key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
+        audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
+        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error"],
+        alert_delivery: ["id", "webhook_id", "event", "alert_key", "level", "status", "http_status", "error", "attempted_at", "duration_ms", "payload"],
+      },
+      alerts: {
+        events: ["budget", "managed_infra"],
+        test_event: "test",
+        signature_header: "x-wanxing-signature",
+        signature_scheme: "sha256=<hex hmac-sha256 of the exact raw request body>",
+        headers: ["x-wanxing-signature", "x-wanxing-timestamp", "x-wanxing-event", "x-wanxing-delivery"],
+        cooldown_key: "per webhook + alert_key + level; escalation has a new key and is not suppressed",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -501,6 +513,7 @@ export function createWorkloadPlane({
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
         "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
         "TENANT_BUDGET_EXCEEDED", "KEY_SCOPE_DENIED",
+        "INVALID_ALERT_WEBHOOK", "ALERT_WEBHOOK_NOT_FOUND", "MANAGED_INFRA_NOT_FOUND",
       ],
       generated_at: now(),
     };
@@ -2191,6 +2204,37 @@ export function createWorkloadPlane({
 
   // Invocation trace: every entry call recorded with who / when / status /
   // latency / priced cost. Unknown pricing stays null (never $0, never guessed).
+  // Runtime plane v9: one audit read across every workload's lifecycle events
+  // (declare/update/pause/resume/retire/version/key/listing/admission/budget).
+  // Filters are explicit; a malformed filter is a 400 INVALID_QUERY.
+  function listAuditEvents(query = {}) {
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 50;
+    const workloadId = query.workload_id ? String(query.workload_id).trim() : null;
+    const action = query.action ? String(query.action).trim() : null;
+    const { total, events } = store.runtimeWorkloadEventsAll({ limit, workloadId, action, since, until });
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        contract: RUNTIME_CONTRACT,
+        generated_at: now(),
+        filters: { workload_id: workloadId, action, since, until, limit },
+        total,
+        shown: events.length,
+        events,
+      },
+    };
+  }
+
   function listInvocations(workloadId, query = {}) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
@@ -2837,6 +2881,7 @@ export function createWorkloadPlane({
     heartbeatLease,
     releaseLease,
     listLeases,
+    listAuditEvents,
     listInvocations,
     slaFor,
     listSettlements,

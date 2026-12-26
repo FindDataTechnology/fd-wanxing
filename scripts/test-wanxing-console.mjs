@@ -62,6 +62,13 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         ] }), { headers: { "Content-Type": "application/json" } });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/managed-infra")) {
+        if ((init.method || "GET") === "DELETE") {
+          const id = decodeURIComponent(url.split("/managed-infra/")[1] || "");
+          return new Response(JSON.stringify({
+            removed: true, id,
+            object: { id, kind: "runner-fleet", display_name: "Runner", owner: "platform" },
+          }), { headers: { "Content-Type": "application/json" } });
+        }
         return new Response(JSON.stringify({
           ownership: "owner-kept",
           reads_only: true,
@@ -323,6 +330,56 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({
           tenant: "tenant-a", changed: true,
           budget: { tenant: "tenant-a", configured: false, source: "none" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/tenants/tenant-a/quota" && init.method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          tenant: "tenant-a", max_concurrent_leases: body.max_concurrent_leases,
+          max_calls_per_minute: body.max_calls_per_minute, source: "configured",
+          updated_by: init.headers?.["x-wanxing-actor"] || "service",
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/audit")) {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 1,
+          filters: { workload_id: null, action: null, since: null, until: null, limit: 20 },
+          total: 1, shown: 1,
+          events: [{ id: "evt_1", workload_id: "wx-demo", action: "declared", actor: "ops@example.com", reason: null, at: 1 }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks" && (init.method || "GET") === "GET") {
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          webhooks: [{ id: "wxwh_1", label: "oncall", url: "https://hooks.example.test/wx", events: ["budget", "managed_infra"], cooldown_secs: 300, enabled: true, last_attempt_at: null, last_status: null, last_error: null }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          id: "wxwh_2", label: body.label, url: body.url, events: body.events || ["budget", "managed_infra"],
+          cooldown_secs: body.cooldown_secs ?? 300, enabled: true, created_by: init.headers?.["x-wanxing-actor"] || "service",
+          secret: "whsec_test_secret_once",
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/dispatch" && init.method === "POST") {
+        return new Response(JSON.stringify({ generated_at: 1, evaluated: 2, attempted: 1, delivered: 1, failed: 0, skipped: 1 }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/test" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          webhook_id: "wxwh_1",
+          delivery: { id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", http_status: 200, error: null },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1" && init.method === "DELETE") {
+        return new Response(JSON.stringify({ removed: true, id: "wxwh_1" }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/alert-deliveries")) {
+        return new Response(JSON.stringify({
+          generated_at: 1,
+          deliveries: [{ id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", http_status: 200, error: null, attempted_at: 1, duration_ms: 5 }],
         }), { headers: { "Content-Type": "application/json" } });
       }
       return new Response("{}", { status: 404 });
@@ -1541,6 +1598,114 @@ test("runtime plane v8: console gate forwards tenant budget, budget alerts and m
     assert.equal(pc.url, "https://obs.internal/api/fleet/v1/managed-infra/wx-infra/probe");
     assert.equal(pc.method, "POST");
     assert.equal(pc.headers["x-wanxing-actor"], "console");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v9: audit, alert webhooks, tenant quota console, managed removal ──
+test("runtime plane v9: console gate forwards audit, alert webhooks, tenant quota and managed-infra removal with actor attribution", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    const postWritePaths = [
+      "/api/wanxing/v1/console/alert-webhooks",
+      "/api/wanxing/v1/console/alert-webhooks/dispatch",
+      "/api/wanxing/v1/console/alert-webhooks/wxwh_1/test",
+      "/api/wanxing/v1/console/alert-webhooks/wxwh_1/delete",
+      "/api/wanxing/v1/console/tenants/tenant-a/quota",
+      "/api/wanxing/v1/console/managed-infra/wx-infra/remove",
+    ];
+    for (const p of postWritePaths) {
+      assert.equal((await fetch(`${base}${p}`, { method: "POST" })).status, 401, p);
+    }
+    for (const p of ["/api/fleet/v1/audit?limit=20", "/api/fleet/v1/alert-webhooks", "/api/fleet/v1/alert-deliveries?limit=20"]) {
+      assert.equal((await fetch(`${base}${p}`)).status, 401, p);
+    }
+
+    const audit = await fetch(`${base}/api/fleet/v1/audit?limit=20`, { headers: H });
+    assert.equal(audit.status, 200);
+    assert.equal((await audit.json()).events[0].action, "declared");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/audit?limit=20");
+
+    const hooks = await fetch(`${base}/api/fleet/v1/alert-webhooks`, { headers: H });
+    assert.equal(hooks.status, 200);
+    assert.equal((await hooks.json()).webhooks[0].id, "wxwh_1");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/alert-webhooks");
+
+    const deliveries = await fetch(`${base}/api/fleet/v1/alert-deliveries?limit=20`, { headers: H });
+    assert.equal(deliveries.status, 200);
+    assert.equal((await deliveries.json()).deliveries[0].status, "delivered");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/alert-deliveries?limit=20");
+
+    const created = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "oncall", url: "https://hooks.example.test/wx", events: ["budget"], cooldown_secs: 120 }),
+    });
+    assert.equal(created.status, 201);
+    assert.equal((await created.json()).secret, "whsec_test_secret_once");
+    const createCall = obsCalls.at(-1);
+    assert.equal(createCall.url, "https://obs.internal/api/fleet/v1/alert-webhooks");
+    assert.equal(createCall.method, "POST");
+    assert.equal(createCall.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(createCall.body), { label: "oncall", url: "https://hooks.example.test/wx", events: ["budget"], cooldown_secs: 120 });
+
+    const dispatch = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/dispatch`, {
+      method: "POST", headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" }, body: "{}",
+    });
+    assert.equal(dispatch.status, 200);
+    assert.equal((await dispatch.json()).skipped, 1);
+    const dispatchCall = obsCalls.at(-1);
+    assert.equal(dispatchCall.url, "https://obs.internal/api/fleet/v1/alert-webhooks/dispatch");
+    assert.equal(dispatchCall.method, "POST");
+    assert.equal(dispatchCall.headers["x-wanxing-actor"], "console");
+
+    const tested = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/test`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: "{}",
+    });
+    assert.equal(tested.status, 200);
+    assert.equal((await tested.json()).delivery.status, "delivered");
+    const testCall = obsCalls.at(-1);
+    assert.equal(testCall.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/test");
+    assert.equal(testCall.headers["x-wanxing-actor"], "console");
+
+    const deleted = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/delete`, {
+      method: "POST", headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" }, body: "{}",
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal((await deleted.json()).removed, true);
+    const deleteCall = obsCalls.at(-1);
+    assert.equal(deleteCall.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1");
+    assert.equal(deleteCall.method, "DELETE", "alert webhook removal forwards DELETE");
+    assert.equal(deleteCall.headers["x-wanxing-actor"], "console");
+
+    const quota = await fetch(`${base}/api/wanxing/v1/console/tenants/tenant-a/quota`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ max_concurrent_leases: 12, max_calls_per_minute: 600 }),
+    });
+    assert.equal(quota.status, 200);
+    const qj = await quota.json();
+    assert.equal(qj.max_concurrent_leases, 12);
+    assert.equal(qj.updated_by, "console");
+    const quotaCall = obsCalls.at(-1);
+    assert.equal(quotaCall.url, "https://obs.internal/api/fleet/v1/tenants/tenant-a/quota");
+    assert.equal(quotaCall.method, "PUT", "tenant quota save forwards PUT");
+    assert.equal(quotaCall.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(quotaCall.body), { max_concurrent_leases: 12, max_calls_per_minute: 600 });
+
+    const removed = await fetch(`${base}/api/wanxing/v1/console/managed-infra/wx-infra/remove`, {
+      method: "POST", headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" }, body: "{}",
+    });
+    assert.equal(removed.status, 200);
+    assert.equal((await removed.json()).removed, true);
+    const removeCall = obsCalls.at(-1);
+    assert.equal(removeCall.url, "https://obs.internal/api/fleet/v1/managed-infra/wx-infra");
+    assert.equal(removeCall.method, "DELETE", "managed-infra removal forwards DELETE");
+    assert.equal(removeCall.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

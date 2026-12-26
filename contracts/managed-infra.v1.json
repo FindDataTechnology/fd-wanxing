@@ -4,7 +4,7 @@
   "title": "Wanxing managed-infrastructure plane — declaration & reading contract",
   "x-contract-rev": "2",
   "x-ownership": "owner-kept",
-  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
+  "description": "契约纳管（不夺产权，ADR-0005）：被管对象的主人提交一份声明（id/kind/display_name/owner/endpoints），上游提供只读 HTTP 端点（health 必选；capacity、usage 可选），萬星只发 GET、只持有最近一次探测读数，不改对象归属与实现。v9 起提供移除纳管（DELETE /api/fleet/v1/managed-infra/:id）：只删萬星侧声明与最近一次读数，对象本身继续由原主运行。实现：services/fleet-observer/managed-infra.js；API 见 docs/managed-infra-plane.md。",
   "$defs": {
     "httpUrl": {
       "type": "string",
@@ -14,7 +14,13 @@
     },
     "declaration": {
       "type": "object",
-      "required": ["id", "kind", "display_name", "owner", "endpoints"],
+      "required": [
+        "id",
+        "kind",
+        "display_name",
+        "owner",
+        "endpoints"
+      ],
       "properties": {
         "id": {
           "type": "string",
@@ -33,7 +39,11 @@
             "other"
           ]
         },
-        "display_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "owner": {
           "type": "string",
           "minLength": 1,
@@ -42,31 +52,56 @@
         },
         "endpoints": {
           "type": "object",
-          "required": ["health"],
+          "required": [
+            "health"
+          ],
           "additionalProperties": false,
           "properties": {
-            "health": { "$ref": "#/$defs/httpUrl" },
-            "capacity": { "$ref": "#/$defs/httpUrl" },
-            "usage": { "$ref": "#/$defs/httpUrl" }
+            "health": {
+              "$ref": "#/$defs/httpUrl"
+            },
+            "capacity": {
+              "$ref": "#/$defs/httpUrl"
+            },
+            "usage": {
+              "$ref": "#/$defs/httpUrl"
+            }
           }
         }
       }
     },
     "healthPayload": {
       "type": "object",
-      "required": ["ok"],
+      "required": [
+        "ok"
+      ],
       "properties": {
-        "ok": { "type": "boolean" },
-        "reason": { "type": "string", "description": "ok=false 时可带的简短原因。" }
+        "ok": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "description": "ok=false 时可带的简短原因。"
+        }
       },
       "description": "health 端点须返回 2xx JSON。没有布尔 ok 视为 unknown（不当作健康）；非 2xx/非 JSON/超时视为 unreachable。"
     },
     "reading": {
       "type": "object",
-      "required": ["state"],
+      "required": [
+        "state"
+      ],
       "properties": {
-        "state": { "enum": ["ok", "unreachable", "no_data"] },
-        "reason": { "type": "string" },
+        "state": {
+          "enum": [
+            "ok",
+            "unreachable",
+            "no_data"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
         "data": {
           "description": "state=ok 时的端点返回体，原样保存不重算（capacity/usage 形状由对象自定）。"
         }
@@ -75,56 +110,201 @@
     "objectView": {
       "type": "object",
       "required": [
-        "id", "kind", "display_name", "owner", "endpoints",
-        "ownership", "reads_only", "status", "readings"
+        "id",
+        "kind",
+        "display_name",
+        "owner",
+        "endpoints",
+        "ownership",
+        "reads_only",
+        "status",
+        "readings"
       ],
       "properties": {
-        "id": { "type": "string" },
-        "kind": { "type": "string" },
-        "display_name": { "type": "string" },
-        "owner": { "type": "string" },
-        "endpoints": { "type": "object" },
-        "ownership": { "const": "owner-kept" },
-        "reads_only": { "const": true },
-        "registered_at": { "type": "integer" },
-        "updated_at": { "type": "integer" },
-        "probed_at": { "type": ["integer", "null"] },
-        "status": { "enum": ["healthy", "unhealthy", "unreachable", "unknown", "no_data"] },
-        "status_reason": { "type": ["string", "null"] },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "endpoints": {
+          "type": "object"
+        },
+        "ownership": {
+          "const": "owner-kept"
+        },
+        "reads_only": {
+          "const": true
+        },
+        "registered_at": {
+          "type": "integer"
+        },
+        "updated_at": {
+          "type": "integer"
+        },
+        "probed_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "enum": [
+            "healthy",
+            "unhealthy",
+            "unreachable",
+            "unknown",
+            "no_data"
+          ]
+        },
+        "status_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "readings": {
           "type": "object",
-          "required": ["health", "capacity", "usage"],
+          "required": [
+            "health",
+            "capacity",
+            "usage"
+          ],
           "properties": {
-            "health": { "$ref": "#/$defs/reading" },
-            "capacity": { "$ref": "#/$defs/reading" },
-            "usage": { "$ref": "#/$defs/reading" }
+            "health": {
+              "$ref": "#/$defs/reading"
+            },
+            "capacity": {
+              "$ref": "#/$defs/reading"
+            },
+            "usage": {
+              "$ref": "#/$defs/reading"
+            }
           }
         }
       }
     },
     "snapshot": {
       "type": "object",
-      "required": ["generated_at", "ownership", "reads_only", "objects", "summary"],
+      "required": [
+        "generated_at",
+        "ownership",
+        "reads_only",
+        "objects",
+        "summary"
+      ],
       "properties": {
-        "generated_at": { "type": "integer" },
-        "ownership": { "const": "owner-kept" },
-        "reads_only": { "const": true },
-        "objects": { "type": "array", "items": { "$ref": "#/$defs/objectView" } },
+        "generated_at": {
+          "type": "integer"
+        },
+        "ownership": {
+          "const": "owner-kept"
+        },
+        "reads_only": {
+          "const": true
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/objectView"
+          }
+        },
         "summary": {
           "type": "object",
-          "required": ["total", "healthy", "unhealthy", "unreachable", "unknown", "no_data", "capacity_reported", "usage_reported"],
+          "required": [
+            "total",
+            "healthy",
+            "unhealthy",
+            "unreachable",
+            "unknown",
+            "no_data",
+            "capacity_reported",
+            "usage_reported"
+          ],
           "properties": {
-            "total": { "type": "integer", "minimum": 0 },
-            "healthy": { "type": "integer", "minimum": 0 },
-            "unhealthy": { "type": "integer", "minimum": 0 },
-            "unreachable": { "type": "integer", "minimum": 0 },
-            "unknown": { "type": "integer", "minimum": 0 },
-            "no_data": { "type": "integer", "minimum": 0 },
-            "capacity_reported": { "type": "integer", "minimum": 0, "description": "objects whose last stored capacity reading is state=ok (never inferred)" },
-            "usage_reported": { "type": "integer", "minimum": 0, "description": "objects whose last stored usage reading is state=ok (never inferred)" }
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "healthy": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unhealthy": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unreachable": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unknown": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "no_data": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "capacity_reported": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "objects whose last stored capacity reading is state=ok (never inferred)"
+            },
+            "usage_reported": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "objects whose last stored usage reading is state=ok (never inferred)"
+            }
           }
         }
       }
+    },
+    "removalResponse": {
+      "type": "object",
+      "required": [
+        "removed",
+        "id",
+        "object"
+      ],
+      "properties": {
+        "removed": {
+          "const": true
+        },
+        "id": {
+          "type": "string"
+        },
+        "object": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "display_name",
+            "owner"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "DELETE /api/fleet/v1/managed-infra/:id 的成功响应；未知 id 返回 404 MANAGED_INFRA_NOT_FOUND。只移除萬星侧登记与读数，不停止也不改写对象。"
     }
   }
 }

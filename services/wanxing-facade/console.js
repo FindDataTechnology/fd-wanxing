@@ -445,6 +445,26 @@ export function registerConsoleRoutes(app, {
     app.post("/api/wanxing/v1/console/managed-infra/:id/probe", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}/probe`));
 
+    // Runtime plane v9: tenant quota console management, managed-infra removal,
+    // outbound alert webhook management, delivery log + global audit read.
+    // Reads stay under the console gate through fleetForward; every write
+    // carries the console identity as actor and is validated by the observer.
+    app.get("/api/fleet/v1/audit", fleetForward((req) => `/api/fleet/v1/audit${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
+    app.get("/api/fleet/v1/alert-deliveries", fleetForward((req) => `/api/fleet/v1/alert-deliveries${new URL(req.originalUrl, "http://local").search}`));
+    app.post("/api/wanxing/v1/console/tenants/:tenant/quota", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`, "PUT"));
+    app.post("/api/wanxing/v1/console/managed-infra/:id/remove", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/managed-infra/${encodeURIComponent(req.params.id)}`, "DELETE"));
+    app.post("/api/wanxing/v1/console/alert-webhooks", express.json({ limit: "8kb" }),
+      workloadConsolePost(() => "/api/fleet/v1/alert-webhooks"));
+    app.post("/api/wanxing/v1/console/alert-webhooks/dispatch", express.json({ limit: "4kb" }),
+      workloadConsolePost(() => "/api/fleet/v1/alert-webhooks/dispatch"));
+    app.post("/api/wanxing/v1/console/alert-webhooks/:id/test", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}/test`));
+    app.post("/api/wanxing/v1/console/alert-webhooks/:id/delete", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}`, "DELETE"));
+
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a
     // console session); the facade only swaps in its service credential and

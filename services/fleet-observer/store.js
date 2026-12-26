@@ -181,6 +181,33 @@ export function wakeClassOf(payload) {
   return null;
 }
 
+function mapAlertWebhookRow(r) {
+  let events = [];
+  try { events = JSON.parse(r.events_json || "[]"); } catch { events = []; }
+  return {
+    id: r.id, label: r.label, url: r.url, secret: r.secret,
+    events: Array.isArray(events) ? events : [],
+    cooldown_secs: Number(r.cooldown_secs), enabled: Number(r.enabled) !== 0,
+    created_at: Number(r.created_at), created_by: r.created_by ?? "",
+    updated_at: Number(r.updated_at), updated_by: r.updated_by ?? "",
+    last_attempt_at: r.last_attempt_at == null ? null : Number(r.last_attempt_at),
+    last_status: r.last_status ?? null, last_error: r.last_error ?? null,
+  };
+}
+
+function mapAlertDeliveryRow(r) {
+  let payload = null;
+  try { payload = JSON.parse(r.payload_json || "null"); } catch { payload = null; }
+  return {
+    id: r.id, webhook_id: r.webhook_id, event: r.event, alert_key: r.alert_key,
+    level: r.level, status: r.status,
+    http_status: r.http_status == null ? null : Number(r.http_status),
+    error: r.error ?? null, attempted_at: Number(r.attempted_at),
+    duration_ms: r.duration_ms == null ? null : Number(r.duration_ms),
+    payload,
+  };
+}
+
 export function createEventStore({ file, pgUri } = {}) {
   const backend = resolveStoreBackend({ file, pgUri });
   const isPg = backend.kind === "pg";
@@ -419,6 +446,7 @@ export function createEventStore({ file, pgUri } = {}) {
     at INTEGER NOT NULL
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_events_wl ON runtime_workload_events(workload_id, at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_events_at ON runtime_workload_events(at)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_tenant_quotas (
     tenant TEXT PRIMARY KEY,
     max_concurrent_leases INTEGER NOT NULL,
@@ -457,6 +485,40 @@ export function createEventStore({ file, pgUri } = {}) {
     updated_at INTEGER NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
   )`);
+  // Runtime plane v9: outbound alert subscriptions + delivery log. Webhooks
+  // are control-plane config (never hold a managed object's own data); the
+  // delivery log keeps the exact signed payload sent and the attempt outcome.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_alert_webhooks (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    url TEXT NOT NULL,
+    secret TEXT NOT NULL,
+    events_json TEXT NOT NULL,
+    cooldown_secs INTEGER NOT NULL DEFAULT 300,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    last_attempt_at INTEGER,
+    last_status TEXT,
+    last_error TEXT
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_alert_deliveries (
+    id TEXT PRIMARY KEY,
+    webhook_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    alert_key TEXT NOT NULL,
+    level TEXT NOT NULL,
+    status TEXT NOT NULL,
+    http_status INTEGER,
+    error TEXT,
+    attempted_at INTEGER NOT NULL,
+    duration_ms INTEGER,
+    payload_json TEXT NOT NULL
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON runtime_alert_deliveries(webhook_id, attempted_at)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON runtime_alert_deliveries(webhook_id, alert_key, attempted_at)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_leases (
     lease_id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -1040,6 +1102,14 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
+    // v9: removing a managed object deletes only Wanxing's declaration and its
+    // last reading; the object itself and its ownership are untouched.
+    managedInfraRemove(id) {
+      const res = db.prepare("DELETE FROM managed_infra_objects WHERE id = ?").run(id);
+      db.prepare("DELETE FROM managed_infra_readings WHERE id = ?").run(id);
+      return Number(res?.changes ?? 0) > 0;
+    },
+
     // ── Runtime plane (AI 运行面 v1) ────────────────────────────────────────
     runtimeWorkloadUpsert(decl, nowMs) {
       const existing = this.runtimeWorkloadGet(decl.id);
@@ -1218,6 +1288,92 @@ export function createEventStore({ file, pgUri } = {}) {
           id: r.id, workload_id: r.workload_id, action: r.action,
           actor: r.actor ?? "", reason: r.reason ?? null, at: Number(r.at),
         }));
+    },
+
+    // v9 audit read face: one query across every workload's audit events.
+    runtimeWorkloadEventsAll({ limit = 50, workloadId = null, action = null, since = null, until = null } = {}) {
+      const where = [];
+      const params = [];
+      if (workloadId) { where.push("workload_id = ?"); params.push(workloadId); }
+      if (action) { where.push("action = ?"); params.push(action); }
+      if (since != null) { where.push("at >= ?"); params.push(Number(since)); }
+      if (until != null) { where.push("at <= ?"); params.push(Number(until)); }
+      const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const total = Number(db.prepare(`SELECT COUNT(*) AS n FROM runtime_workload_events ${clause}`).get(...params)?.n ?? 0);
+      const rows = db.prepare(`SELECT * FROM runtime_workload_events ${clause} ORDER BY at DESC, id DESC LIMIT ?`)
+        .all(...params, Number(limit));
+      return {
+        total,
+        events: rows.map((r) => ({
+          id: r.id, workload_id: r.workload_id, action: r.action,
+          actor: r.actor ?? "", reason: r.reason ?? null, at: Number(r.at),
+        })),
+      };
+    },
+
+    // ── Runtime plane v9: alert webhooks + delivery log ─────────────────────
+    runtimeAlertWebhookAdd(row) {
+      db.prepare(`INSERT INTO runtime_alert_webhooks
+        (id, label, url, secret, events_json, cooldown_secs, enabled, created_at, created_by, updated_at, updated_by, last_attempt_at, last_status, last_error)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        row.id, row.label, row.url, row.secret, JSON.stringify(row.events ?? []),
+        Number(row.cooldown_secs ?? 300), row.enabled === false ? 0 : 1,
+        Number(row.created_at), String(row.created_by ?? "").slice(0, 200),
+        Number(row.updated_at), String(row.updated_by ?? "").slice(0, 200),
+        row.last_attempt_at ?? null, row.last_status ?? null, row.last_error ?? null,
+      );
+      return this.runtimeAlertWebhookGet(row.id);
+    },
+
+    runtimeAlertWebhookGet(id) {
+      const r = db.prepare("SELECT * FROM runtime_alert_webhooks WHERE id = ?").get(id);
+      return r ? mapAlertWebhookRow(r) : null;
+    },
+
+    runtimeAlertWebhookList() {
+      return db.prepare("SELECT * FROM runtime_alert_webhooks ORDER BY created_at, id").all().map(mapAlertWebhookRow);
+    },
+
+    runtimeAlertWebhookRemove(id) {
+      const res = db.prepare("DELETE FROM runtime_alert_webhooks WHERE id = ?").run(id);
+      return Number(res?.changes ?? 0) > 0;
+    },
+
+    runtimeAlertWebhookTouch(id, { lastAttemptAt, lastStatus, lastError = null }) {
+      db.prepare(`UPDATE runtime_alert_webhooks SET last_attempt_at = ?, last_status = ?, last_error = ? WHERE id = ?`)
+        .run(lastAttemptAt ?? null, lastStatus ?? null, lastError ?? null, id);
+      return this.runtimeAlertWebhookGet(id);
+    },
+
+    runtimeAlertDeliveryAdd(row) {
+      db.prepare(`INSERT INTO runtime_alert_deliveries
+        (id, webhook_id, event, alert_key, level, status, http_status, error, attempted_at, duration_ms, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        row.id, row.webhook_id, row.event, row.alert_key, row.level, row.status,
+        row.http_status ?? null, row.error ?? null, Number(row.attempted_at),
+        row.duration_ms == null ? null : Number(row.duration_ms),
+        typeof row.payload_json === "string" ? row.payload_json : JSON.stringify(row.payload_json ?? {}),
+      );
+      return this.runtimeAlertDeliveryGet(row.id);
+    },
+
+    runtimeAlertDeliveryGet(id) {
+      const r = db.prepare("SELECT * FROM runtime_alert_deliveries WHERE id = ?").get(id);
+      return r ? mapAlertDeliveryRow(r) : null;
+    },
+
+    runtimeAlertDeliveries({ limit = 50, webhookId = null } = {}) {
+      const n = Math.max(1, Math.min(Number(limit) || 50, 500));
+      const rows = webhookId
+        ? db.prepare("SELECT * FROM runtime_alert_deliveries WHERE webhook_id = ? ORDER BY attempted_at DESC, id DESC LIMIT ?").all(webhookId, n)
+        : db.prepare("SELECT * FROM runtime_alert_deliveries ORDER BY attempted_at DESC, id DESC LIMIT ?").all(n);
+      return rows.map(mapAlertDeliveryRow);
+    },
+
+    runtimeAlertLastAttemptAt(webhookId, alertKey) {
+      const r = db.prepare("SELECT attempted_at FROM runtime_alert_deliveries WHERE webhook_id = ? AND alert_key = ? ORDER BY attempted_at DESC, id DESC LIMIT 1")
+        .get(webhookId, alertKey);
+      return r ? Number(r.attempted_at) : null;
     },
 
     runtimeTenantQuotaGet(tenant) {

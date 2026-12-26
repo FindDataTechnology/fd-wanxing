@@ -15,7 +15,8 @@
 //   - 状态词：healthy | unhealthy | unreachable | unknown | no_data
 //     （没有读数就是 no_data，绝不静默当成健康）
 //
-// 本文件不发起任何写请求；探测失败只记原因，不删对象。
+// 本文件不发起任何写请求；探测失败只记原因，不删对象。移除（v9）只删
+// 萬星侧的对象声明与最近一次读数，不动对象自身，也不改它的归属。
 
 /** 可以被纳管的 AI 原生基础设施种类（首批顺序见 wanxing.yaml 注释）。 */
 export const MANAGED_INFRA_KINDS = [
@@ -285,5 +286,20 @@ export function createManagedInfraPlane({ store, fetchImpl, now = Date.now, prob
     return view(row, store.managedInfraGetReading(id));
   }
 
-  return { register, probe, refreshAll, snapshot, summary, get };
+  // v9: remove Wanxing's declaration + last reading for an object. This is a
+  // registry removal only — the object keeps running and keeps its owner.
+  function remove(id) {
+    const key = String(id || "").trim();
+    const row = store.managedInfraGet(key);
+    if (!row) {
+      return { ok: false, status: 404, error: { error: { code: "MANAGED_INFRA_NOT_FOUND", message: `unknown managed object: ${key}` } } };
+    }
+    store.managedInfraRemove(key);
+    return {
+      ok: true, status: 200, removed: true, id: key,
+      object: { id: row.id, kind: row.kind, display_name: row.display_name, owner: row.owner },
+    };
+  }
+
+  return { register, probe, refreshAll, snapshot, summary, get, remove };
 }

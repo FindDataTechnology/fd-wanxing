@@ -51,6 +51,7 @@
 | `GET` | `/api/fleet/v1/managed-infra` | 快照：`{generated_at, ownership:"owner-kept", reads_only:true, objects:[...], summary:{total,healthy,unhealthy,unreachable,unknown,no_data,capacity_reported,usage_reported}}`；`capacity_reported/usage_reported` 统计最近一次已存读数中对应端点 `state="ok"` 的对象数（v2，不推断、不编造）；`?refresh=1` 先现场探测全部对象 |
 | `GET` | `/api/fleet/v1/managed-infra/:id` | 单个对象；`?refresh=1` 现场探测该对象；未知 id 404 |
 | `POST` | `/api/fleet/v1/managed-infra/:id/probe` | 立即探测一次并落读数；未知 id 404 |
+| `DELETE` | `/api/fleet/v1/managed-infra/:id` | v9 移除纳管：只删萬星侧的声明与最近一次读数，对象本身仍由原主运行；返回 `{removed:true, id, object:{id,kind,display_name,owner}}`，未知 id `404 MANAGED_INFRA_NOT_FOUND` |
 
 每个对象都带 `ownership: "owner-kept"`、`reads_only: true`，`owner` 与声明一致。
 
@@ -78,13 +79,15 @@
   启动后 8 秒先探一次；页面读到的 `probed_at` 不再依赖有人手动 `?refresh=1`。
 - **看板**：`GET /api/fleet/v1/board` 新增 `managed_infra` 段（`summary` 计数 + 每个对象的
   `id/kind/display_name/owner/status/status_reason/probed_at`）。该段只读**已存读数**，不触发探测。
-- **控制台（v8）**：`#/console/ops`「运维面」的「被管基础设施」面板展示状态、归属、最近探测时间、原因，以及各对象最近一次 health / capacity / usage 读数（`ok` 原样展示 JSON，`no_data`/`unreachable` 明示原因）与汇总里的容量/用量读数数量。面板内提供「登记 / 重指向被管对象」表单（id/kind/display_name/owner + health/capacity/usage URL）与每对象「重新探测」按钮；浏览器读走 facade console gate（`GET /api/fleet/v1/managed-infra[/:id]`，转发时**丢弃 `refresh` 参数**，打开页面不触发探测）；写操作走 console gate `POST /api/wanxing/v1/console/managed-infra` 与 `POST /api/wanxing/v1/console/managed-infra/:id/probe`，由控制台记录操作者身份转发到 observer，observer 仍是唯一校验/审计点。
+- **控制台（v8/v9）**：`#/console/ops`「运维面」的「被管基础设施」面板展示状态、归属、最近探测时间、原因，以及各对象最近一次 health / capacity / usage 读数（`ok` 原样展示 JSON，`no_data`/`unreachable` 明示原因）与汇总里的容量/用量读数数量。面板内提供「登记 / 重指向被管对象」表单（id/kind/display_name/owner + health/capacity/usage URL）与每对象「重新探测」按钮（v8）、每对象「移除纳管」按钮（v9，只移除萬星侧登记与读数）；浏览器读走 facade console gate（`GET /api/fleet/v1/managed-infra[/:id]`，转发时**丢弃 `refresh` 参数**，打开页面不触发探测）；写操作走 console gate `POST /api/wanxing/v1/console/managed-infra` 与 `POST /api/wanxing/v1/console/managed-infra/:id/probe`、`POST /api/wanxing/v1/console/managed-infra/:id/remove`（上游 `DELETE`），由控制台记录操作者身份转发到 observer，observer 仍是唯一校验/审计点。
+
+- **告警联动（v9）**：状态为 `unhealthy` 或 `unreachable` 的对象会进入 runtime plane 的告警 webhook 扫描（见 `docs/runtime-plane.md` §2.8）；`healthy/unknown/no_data` 不触发告警。
 
 ## 5. 持久化
 
 - `managed_infra_objects`：声明（id/kind/display_name/owner/endpoints_json/registered_at/updated_at），**长期保留**——
   不随原始事件 14 天清理消失（注册表不是事件流）。
-- `managed_infra_readings`：每个对象最近一次探测的快照（probed_at/status/status_reason/readings_json），覆盖写。
+- `managed_infra_readings`：每个对象最近一次探测的快照（probed_at/status/status_reason/readings_json），覆盖写；移除纳管时与声明一起删除（`store.managedInfraRemove`）。
 - 两表同时落在 SQLite（`services/fleet-observer/store.js` 建表）与 PG（`scripts/sql/fleet-observer.sql`，
   schema `observer`）。观测面重启后注册与读数仍在（`scripts/test-managed-infra.mjs` 有重启用例）。
 
@@ -93,4 +96,4 @@
 - 不做写操作、不代管对象：不改归属、不改实现、不复制对象业务数据（只读契约读数）。
 - 未做凭据下发：被管端点假定内网可达；URL 禁嵌凭据、凭据不落库。
 - 成本 / SLA 字段：暂由 capacity / usage 返回体自带，平面不改写不重算。
-- 控制台可见面（v8 起）已提供注册/重指向与显式探测入口；不自动把 health 推断成 capacity/usage，没有读数就是 `no_data`。
+- 控制台可见面（v8 起）已提供注册/重指向与显式探测入口；v9 起提供「移除纳管」（只删萬星侧声明与读数，不是去停止/删除对象）；不自动把 health 推断成 capacity/usage，没有读数就是 `no_data`。

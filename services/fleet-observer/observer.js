@@ -16,6 +16,7 @@ import { createStatsStore, packOfAgent } from "./stats-store.js";
 import { deriveFleetHealth, parseRhythmMs } from "./health.js";
 import { ulid } from "./ulid.js";
 import { createManagedInfraPlane } from "./managed-infra.js";
+import { createAlertNotifier } from "./alert-webhooks.js";
 import { createWorkloadPlane } from "./workload-plane.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
@@ -122,6 +123,9 @@ export function createObserver({
   leaseSweepIntervalMs = 5000,
   workloadHealthIntervalMs = 60_000,
   workloadHealthTimeoutMs = 2500,
+  // Runtime plane v9: outbound alert webhook scan + delivery timeout.
+  alertWebhookIntervalMs = 60_000,
+  alertWebhookTimeoutMs = 5000,
 }) {
   const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -156,6 +160,17 @@ export function createObserver({
     defaultMaxCallsPerMinute: defaultTenantMaxCallsPerMinute,
     leaseTtlMs: leaseDefaultTtlMs,
     healthTimeoutMs: workloadHealthTimeoutMs,
+    log: say,
+  });
+  // Runtime plane v9: alert webhook notifier. Reads the same budget-alert and
+  // managed-infra faces; every delivery is signed and recorded.
+  const alertNotifier = createAlertNotifier({
+    store,
+    budgetAlerts: () => workloadPlane.budgetAlerts(),
+    managedInfra: () => managedInfra.summary(),
+    fetchImpl: fetchImpl ?? undefined,
+    now,
+    timeoutMs: alertWebhookTimeoutMs,
     log: say,
   });
   const requireToken = (req, res) => {
@@ -790,6 +805,20 @@ export function createObserver({
     workloadPlane.refreshHealthAll().catch((e) => say(`workload health probe error: ${e?.message ?? e}`));
   }, 10_000);
   bootWorkloadHealthProbe.unref?.();
+  const alertDispatchTimer = setInterval(() => {
+    if (!workloadPlane.capabilityEnabled("alert_webhooks")) return;
+    alertNotifier.dispatchAll()
+      .then((r) => {
+        if (r.attempted > 0) say(`alert webhooks: evaluated ${r.evaluated}, attempted ${r.attempted}, delivered ${r.delivered}, failed ${r.failed}, skipped ${r.skipped}`);
+      })
+      .catch((e) => say(`alert webhook dispatch error: ${e?.message ?? e}`));
+  }, alertWebhookIntervalMs);
+  alertDispatchTimer.unref?.();
+  const bootAlertDispatch = setTimeout(() => {
+    if (!workloadPlane.capabilityEnabled("alert_webhooks")) return;
+    alertNotifier.dispatchAll().catch((e) => say(`alert webhook dispatch error: ${e?.message ?? e}`));
+  }, 15_000);
+  bootAlertDispatch.unref?.();
   const sub2apiTimer = setInterval(() => { sub2apiPull().catch((e) => say(`sub2api pull error: ${e.message}`)); }, 3600_000);
   sub2apiTimer.unref?.();
   // Pull once at boot: an hourly-only schedule leaves the billed caliber empty
@@ -1244,6 +1273,15 @@ export function createObserver({
     }
   });
 
+  // v9: remove Wanxing's declaration + last reading. The object itself keeps
+  // running under its owner; this only stops Wanxing tracking it.
+  app.delete("/api/fleet/v1/managed-infra/:id", (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = managedInfra.remove(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ removed: result.removed, id: result.id, object: result.object });
+  });
+
   // ── Runtime plane (AI 运行面 v1) ──────────────────────────────────────────
   // Workload declarations → stable entry / lifecycle actions / leases+quotas /
   // invocation metering. Same service credential as the rest of the observer
@@ -1303,6 +1341,60 @@ export function createObserver({
   };
   app.all("/api/fleet/v1/workloads/:id/entry", entryHandler);
   app.all("/api/fleet/v1/workloads/:id/entry/*", entryHandler);
+
+  // Runtime plane v9: global audit read across workloads + alert webhook
+  // management (register/list/test/remove/dispatch) + delivery log. The webhook
+  // secret is returned only in the 201 creation response.
+  app.get("/api/fleet/v1/audit", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listAuditEvents(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.get("/api/fleet/v1/alert-webhooks", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(alertNotifier.listWebhooks());
+  });
+
+  app.post("/api/fleet/v1/alert-webhooks", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.createWebhook(req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.webhook);
+  });
+
+  app.post("/api/fleet/v1/alert-webhooks/dispatch", capGate("alert_webhooks"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      res.json(await alertNotifier.dispatchAll());
+    } catch (e) {
+      res.status(500).json({ error: { code: "ALERT_DISPATCH_FAILED", message: String(e?.message ?? e) } });
+    }
+  });
+
+  app.post("/api/fleet/v1/alert-webhooks/:id/test", capGate("alert_webhooks"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    try {
+      const result = await alertNotifier.sendTest(req.params.id);
+      if (!result.ok) return res.status(result.status).json(result.error);
+      res.json({ webhook_id: req.params.id, delivery: result.delivery });
+    } catch (e) {
+      res.status(500).json({ error: { code: "ALERT_DISPATCH_FAILED", message: String(e?.message ?? e) } });
+    }
+  });
+
+  app.delete("/api/fleet/v1/alert-webhooks/:id", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.removeWebhook(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ removed: result.changed, id: result.id });
+  });
+
+  app.get("/api/fleet/v1/alert-deliveries", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    res.json(alertNotifier.deliveries({ limit: req.query?.limit, webhookId: req.query?.webhook_id }));
+  });
 
   app.get("/api/fleet/v1/workloads/:id/events", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
@@ -1600,6 +1692,7 @@ export function createObserver({
     leaseSnapshot,
     managedInfra,
     workloadPlane,
+    alertNotifier,
     // The maintenance beat, for tests: timer-owned in production, hand-driven
     // in tests (a pass reachable only from a 60s interval is untestable).
     maintenancePass,
@@ -1616,6 +1709,8 @@ export function createObserver({
       if (leaseSweepTimer) clearInterval(leaseSweepTimer);
       if (workloadHealthTimer) clearInterval(workloadHealthTimer);
       if (bootWorkloadHealthProbe) clearTimeout(bootWorkloadHealthProbe);
+      if (alertDispatchTimer) clearInterval(alertDispatchTimer);
+      if (bootAlertDispatch) clearTimeout(bootAlertDispatch);
       bookkeeper?.stop();
       store.close();
       statsStore.close();

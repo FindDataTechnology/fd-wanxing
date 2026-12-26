@@ -65,7 +65,20 @@
     "console_tenant_budget_set": "POST /api/wanxing/v1/console/tenants/:tenant/budget (console gate)",
     "console_tenant_budget_clear": "POST /api/wanxing/v1/console/tenants/:tenant/budget/clear (console gate)",
     "console_managed_infra_register": "POST /api/wanxing/v1/console/managed-infra (console gate; re-post same id re-points endpoints)",
-    "console_managed_infra_probe": "POST /api/wanxing/v1/console/managed-infra/:id/probe (console gate)"
+    "console_managed_infra_probe": "POST /api/wanxing/v1/console/managed-infra/:id/probe (console gate)",
+    "audit": "GET /api/fleet/v1/audit?limit=&workload_id=&action=&since=&until=",
+    "alert_webhooks_list": "GET /api/fleet/v1/alert-webhooks",
+    "alert_webhook_create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"], cooldown_secs?}",
+    "alert_webhook_test": "POST /api/fleet/v1/alert-webhooks/:id/test",
+    "alert_webhook_remove": "DELETE /api/fleet/v1/alert-webhooks/:id",
+    "alert_webhooks_dispatch": "POST /api/fleet/v1/alert-webhooks/dispatch",
+    "alert_deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id=",
+    "console_tenant_quota_set": "POST /api/wanxing/v1/console/tenants/:tenant/quota (console gate; PUT upstream)",
+    "console_managed_infra_remove": "POST /api/wanxing/v1/console/managed-infra/:id/remove (console gate; DELETE upstream)",
+    "console_alert_webhook_create": "POST /api/wanxing/v1/console/alert-webhooks (console gate)",
+    "console_alert_webhook_test": "POST /api/wanxing/v1/console/alert-webhooks/:id/test (console gate)",
+    "console_alert_webhook_remove": "POST /api/wanxing/v1/console/alert-webhooks/:id/delete (console gate; DELETE upstream)",
+    "console_alert_webhooks_dispatch": "POST /api/wanxing/v1/console/alert-webhooks/dispatch (console gate)"
   },
   "declaration": {
     "required": [
@@ -320,7 +333,11 @@
     "INVALID_BUDGET",
     "WORKLOAD_BUDGET_EXCEEDED",
     "TENANT_BUDGET_EXCEEDED",
-    "KEY_SCOPE_DENIED"
+    "KEY_SCOPE_DENIED",
+    "INVALID_ALERT_WEBHOOK",
+    "ALERT_WEBHOOK_NOT_FOUND",
+    "MANAGED_INFRA_NOT_FOUND",
+    "ALERT_DISPATCH_FAILED"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -583,5 +600,40 @@
       "shape": "{generated_at, alerts:[{scope: workload|tenant, id, display_name, tenant, level: warning|exceeded, period, limit_usd, spent_usd, remaining_usd, percent_used, threshold_percent, resets_at, updated_at}], summary:{total, warning, exceeded}}",
       "honesty": "only configured budgets that crossed the threshold or are exceeded are listed; no configured budgets => alerts=[] and zero summary (never fabricated alerts). Retired workloads are excluded from workload alerts."
     }
+  },
+  "audit_and_alert_webhooks": {
+    "audit": {
+      "endpoint": "GET /api/fleet/v1/audit?limit=&workload_id=&action=&since=&until=",
+      "shape": "{contract, generated_at, filters:{workload_id, action, since, until, limit}, total, shown, events:[{id, workload_id, action, actor, reason, at}]}",
+      "semantics": "one read across every workload's lifecycle audit events (declare/update/pause/resume/retire/version/key/listing/admission/budget), newest first; since/until accept epoch milliseconds or ISO-8601; limit defaults 50, max 500; malformed filters => 400 INVALID_QUERY. Capability: workloads."
+    },
+    "alert_webhooks": {
+      "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on all webhook/delivery routes; the 60s dispatch timer skips)",
+      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"], cooldown_secs?}; default events = both, cooldown_secs 0..86400 default 300; returns 201 with secret ONCE; list/detail never include secret",
+      "webhook_view_fields": [
+        "id",
+        "label",
+        "url",
+        "events",
+        "cooldown_secs",
+        "enabled",
+        "created_at",
+        "created_by",
+        "updated_at",
+        "updated_by",
+        "last_attempt_at",
+        "last_status",
+        "last_error"
+      ],
+      "sources": "budget alerts (warning|exceeded from /api/fleet/v1/budget-alerts) and managed-infra degradations (status unhealthy|unreachable from managed-infra summary); nothing else is inferred or fabricated",
+      "alert_key": "budget:<scope>:<id>:<level> or managed_infra:<id>:<status>; cooldown is per (webhook, alert_key) so an escalation (warning->exceeded / unhealthy->unreachable) has a new key and is delivered immediately",
+      "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of the exact raw request body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery; 2xx = delivered, anything else = failed with http status or error recorded; every attempt lands in runtime_alert_deliveries",
+      "payload": "{contract, id, event: budget|managed_infra|test, alert_key, level, generated_at, alert}",
+      "test": "POST /api/fleet/v1/alert-webhooks/:id/test sends event=test immediately (bypasses cooldown, still recorded as a delivery) and returns {webhook_id, delivery}",
+      "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped}",
+      "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}"
+    },
+    "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default",
+    "managed_infra_removal": "DELETE /api/fleet/v1/managed-infra/:id (console: POST /api/wanxing/v1/console/managed-infra/:id/remove) removes only Wanxing's declaration and last reading; the object keeps running under its owner; 404 MANAGED_INFRA_NOT_FOUND when unknown"
   }
 }

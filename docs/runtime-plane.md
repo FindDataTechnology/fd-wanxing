@@ -1,3 +1,7 @@
+| `us-wx-alert-webhooks` | 预算告警/被管对象退化按 webhook 签名投递并冷却去重，升级不吞；secret 仅创建时返回一次；失败与测试也落投递记录；测试/移除/手动扫描可跑；能力关闭 501 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`test-wanxing-console.mjs`；`OpsView` 告警 Webhook 面板；生产实测见 change tasks |
+| `us-wx-runtime-audit` | 跨 workload 生命周期审计一次读出，过滤/排序/总数正确，非法过滤 400；控制台可读、OpsView 可见 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`OpsView` 运行审计面板；生产实测见 change tasks |
+| `us-wx-managed-infra-remove` | 移除纳管只删萬星侧声明与读数、对象不停止不换主，汇总计数下降，未知 id 404；控制台按钮可操作 | 本文件 §2.8；`docs/managed-infra-plane.md` §2/§4；`scripts/test-runtime-v9.mjs`；`OpsView` 移除纳管按钮；生产实测见 change tasks |
+| `us-wx-tenant-quota-console` | 控制台按租户写入并发/速率配额（PUT 转发带操作者），非法输入 400，保存后真实限流生效 | 本文件 §2.8；`scripts/test-runtime-v9.mjs`；`test-wanxing-console.mjs`；`OpsView` 租户配额表单；生产实测见 change tasks |
 # AI 运行面（Runtime Plane）v1
 
 萬星 v4 定位的主干：AI 原生云端基础设施负责 **AI 的线上运行**。本文描述运行面契约、四条用户故事的落地位置与部署形态。
@@ -190,6 +194,29 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 入口路径对 workload-key 校验方法与路径：前缀 `/a` 匹配 `/a` 与 `/a/...`，不匹配 `/ab`；越权 → `403 KEY_SCOPE_DENIED`，错误体携带 `{method, path, allowed_methods, allowed_path_prefixes}`，记 `outcome="rejected"`（带 `key_id`）且不建租约、不计量、不计费。平台服务凭据不受作用域限制。
 - 控制台接口：`POST /api/wanxing/v1/console/tenants/:tenant/budget`、`POST .../budget/clear`；`GET /api/fleet/v1/budget-alerts`、`/tenant-budgets`、`/tenants/:tenant/budget` 走 console gate 读面。`OpsView` 新增：workload 预算告警阈值输入与告警徽标、「租户级花费预算」表单/列表（编辑/清除）、预算告警条、凭据表单的方法/路径前缀输入与列表作用域列。
 
+### 2.8 告警通知 Webhook、全局运行审计与租户配额控制台（v9）
+
+**告警通知 Webhook（能力开关 `alert_webhooks`）**
+
+- 两类来源、不推断不编造：① 预算告警（`GET /api/fleet/v1/budget-alerts` 里的 `warning`/`exceeded`，覆盖 workload 与租户预算）；② 被管基础设施退化（managed-infra summary 里状态为 `unhealthy` 或 `unreachable` 的对象）。没有来源就 `evaluated=0`，不会生成虚假告警。
+- 管理接口（fleet service credential）：`GET /api/fleet/v1/alert-webhooks` 列出（**永不返回 secret**）；`POST /api/fleet/v1/alert-webhooks` `{label, url, events?[], cooldown_secs?}` → `201` 且**仅此一次**返回 `secret`（`whsec_...`）；`POST /api/fleet/v1/alert-webhooks/:id/test` 立即发一条 `event="test"`；`DELETE /api/fleet/v1/alert-webhooks/:id` 移除；`POST /api/fleet/v1/alert-webhooks/dispatch` 手动触发一次扫描；`GET /api/fleet/v1/alert-deliveries?limit=&webhook_id=` 读投递记录。
+- 校验：`label` 非空 ≤100 单行；`url` http(s) 且不内嵌凭据；`events` 默认 `["budget","managed_infra"]`，只能是这两者且非空；`cooldown_secs` 整数 0–86400 默认 300；非法 → `400 INVALID_ALERT_WEBHOOK` + `details`；未知 id → `404 ALERT_WEBHOOK_NOT_FOUND`。
+- 告警键与冷却：`alert_key` 为 `budget:<scope>:<id>:<level>` 或 `managed_infra:<id>:<status>`，冷却按 `(webhook, alert_key)` 计；同一状态在冷却内不重复投递，升级（`warning`→`exceeded`、`unhealthy`→`unreachable`）因 key 变化立即再投。
+- 投递与签名：向 webhook URL 发 `POST` JSON `{contract, id, event, alert_key, level, generated_at, alert}`，头带 `x-wanxing-signature: sha256=<对原始请求体算的 HMAC-SHA256 hex>`、`x-wanxing-timestamp`、`x-wanxing-event`、`x-wanxing-delivery`；2xx 记 `delivered`，其余/超时记 `failed`（带 `http_status` 或 `error`）。**每次尝试**（含失败与测试）都落 `runtime_alert_deliveries`，并更新 webhook 的 `last_attempt_at/last_status/last_error`。
+- 节奏：observer 每 60s 自动 `dispatchAll()`，启动后 15s 先跑一次；能力被禁用时路由 `501 CAPABILITY_NOT_AVAILABLE`、定时器跳过。
+- 控制台：facade 增加读面 `GET /api/fleet/v1/alert-webhooks`、`/alert-deliveries`；写路由 `POST /api/wanxing/v1/console/alert-webhooks`、`.../alert-webhooks/dispatch`、`.../alert-webhooks/:id/test`、`.../alert-webhooks/:id/delete`（上游 `DELETE`）。`OpsView` 新增「告警通知 Webhook」面板：创建表单（名称/URL/事件勾选/冷却秒数；创建后一次性展示 secret 与验签说明）、手动扫描、列表最近投递状态/时间、每项发送测试/移除、最近投递记录。
+
+**全局运行审计（`GET /api/fleet/v1/audit`）**
+
+- 一次读出全部 workload 的生命周期审计事件（声明/更新/pause/resume/retire/版本/凭据/上架审核/准入/预算/结算与争议；租户配额属于租户级配置，不写入 workload 审计），按 `at DESC, id DESC` 排序：`?limit=`（默认 50，最大 500）、`&workload_id=`、`&action=`、`&since=&until=`（epoch ms 或 ISO-8601，非法或 `since > until` → `400 INVALID_QUERY`）。
+- 响应：`{contract, generated_at, filters, total, shown, events:[{id, workload_id, action, actor, reason, at}]}`；`total` 是过滤后的总数，`shown` 是本页条数。控制台读面 `GET /api/fleet/v1/audit` 走 console gate；`OpsView` 新增「运行审计」面板展示最近 20 条并可刷新。
+- 审计事件只追加不删除；raw 事件清理不影响 `runtime_workload_events`。
+
+**租户配额控制台编辑**
+
+- observer 既有 `GET/PUT /api/fleet/v1/tenants/:tenant/quota`；v9 在 facade 增加 `POST /api/wanxing/v1/console/tenants/:tenant/quota`（console gate，`PUT` 转发，`x-wanxing-actor` 为控制台身份），并在 `OpsView` 的「AI 运行面」面板内新增「租户并发与速率配额」表单：按租户填最大并发租约 / 每分钟调用上限（可只填一项，省略字段保留已有配置或部署默认），保存后显示 observer 返回的实际配额与来源。
+- 被管基础设施移除纳管：observer `DELETE /api/fleet/v1/managed-infra/:id`，facade `POST /api/wanxing/v1/console/managed-infra/:id/remove`（上游 `DELETE`），`OpsView` 每对象「移除纳管」按钮；只删萬星侧声明与最近一次读数，对象本身继续由原主运行，未知 id `404 MANAGED_INFRA_NOT_FOUND`。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -218,8 +245,8 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
-- 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
 ## 6. 与蓝图故事的对应

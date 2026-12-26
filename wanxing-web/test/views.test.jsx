@@ -1242,3 +1242,47 @@ test("runtime plane v8: OpsView exposes tenant budget, budget alerts, key scope 
     assert.ok(src.includes(needle), `OpsView missing v8 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v9: alert webhooks, audit feed, tenant quota, managed remove ──
+test("runtime plane v9: OpsView exposes alert webhook management, delivery log, audit feed, tenant quota and managed-infra removal markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "alert-webhooks-panel",
+    "alert-webhooks-dispatch",
+    "alert-webhook-form",
+    "alert-webhook-label",
+    "alert-webhook-url",
+    "alert-webhook-cooldown",
+    "alert-webhook-event-budget",
+    "alert-webhook-event-managed-infra",
+    "alert-webhook-submit",
+    "alert-webhook-secret",
+    "alert-webhook-row-",
+    "alert-webhook-test-",
+    "alert-webhook-delete-",
+    "alert-deliveries-list",
+    "alert-delivery-",
+    "loadAlertWebhooks",
+    "createAlertWebhook",
+    "removeAlertWebhook",
+    "testAlertWebhook",
+    "dispatchAlerts",
+    "x-wanxing-signature",
+    "audit-panel",
+    "audit-refresh",
+    "audit-event-",
+    "loadAuditEvents",
+    "tenant-quota-panel",
+    "tenant-quota-form",
+    "tenant-quota-tenant",
+    "tenant-quota-concurrency",
+    "tenant-quota-rate",
+    "tenant-quota-save",
+    "saveTenantQuota",
+    "managed-infra-remove-",
+    "removeManagedInfra",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v9 surface marker: ${needle}`);
+  }
+});

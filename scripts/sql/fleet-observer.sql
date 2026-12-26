@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workload_events (
   at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_events_wl ON observer.runtime_workload_events(workload_id, at);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_events_at ON observer.runtime_workload_events(at);
 
 CREATE TABLE IF NOT EXISTS observer.runtime_tenant_quotas (
   tenant TEXT PRIMARY KEY,
@@ -230,6 +231,41 @@ CREATE TABLE IF NOT EXISTS observer.runtime_tenant_budgets (
   updated_at BIGINT NOT NULL,
   updated_by TEXT NOT NULL DEFAULT ''
 );
+
+-- v9 runtime plane: outbound alert webhooks (budget / managed-infra) and the
+-- delivery log of signed attempts.
+CREATE TABLE IF NOT EXISTS observer.runtime_alert_webhooks (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  url TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  events_json TEXT NOT NULL,
+  cooldown_secs BIGINT NOT NULL DEFAULT 300,
+  enabled BIGINT NOT NULL DEFAULT 1,
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  updated_at BIGINT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  last_attempt_at BIGINT,
+  last_status TEXT,
+  last_error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
+  id TEXT PRIMARY KEY,
+  webhook_id TEXT NOT NULL,
+  event TEXT NOT NULL,
+  alert_key TEXT NOT NULL,
+  level TEXT NOT NULL,
+  status TEXT NOT NULL,
+  http_status BIGINT,
+  error TEXT,
+  attempted_at BIGINT NOT NULL,
+  duration_ms BIGINT,
+  payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_webhook ON observer.runtime_alert_deliveries(webhook_id, attempted_at);
+CREATE INDEX IF NOT EXISTS idx_runtime_alert_deliveries_key ON observer.runtime_alert_deliveries(webhook_id, alert_key, attempted_at);
 
 CREATE TABLE IF NOT EXISTS observer.runtime_leases (
   lease_id TEXT PRIMARY KEY,

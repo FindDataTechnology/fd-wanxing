@@ -138,6 +138,21 @@ export function OpsView() {
   const [managedBusy, setManagedBusy] = useState(null); // "register" | `probe:${id}`
   const [managedErr, setManagedErr] = useState("");
   const [managedDraft, setManagedDraft] = useState({ id: "", kind: "runner-fleet", display_name: "", owner: "", health: "", capacity: "", usage: "" });
+  // Runtime plane v9: tenant quota console editing, alert webhook management
+  // (budget + managed-infra), delivery log, global audit feed.
+  const [tenantQuotaDrafts, setTenantQuotaDrafts] = useState({ tenant: "", max_concurrent_leases: "", max_calls_per_minute: "" });
+  const [tenantQuotaBusy, setTenantQuotaBusy] = useState(false);
+  const [tenantQuotaErr, setTenantQuotaErr] = useState("");
+  const [tenantQuotaMsg, setTenantQuotaMsg] = useState("");
+  const [alertWebhooks, setAlertWebhooks] = useState([]);
+  const [alertDeliveries, setAlertDeliveries] = useState([]);
+  const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
+  const [alertErr, setAlertErr] = useState("");
+  const [alertMsg, setAlertMsg] = useState("");
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true }, cooldown_secs: "300" });
+  const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret} shown once
+  const [audit, setAudit] = useState(null); // {events,total,shown}
+  const [auditErr, setAuditErr] = useState("");
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -161,6 +176,8 @@ export function OpsView() {
     load();
     loadTenantBudgets();
     loadManagedInfra();
+    loadAlertWebhooks();
+    loadAuditEvents();
     const t = setInterval(load, 30_000);
     return () => {
       live = false;
@@ -523,6 +540,207 @@ export function OpsView() {
       setTenantBudgetErr(String(err?.message || err));
     } finally {
       setTenantBudgetBusy(null);
+    }
+  };
+
+  // Runtime plane v9: alert webhooks + delivery log, global audit feed, tenant
+  // quota editing and managed-infra removal. Every write goes through the
+  // console gate; the observer stays the single validator.
+  const loadAlertWebhooks = async () => {
+    try {
+      const [wr, dr] = await Promise.all([
+        authFetch("/api/fleet/v1/alert-webhooks"),
+        authFetch("/api/fleet/v1/alert-deliveries?limit=20"),
+      ]);
+      if (wr.ok) {
+        const d = await wr.json().catch(() => null);
+        if (d) setAlertWebhooks(Array.isArray(d.webhooks) ? d.webhooks : []);
+      }
+      if (dr.ok) {
+        const d = await dr.json().catch(() => null);
+        if (d) setAlertDeliveries(Array.isArray(d.deliveries) ? d.deliveries : []);
+      }
+    } catch { /* quiet: keep last readout */ }
+  };
+
+  const loadAuditEvents = async () => {
+    try {
+      const r = await authFetch("/api/fleet/v1/audit?limit=20");
+      if (r.status === 401 || r.status === 403) return;
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setAudit(d);
+      setAuditErr("");
+    } catch (err) {
+      setAuditErr(String(err?.message || err));
+    }
+  };
+
+  const createAlertWebhook = async (e) => {
+    e.preventDefault();
+    setAlertBusy("create");
+    setAlertErr("");
+    setAlertMsg("");
+    setIssuedWebhookSecret(null);
+    try {
+      const d = alertDraft;
+      const label = String(d.label ?? "").trim();
+      const url = String(d.url ?? "").trim();
+      if (!label) throw new Error("请填写 Webhook 名称");
+      if (!url) throw new Error("请填写 Webhook URL");
+      const events = Object.keys(d.events ?? {}).filter((k) => d.events[k]);
+      if (events.length === 0) throw new Error("至少选择一个告警事件");
+      const body = { label, url, events };
+      if (String(d.cooldown_secs ?? "").trim()) {
+        const cd = Number(d.cooldown_secs);
+        if (!Number.isInteger(cd) || cd < 0 || cd > 86400) throw new Error("冷却秒数必须是 0–86400 的整数");
+        body.cooldown_secs = cd;
+      }
+      const r = await authFetch("/api/wanxing/v1/console/alert-webhooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true }, cooldown_secs: "300" });
+      setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const removeAlertWebhook = async (id) => {
+    setAlertBusy(`delete:${id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setIssuedWebhookSecret((prev) => (prev?.id === id ? null : prev));
+      setAlertMsg("已移除告警 Webhook");
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const testAlertWebhook = async (id) => {
+    setAlertBusy(`test:${id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      const dl = d?.delivery;
+      setAlertMsg(dl?.status === "delivered"
+        ? `测试通知已送达（HTTP ${dl.http_status}）`
+        : `测试通知失败：${dl?.error || dl?.status || "unknown"}`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const dispatchAlerts = async () => {
+    setAlertBusy("dispatch");
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch("/api/wanxing/v1/console/alert-webhooks/dispatch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setAlertMsg(`已扫描 ${d.evaluated ?? 0} 条告警：尝试 ${d.attempted ?? 0}，送达 ${d.delivered ?? 0}，失败 ${d.failed ?? 0}，冷却跳过 ${d.skipped ?? 0}`);
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const saveTenantQuota = async (e) => {
+    e.preventDefault();
+    setTenantQuotaBusy(true);
+    setTenantQuotaErr("");
+    setTenantQuotaMsg("");
+    try {
+      const d = tenantQuotaDrafts;
+      const tenant = String(d.tenant ?? "").trim();
+      if (!tenant) throw new Error("请填写租户 ID");
+      const body = {};
+      for (const field of ["max_concurrent_leases", "max_calls_per_minute"]) {
+        const raw = String(d[field] ?? "").trim();
+        if (!raw) continue;
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 1) throw new Error(`${field === "max_concurrent_leases" ? "最大并发租约" : "每分钟调用上限"}必须是正整数`);
+        body[field] = n;
+      }
+      if (Object.keys(body).length === 0) throw new Error("至少填写一项配额");
+      const r = await authFetch(`/api/wanxing/v1/console/tenants/${encodeURIComponent(tenant)}/quota`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setTenantQuotaMsg(`已保存租户 ${res.tenant ?? tenant} 配额：并发 ${res.max_concurrent_leases} · 每分钟 ${res.max_calls_per_minute}（${res.source ?? "configured"}）`);
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setTenantQuotaErr(String(err?.message || err));
+    } finally {
+      setTenantQuotaBusy(false);
+    }
+  };
+
+  const removeManagedInfra = async (id) => {
+    setManagedBusy(`remove:${id}`);
+    setManagedErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/managed-infra/${encodeURIComponent(id)}/remove`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await loadManagedInfra();
+      await reloadWorkloadBoard();
+      await loadAuditEvents();
+    } catch (err) {
+      setManagedErr(String(err?.message || err));
+    } finally {
+      setManagedBusy(null);
     }
   };
 
@@ -1331,6 +1549,13 @@ export function OpsView() {
                   onClick={() => probeManagedInfra(o.id)}
                   className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
                 >{managedBusy === `probe:${o.id}` ? "探测中…" : "重新探测"}</button>
+                <button
+                  type="button"
+                  data-testid={`managed-infra-remove-${o.id}`}
+                  disabled={Boolean(managedBusy)}
+                  onClick={() => removeManagedInfra(o.id)}
+                  className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs disabled:opacity-50"
+                >{managedBusy === `remove:${o.id}` ? "移除中…" : "移除纳管"}</button>
               </div>
               <div className="text-xs text-slate-500">
                 归属：{o.owner}（不改归属 · 只读契约读数）
@@ -1481,6 +1706,52 @@ export function OpsView() {
               ))}
             </div>
           )}
+        </div>
+        <div data-testid="tenant-quota-panel" className="rounded-lg border border-slate-100 dark:border-slate-900 p-2 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">租户并发与速率配额</span>
+            <span className="text-xs text-slate-400">按租户覆盖最大并发租约 / 每分钟调用上限（未配置走部署默认值）· 超限返回 429 TENANT_QUOTA_EXCEEDED / TENANT_RATE_LIMITED</span>
+          </div>
+          <form onSubmit={saveTenantQuota} data-testid="tenant-quota-form" className="flex flex-wrap gap-2 items-end">
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">租户 ID *</span>
+              <input
+                data-testid="tenant-quota-tenant"
+                className={wInputCls}
+                value={tenantQuotaDrafts.tenant}
+                placeholder="例如 tenant-a"
+                onChange={(e) => setTenantQuotaDrafts((d) => ({ ...d, tenant: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">最大并发租约（可空）</span>
+              <input
+                data-testid="tenant-quota-concurrency"
+                className={wInputCls}
+                value={tenantQuotaDrafts.max_concurrent_leases}
+                placeholder="例如 16"
+                onChange={(e) => setTenantQuotaDrafts((d) => ({ ...d, max_concurrent_leases: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">每分钟调用上限（可空）</span>
+              <input
+                data-testid="tenant-quota-rate"
+                className={wInputCls}
+                value={tenantQuotaDrafts.max_calls_per_minute}
+                placeholder="例如 600"
+                onChange={(e) => setTenantQuotaDrafts((d) => ({ ...d, max_calls_per_minute: e.target.value }))}
+              />
+            </label>
+            <button
+              type="submit"
+              data-testid="tenant-quota-save"
+              disabled={tenantQuotaBusy}
+              className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+            >{tenantQuotaBusy ? "保存中…" : "保存租户配额"}</button>
+          </form>
+          {tenantQuotaErr && <div data-testid="tenant-quota-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{tenantQuotaErr}</div>}
+          {tenantQuotaMsg && <div data-testid="tenant-quota-ok" className="text-xs text-emerald-600 dark:text-emerald-400">{tenantQuotaMsg}</div>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -2423,6 +2694,170 @@ export function OpsView() {
             </div>
           );
         })}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-3" data-testid="alert-webhooks-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            告警通知 Webhook <span className="text-xs font-normal text-slate-400">（预算阈值 / 被管基础设施退化 · HMAC-SHA256 签名 · 冷却去重 · 每次投递留痕）</span>
+          </div>
+          <button
+            type="button"
+            data-testid="alert-webhooks-dispatch"
+            disabled={Boolean(alertBusy)}
+            onClick={() => dispatchAlerts()}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+          >{alertBusy === "dispatch" ? "扫描中…" : "立即扫描告警"}</button>
+        </div>
+        <form onSubmit={createAlertWebhook} data-testid="alert-webhook-form" className="flex flex-wrap gap-2 items-end">
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">名称 *</span>
+            <input
+              data-testid="alert-webhook-label"
+              className={wInputCls}
+              value={alertDraft.label}
+              placeholder="例如 运营值班群"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, label: e.target.value }))}
+            />
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">URL *</span>
+            <input
+              data-testid="alert-webhook-url"
+              className={wInputCls}
+              value={alertDraft.url}
+              placeholder="https://hooks.example.com/wanxing"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, url: e.target.value }))}
+            />
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">冷却秒数（0–86400）</span>
+            <input
+              data-testid="alert-webhook-cooldown"
+              className={wInputCls}
+              value={alertDraft.cooldown_secs}
+              placeholder="300"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, cooldown_secs: e.target.value }))}
+            />
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-budget"
+              checked={Boolean(alertDraft.events?.budget)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, budget: e.target.checked } }))}
+            />
+            <span>预算告警</span>
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-managed-infra"
+              checked={Boolean(alertDraft.events?.managed_infra)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, managed_infra: e.target.checked } }))}
+            />
+            <span>被管对象退化</span>
+          </label>
+          <button
+            type="submit"
+            data-testid="alert-webhook-submit"
+            disabled={Boolean(alertBusy)}
+            className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+          >{alertBusy === "create" ? "创建中…" : "创建 Webhook"}</button>
+        </form>
+        {alertErr && <div data-testid="alert-webhook-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{alertErr}</div>}
+        {alertMsg && <div data-testid="alert-webhook-msg" className="text-xs text-slate-600 dark:text-slate-300">{alertMsg}</div>}
+        {issuedWebhookSecret && (
+          <div data-testid="alert-webhook-secret" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/10 p-2 text-xs space-y-1">
+            <div>Webhook <b>{issuedWebhookSecret.label}</b> 的签名密钥（只显示这一次，请立即保存）：</div>
+            <code className="font-mono break-all">{issuedWebhookSecret.secret}</code>
+            <div className="text-slate-400">校验：对原始请求体算 HMAC-SHA256，比对请求头 <span className="font-mono">x-wanxing-signature: sha256=&lt;hex&gt;</span>；请求还带 <span className="font-mono">x-wanxing-event / x-wanxing-timestamp / x-wanxing-delivery</span></div>
+          </div>
+        )}
+        {alertWebhooks.length === 0 && (
+          <div className="text-xs text-slate-400">尚未登记告警 Webhook——创建后 observer 会每 60 秒扫描已配置预算告警与被管对象退化，按冷却去重签名投递。</div>
+        )}
+        {alertWebhooks.length > 0 && (
+          <div className="space-y-1">
+            {alertWebhooks.map((w) => (
+              <div key={w.id} data-testid={`alert-webhook-row-${w.id}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
+                <span className="font-medium">{w.label}</span>
+                <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
+                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev)).join(" / ")}</span>
+                <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
+                <span className={`px-1.5 rounded ${w.last_status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : w.last_status === "failed" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
+                  {w.last_status === "delivered" ? "最近送达" : w.last_status === "failed" ? "最近失败" : "尚未投递"}
+                </span>
+                {w.last_attempt_at && <span className="text-slate-400">{fmtWhen(w.last_attempt_at)}</span>}
+                {w.last_error && <span className="text-rose-600 dark:text-rose-400 truncate max-w-[16rem]" title={w.last_error}>{w.last_error}</span>}
+                <span className="ml-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid={`alert-webhook-test-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => testAlertWebhook(w.id)}
+                    className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                  >{alertBusy === `test:${w.id}` ? "发送中…" : "发送测试"}</button>
+                  <button
+                    type="button"
+                    data-testid={`alert-webhook-delete-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => removeAlertWebhook(w.id)}
+                    className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                  >{alertBusy === `delete:${w.id}` ? "移除中…" : "移除"}</button>
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        {alertDeliveries.length > 0 && (
+          <div className="space-y-1" data-testid="alert-deliveries-list">
+            <div className="text-xs font-medium text-slate-500">最近投递（含测试；失败也留痕）</div>
+            {alertDeliveries.map((d) => (
+              <div key={d.id} data-testid={`alert-delivery-${d.id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">{fmtWhen(d.attempted_at)}</span>
+                <span className={`px-1.5 rounded ${d.status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"}`}>
+                  {d.status === "delivered" ? "送达" : "失败"}
+                </span>
+                <span className="text-slate-500">{d.event} · {d.level}</span>
+                <span className="font-mono text-slate-500 break-all">{d.alert_key}</span>
+                {d.http_status != null && <span className="text-slate-400">HTTP {d.http_status}</span>}
+                {d.error && <span className="text-rose-600 dark:text-rose-400">{d.error}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="audit-panel">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold">
+            运行审计 <span className="text-xs font-normal text-slate-400">（跨 workload 生命周期事件 · 最近 20 条）</span>
+          </div>
+          <button
+            type="button"
+            data-testid="audit-refresh"
+            onClick={() => loadAuditEvents()}
+            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+          >刷新审计</button>
+        </div>
+        {auditErr && <div data-testid="audit-error" className="text-xs text-rose-600 dark:text-rose-400">审计加载失败：{auditErr}</div>}
+        {!audit && !auditErr && <div className="text-xs text-slate-400">暂无审计读数（需要控制台只读会话）。</div>}
+        {audit && (audit.events ?? []).length === 0 && <div className="text-xs text-slate-400">尚无生命周期审计事件。</div>}
+        {audit && (audit.events ?? []).length > 0 && (
+          <div className="space-y-1">
+            {(audit.events ?? []).map((ev) => (
+              <div key={ev.id} data-testid={`audit-event-${ev.id}`} className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400 whitespace-nowrap">{fmtWhen(ev.at)}</span>
+                <span className="px-1.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300 font-mono">{ev.action}</span>
+                <span className="font-mono font-medium">{ev.workload_id}</span>
+                <span className="text-slate-500">{ev.actor || "—"}</span>
+                {ev.reason && <span className="text-slate-400 truncate max-w-[24rem]" title={ev.reason}>{ev.reason}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+        {audit && <div className="text-[11px] text-slate-400">共 {audit.total ?? 0} 条，显示最近 {audit.shown ?? (audit.events ?? []).length} 条 · GET /api/fleet/v1/audit</div>}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 text-sm space-y-2" data-testid="cells-panel">
