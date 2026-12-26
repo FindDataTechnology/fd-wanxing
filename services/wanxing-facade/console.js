@@ -332,6 +332,10 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
     app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
+    // Runtime plane v6: listing review queue + catalog reads under the console gate.
+    app.get("/api/fleet/v1/listings", fleetForward((req) => `/api/fleet/v1/listings${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/catalog/workloads", fleetForward(() => "/api/fleet/v1/catalog/workloads"));
+    app.get("/api/fleet/v1/catalog/workloads/:id", fleetForward((req) => `/api/fleet/v1/catalog/workloads/${encodeURIComponent(req.params.id)}`));
     app.get("/api/fleet/v1/leases", fleetForward((req) => `/api/fleet/v1/leases${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/tenants/:tenant/quota", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`));
 
@@ -363,7 +367,10 @@ export function registerConsoleRoutes(app, {
         r = await observerFetch(`/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/${action}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-wanxing-actor": actor },
-          body: JSON.stringify({ reason: typeof req.body?.reason === "string" ? req.body.reason : null }),
+          body: JSON.stringify({
+            reason: typeof req.body?.reason === "string" ? req.body.reason : null,
+            ...(typeof req.body?.migration_advice === "string" ? { migration_advice: req.body.migration_advice } : {}),
+          }),
         });
       } catch (e) {
         return res.status(502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
@@ -407,6 +414,39 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements`));
     app.post("/api/wanxing/v1/console/workloads/:id/invocations/:invocationId/dispute", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations/${encodeURIComponent(req.params.invocationId)}/dispute`));
+    // Runtime plane v6: listing submission + operator review under the console
+    // gate; the observer is still the only validator/auditor.
+    app.post("/api/wanxing/v1/console/workloads/:id/listing/submit", express.json({ limit: "16kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/listing/submit`));
+    app.post("/api/wanxing/v1/console/workloads/:id/listing/approve", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/listing/approve`));
+    app.post("/api/wanxing/v1/console/workloads/:id/listing/reject", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/listing/reject`));
+
+    // Runtime plane v6: public catalog + playground trial. These two faces are
+    // deliberately ungated (a developer evaluating a service does not need a
+    // console session); the facade only swaps in its service credential and
+    // never exposes it. The observer applies listing/credential/billing rules.
+    const publicRuntimeForward = async (req, res, upstreamPath) => {
+      let r;
+      try {
+        const init = { method: req.method, headers: {} };
+        if (req.method === "POST") {
+          init.headers["Content-Type"] = "application/json";
+          init.headers["x-wanxing-actor"] = "public-playground";
+          init.body = JSON.stringify(req.body ?? {});
+        }
+        r = await observerFetch(upstreamPath, init);
+      } catch (e) {
+        return res.status(502).json({ error: { code: "OBSERVER_UNAVAILABLE", message: `fleet observer unavailable: ${e?.message || e}` } });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      return res.status(r.status).type(r.headers.get("content-type") || "application/json").send(body);
+    };
+    app.get("/api/wanxing/v1/catalog/workloads", (req, res) => publicRuntimeForward(req, res, "/api/fleet/v1/catalog/workloads"));
+    app.get("/api/wanxing/v1/catalog/workloads/:id", (req, res) => publicRuntimeForward(req, res, `/api/fleet/v1/catalog/workloads/${encodeURIComponent(req.params.id)}`));
+    app.post("/api/wanxing/v1/catalog/workloads/:id/playground", express.json({ limit: "48kb" }), (req, res) =>
+      publicRuntimeForward(req, res, `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/playground`));
   }
 
   // ── Auto-minted key lifecycle (auto-billing-key 5.1b) ───────────────────

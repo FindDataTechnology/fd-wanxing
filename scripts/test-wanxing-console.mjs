@@ -195,6 +195,61 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           affected_settlements: [{ id: "stl_1", status: "frozen", frozen: true }],
         }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/listings")) {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 1,
+          listings: [{ workload_id: "wx-demo", display_name: "Demo", kind: "agent-service", owner: "platform", status: "online", listing: { status: "pending" } }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/catalog/workloads") {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 1,
+          workloads: [{ id: "wx-demo", display_name: "Demo", description: "demo", category: "mcp-tool", calling_method: "POST entry", pricing: { currency: "USD", unit_price_usd: 0.01, priced: true, basis: "calls" }, playground: { enabled: true, path: "/echo", method: "POST" } }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/catalog/workloads/wx-demo") {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 1,
+          workload: { id: "wx-demo", display_name: "Demo", description: "demo" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/listing/submit") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          listing: { status: "pending", ...JSON.parse(init.body || "{}") },
+          workload: { id: "wx-demo", listing: { status: "pending" } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/listing/approve") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          listing: { status: "approved", listed: true },
+          workload: { id: "wx-demo", listing: { status: "approved" } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/listing/reject") && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          listing: { status: "rejected", rejection_reason: body.reason || null },
+          workload: { id: "wx-demo", listing: { status: "rejected", rejection_reason: body.reason || null } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/playground") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", trial: true, workload_id: "wx-demo",
+          request: { method: "POST", path: "/echo" }, upstream_status: 200, ok: true,
+          body: { ok: true, echo: JSON.parse(init.body || "{}").payload ?? null },
+          billing: { charged: false, amount_usd: 0, quota_deducted: false, note: "试调不扣额度" },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/retire") && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          id: "wx-demo", status: "retired", events: [],
+          retirement: { migration_advice: body.migration_advice ?? null, reason: body.reason ?? null },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/") && (init.method || "GET") === "POST") {
         const action = url.split("/").pop();
         return new Response(JSON.stringify({ id: "wx-demo", status: action === "pause" ? "paused" : action === "resume" ? "online" : "retired", events: [] }), { headers: { "Content-Type": "application/json" } });
@@ -1186,6 +1241,107 @@ test("runtime plane v5: console forwards SLA readout, settlement create/detail a
     assert.equal(dc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/inv-1/dispute");
     assert.equal(dc.headers["x-wanxing-actor"], "console");
     assert.deepEqual(JSON.parse(dc.body), { reason: "meter mismatch" });
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v6: listing review + public catalog/playground + retire advice ─
+test("runtime plane v6: console gate covers listing review/retire, while public catalog + playground proxy with the service credential", async () => {
+  const { srv, base, packsSrv, obsCalls, obsUrls } = await harness();
+  try {
+    // Gated surfaces refuse unauthenticated reads/writes.
+    assert.equal((await fetch(`${base}/api/fleet/v1/listings`)).status, 401);
+    assert.equal((await fetch(`${base}/api/fleet/v1/catalog/workloads`)).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/submit`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/approve`, { method: "POST" })).status, 401);
+    assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/reject`, { method: "POST" })).status, 401);
+
+    const listings = await fetch(`${base}/api/fleet/v1/listings?status=pending`, { headers: H });
+    assert.equal(listings.status, 200);
+    assert.equal((await listings.json()).listings[0].workload_id, "wx-demo");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/listings?status=pending");
+
+    const consoleCatalog = await fetch(`${base}/api/fleet/v1/catalog/workloads`, { headers: H });
+    assert.equal(consoleCatalog.status, 200);
+    assert.equal((await consoleCatalog.json()).workloads[0].id, "wx-demo");
+    assert.equal(obsUrls.at(-1), "https://obs.internal/api/fleet/v1/catalog/workloads");
+
+    const submit = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/submit`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ description: "demo", category: "mcp-tool", calling_method: "POST entry", playground_path: "/echo", playground_method: "POST" }),
+    });
+    assert.equal(submit.status, 200);
+    assert.equal((await submit.json()).listing.status, "pending");
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/listing/submit");
+    assert.equal(sc.headers["x-wanxing-actor"], "console");
+    assert.equal(JSON.parse(sc.body).description, "demo");
+
+    const approve = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/approve`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: "{}",
+    });
+    assert.equal(approve.status, 200);
+    assert.equal((await approve.json()).listing.status, "approved");
+    assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/listing/approve");
+
+    const reject = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/listing/reject`, {
+      method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ reason: "缺少说明" }),
+    });
+    assert.equal(reject.status, 200);
+    assert.equal((await reject.json()).listing.rejection_reason, "缺少说明");
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/listing/reject");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
+
+    // Public catalog + detail + playground need no console session; observer still
+    // receives the facade's service credential, never leaked to the browser.
+    const pubCatalog = await fetch(`${base}/api/wanxing/v1/catalog/workloads`);
+    assert.equal(pubCatalog.status, 200);
+    assert.equal((await pubCatalog.json()).workloads[0].playground.path, "/echo");
+    const pc = obsCalls.at(-1);
+    assert.equal(pc.url, "https://obs.internal/api/fleet/v1/catalog/workloads");
+    assert.equal(pc.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.equal(pubCatalog.headers.get("authorization"), null);
+
+    const pubDetail = await fetch(`${base}/api/wanxing/v1/catalog/workloads/wx-demo`);
+    assert.equal(pubDetail.status, 200);
+    assert.equal((await pubDetail.json()).workload.id, "wx-demo");
+    assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/catalog/workloads/wx-demo");
+
+    const play = await fetch(`${base}/api/wanxing/v1/catalog/workloads/wx-demo/playground`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ payload: { hello: "v6" } }),
+    });
+    assert.equal(play.status, 200);
+    const pj = await play.json();
+    assert.equal(pj.trial, true);
+    assert.equal(pj.billing.charged, false);
+    assert.deepEqual(pj.body.echo, { hello: "v6" });
+    const plc = obsCalls.at(-1);
+    assert.equal(plc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/playground");
+    assert.equal(plc.method, "POST");
+    assert.equal(plc.headers.Authorization, `Bearer ${TOKEN}`);
+    assert.equal(plc.headers["x-wanxing-actor"], "public-playground");
+    assert.deepEqual(JSON.parse(plc.body), { payload: { hello: "v6" } });
+
+    // Console retirement forwards the migration advice (and sets the actor).
+    const retire = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/retire`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ reason: "sunset", migration_advice: "迁移到 wx-demo-v2" }),
+    });
+    assert.equal(retire.status, 200);
+    assert.equal((await retire.json()).retirement.migration_advice, "迁移到 wx-demo-v2");
+    const rec = obsCalls.at(-1);
+    assert.equal(rec.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/retire");
+    assert.equal(rec.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(rec.body), { reason: "sunset", migration_advice: "迁移到 wx-demo-v2" });
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

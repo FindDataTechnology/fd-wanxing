@@ -110,12 +110,42 @@ CREATE TABLE IF NOT EXISTS observer.runtime_workloads (
   health_reason TEXT,
   health_probed_at BIGINT,
   active_version TEXT NOT NULL DEFAULT 'v1',
+  listing_status TEXT NOT NULL DEFAULT 'unlisted',
+  listing_description TEXT,
+  listing_category TEXT,
+  listing_calling_method TEXT,
+  listing_playground_enabled INTEGER NOT NULL DEFAULT 1,
+  listing_playground_path TEXT NOT NULL DEFAULT '/',
+  listing_playground_method TEXT NOT NULL DEFAULT 'GET',
+  listing_submitted_at BIGINT,
+  listing_reviewed_at BIGINT,
+  listing_reviewed_by TEXT NOT NULL DEFAULT '',
+  listing_rejection_reason TEXT,
+  retire_reason TEXT,
+  retire_migration TEXT,
+  retired_at BIGINT,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL,
   status_changed_at BIGINT NOT NULL
 );
 -- v4 runtime plane: active version selector for workloads created before v4.
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS active_version TEXT NOT NULL DEFAULT 'v1';
+-- v6 runtime plane: listing review gate (目录上架审核) + structured retirement
+-- notice (下架 + 迁移建议). Idempotent for pre-v6 databases.
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_status TEXT NOT NULL DEFAULT 'unlisted';
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_description TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_category TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_calling_method TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_playground_enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_playground_path TEXT NOT NULL DEFAULT '/';
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_playground_method TEXT NOT NULL DEFAULT 'GET';
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_submitted_at BIGINT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_reviewed_at BIGINT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_reviewed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_rejection_reason TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retire_reason TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retire_migration TEXT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retired_at BIGINT;
 
 -- v4 runtime plane: immutable published versions. The workload row always
 -- mirrors the active version's entry_url/requirements (legacy behavior stays

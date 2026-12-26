@@ -123,6 +123,33 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 调用轨迹新增 `dispute:{status:"none"|"disputed", reason, marked_at, marked_by}`。争议不删除调用、不改变已生成结算的 `amount_usd` 与明细；含争议项的结算 `status="frozen"`、`frozen=true`，`disputed_count/disputed_usd` 汇总该争议项，`payable_usd = amount_usd - disputed_usd`。
 - 控制台（console gate）同形：`POST .../console/workloads/:id/settlements`、`POST .../console/workloads/:id/invocations/:invocationId/dispute`，读 `GET /api/fleet/v1/workloads/:id/{sla,settlements,settlements/:settlementId}` 经 gate 转发；`OpsView` 提供「结算与争议」面板（生成近 24h 结算、列表、明细、标记争议、冻结提示），轨迹表新增争议列/标记按钮。
 
+### 2.5 目录上架审核、试调与下架迁移（v6）
+
+**上架审核（`us-wx-listing-review`）**
+
+- workload 声明（含再次声明）默认 `listing.status="unlisted"`，不会自动进公共目录；审核状态：`unlisted | pending | approved | rejected`。
+- `POST /api/fleet/v1/workloads/:id/listing/submit` `{description, category, calling_method, playground_enabled?, playground_path?, playground_method?}`：`description`(≤1000)/`category`(≤80)/`calling_method`(≤300) 必填；`playground_path` 须以 `/` 开头、非 `//`、无空白、≤500；`playground_method` 仅 `GET|POST`。提交后 `listing.status="pending"` 并记 `listing_submitted_at`；非法 → `400 INVALID_LISTING_REQUEST`，已退役 → `409 INVALID_LISTING_STATE`。
+- `POST /api/fleet/v1/workloads/:id/listing/approve`：仅 `pending` 可审核通过（否则 `409 INVALID_LISTING_STATE`），置 `approved` 并记 `reviewed_at/reviewed_by`；已通过再调幂等（`changed:false`）。
+- `POST /api/fleet/v1/workloads/:id/listing/reject` `{reason}`：`reason` 必填 ≤500（否则 `400 INVALID_LISTING_REVIEW`），置 `rejected`，原因写入 workload 视图 `listing.rejection_reason` 供提供者查看。
+- 公共目录只返回 `listing.status="approved"` 且 `status="online"` 的 workload；`GET /api/fleet/v1/catalog/workloads`（observer token）与 `GET /api/wanxing/v1/catalog/workloads`（公开站，无需 token）同形；`/catalog/workloads/:id` 对未过审/未上架返回 `404 CATALOG_WORKLOAD_NOT_FOUND`。目录字段与提交/声明一致：`description、category、calling_method、pricing{currency:"USD",unit_price_usd,priced,basis:"calls"}、playground{enabled,path,method}、entry、sla_window`。
+- 提供者视图 `GET /api/fleet/v1/workloads/:id`（经 console gate 的 board）含 `listing`；`GET /api/fleet/v1/listings?status=` 列出任意状态的申请。控制台提交/审核接口：`POST /api/wanxing/v1/console/workloads/:id/listing/{submit,approve,reject}`（console gate）。
+
+**购买前试调（`us-wx-playground-before-buy`）**
+
+- 公共目录卡片在试调前展示定价（`$x/次` 或「未定价」）和「试调不扣额度」说明；`playground.enabled=false` 时显示「试调未开通」且不渲染可点试调按钮。
+- `POST /api/fleet/v1/workloads/:id/playground` 与公开代理 `POST /api/wanxing/v1/catalog/workloads/:id/playground`，body 仅允许 `{method?, path?, payload?}`；`payload` 仅 `POST` 且 ≤32KB，其余 → `400 INVALID_PLAYGROUND_REQUEST`。
+- 试调做一次**真实上游调用**并原样返回 `upstream_status/ok/content_type/body/latency_ms`；响应带 `trial:true` 与 `billing:{currency:"USD", charged:false, amount_usd:0, quota_deducted:false, unit_price_usd, note:"试调不扣额度：不计费、不消耗租户配额、不写入计量与结算"}`。试调不创建 invocation、lease 或 settlement，不扣租户配额。
+- 不可试调时明确报缺什么：`409 PLAYGROUND_NOT_OPEN` + `missing:["listing"]|["service_online"]|["playground"]`；声明凭据缺失 → `409 PLAYGROUND_CREDENTIAL_MISSING` + `missing:["credentials:<NAME>"]`/`credential_names[]`；已退役 → `410 WORKLOAD_RETIRED` + 迁移建议；上游非 2xx 如实 `ok:false` 返回真实状态/响应，上游不可达 `502 UPSTREAM_UNREACHABLE`、超时 `504 UPSTREAM_TIMEOUT`，不伪装成功。
+- 公开站目录页（`CatalogView`）新增「AI 运行面 · 已上架服务」区：展示上架服务的 SLA、定价、调用方式/入口与鉴权要求，并提供试调表单/结果。请求经 facade `publicRuntimeForward` 用服务凭据转发，不向浏览器暴露 observer token。
+
+**下架与迁移（`us-wx-retire-service`）**
+
+- `POST /api/fleet/v1/workloads/:id/retire {reason?, migration_advice?}`：`migration_advice` 提供时必须非空字符串且 ≤1000，否则 `400 INVALID_RETIREMENT`；已退役再调用只更新原因/迁移建议（`retired_at` 不变）。
+- 下架后公共目录立即不再列出；入口调用、租约申请与试调均返回 `410 WORKLOAD_RETIRED`，错误体结构化携带 `error.migration_advice` 与 `error.migration:{advice, reason, retired_at}`。
+- workload 视图 `retirement:{retired_at, reason, migration_advice, notice, subscribers_notified}`；`subscribers_notified` 列出下架时仍在活跃的调用方凭据 `{key_id, label, key_prefix, tenant, pinned_version}`（存量订阅者迁移提示）。
+- 历史调用轨迹、结算与 SLA 读数对已退役 workload 保持可查；结算/邀请/轨迹记录不删除。
+- 控制台 `OpsView` 每个 workload 行有「上架与退役」展开面板：提交上架（描述/分类/调用方式/试调配置）、审核通过/驳回（驳回原因）、下架原因与迁移建议输入、存量订阅者通知展示；`CatalogView` 提供公开目录与试调。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -151,7 +178,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -167,3 +194,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-version-pin` | 锁定 v1 后发布 v2，已锁调用仍走 v1 且轨迹版本为 v1；下线 v1 时有锁定方被拒并列出锁定方 | 本文件 §2.3；`scripts/test-runtime-versions.mjs`；生产实测见 change tasks |
 | `us-wx-sla-readout` | 近周期成功率/延迟读数/窗口；无调用显示暂无数据不编造 100% | 本文件 §2.4；`scripts/test-runtime-v5.mjs`；Web 运维面 SLA 行；生产实测见 change tasks |
 | `us-wx-billing-dispute` | 结算明细列出原始调用且合计等于结算值；争议保留记录并冻结结算项 | 本文件 §2.4；`scripts/test-runtime-v5.mjs`；Web 运维面结算与争议面板；生产实测见 change tasks |
+| `us-wx-deploy-serve` | 服务发布后驻留运行、目录可见、经统一门面可调且鉴权 | 本文件 §1/§2.5；`scripts/test-runtime-v6.mjs` 第 1 组；生产实测见 change tasks |
+| `us-wx-playground-before-buy` | 任一在架服务试调返回真实响应；计费事先明示；缺凭据/未开通明确报缺不伪造成功 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 2 组；`CatalogView` 试调面板；生产实测见 change tasks |
+| `us-wx-retire-service` | 下架后目录不再列出；在调返回结构化已下架 + 迁移建议；存量订阅者收到迁移提示；历史用量结算可查 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 3 组；`OpsView` 上架与退役面板；生产实测见 change tasks |
+| `us-wx-listing-review` | 提交上架审核通过才进目录；未过审目录不可见；提供者可见未过审原因；通过后目录字段与提交一致 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 1 组；`OpsView`/`CatalogView`；生产实测见 change tasks |

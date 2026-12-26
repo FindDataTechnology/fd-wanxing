@@ -113,6 +113,13 @@ export function OpsView() {
   const [workloadBillingId, setWorkloadBillingId] = useState(null);
   const [workloadBillingBusy, setWorkloadBillingBusy] = useState(null); // `${id}:create` | `${id}:dispute:${invId}`
   const [workloadBillingErr, setWorkloadBillingErr] = useState("");
+  // Runtime plane v6: catalog listing review + retirement notice per workload.
+  const [workloadListingId, setWorkloadListingId] = useState(null);
+  const [workloadListingBusy, setWorkloadListingBusy] = useState(null); // `${id}:listing-submit|approve|reject`
+  const [workloadListingErr, setWorkloadListingErr] = useState("");
+  const [listingDrafts, setListingDrafts] = useState({}); // id -> {description,category,calling_method,playground_enabled,playground_path,playground_method}
+  const [listingRejectDrafts, setListingRejectDrafts] = useState({}); // id -> reason
+  const [retireDrafts, setRetireDrafts] = useState({}); // id -> {reason, migration_advice}
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -327,14 +334,14 @@ export function OpsView() {
     }
   };
 
-  const runWorkloadAction = async (id, action) => {
+  const runWorkloadAction = async (id, action, extra = {}) => {
     setWorkloadBusy(`${id}:${action}`);
     setWorkloadErr("");
     try {
       const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(extra ?? {}),
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
@@ -346,6 +353,85 @@ export function OpsView() {
       setWorkloadBusy(null);
     }
   };
+
+  const reloadWorkloadBoard = async () => {
+    const b = await authFetch("/api/fleet/v1/board");
+    if (b.ok) setBoard(await b.json());
+  };
+
+  const listingDraftFor = (w) => listingDrafts[w.id] || {
+    description: w.listing?.description ?? "",
+    category: w.listing?.category ?? "",
+    calling_method: w.listing?.calling_method ?? `ANY /api/fleet/v1/workloads/${w.id}/entry`,
+    playground_enabled: w.listing?.playground?.enabled !== false,
+    playground_path: w.listing?.playground?.path ?? "/",
+    playground_method: w.listing?.playground?.method ?? "GET",
+  };
+
+  const toggleWorkloadListing = (w) => {
+    setWorkloadListingErr("");
+    if (workloadListingId === w.id) {
+      setWorkloadListingId(null);
+      return;
+    }
+    setListingDrafts((prev) => (prev[w.id] ? prev : { ...prev, [w.id]: listingDraftFor(w) }));
+    setWorkloadListingId(w.id);
+  };
+
+  const postListingAction = async (id, action, body = {}) => {
+    setWorkloadListingBusy(`${id}:listing-${action}`);
+    setWorkloadListingErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/listing/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      if (action === "submit" && d?.listing) {
+        setListingDrafts((prev) => ({
+          ...prev,
+          [id]: {
+            description: d.listing.description ?? "",
+            category: d.listing.category ?? "",
+            calling_method: d.listing.calling_method ?? "",
+            playground_enabled: d.listing.playground?.enabled !== false,
+            playground_path: d.listing.playground?.path ?? "/",
+            playground_method: d.listing.playground?.method ?? "GET",
+          },
+        }));
+      }
+      if (action === "reject") setListingRejectDrafts((prev) => ({ ...prev, [id]: "" }));
+      await reloadWorkloadBoard();
+      return d;
+    } catch (err) {
+      setWorkloadListingErr(String(err?.message || err));
+      return null;
+    } finally {
+      setWorkloadListingBusy(null);
+    }
+  };
+
+  const submitWorkloadListing = async (e, id) => {
+    e.preventDefault();
+    const draft = listingDrafts[id] || {};
+    await postListingAction(id, "submit", {
+      description: String(draft.description ?? "").trim(),
+      category: String(draft.category ?? "").trim(),
+      calling_method: String(draft.calling_method ?? "").trim(),
+      playground_enabled: draft.playground_enabled !== false,
+      playground_path: String(draft.playground_path ?? "/").trim() || "/",
+      playground_method: draft.playground_method || "GET",
+    });
+  };
+
+  const approveWorkloadListing = (id) => postListingAction(id, "approve", {});
+  const rejectWorkloadListing = (id) => postListingAction(id, "reject", { reason: String(listingRejectDrafts[id] ?? "").trim() });
 
   const loadWorkloadMeta = async (id) => {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
@@ -686,6 +772,12 @@ export function OpsView() {
   // probes on read). Unknown metrics stay「暂无数据」— never a fabricated 100%.
   const runtimePlane = board?.workloads ?? null;
   const WORKLOAD_STATUS_LABEL = { online: "在线", paused: "已暂停", retired: "已退役" };
+  const LISTING_STATUS_LABEL = { unlisted: "未上架", pending: "待审核", approved: "已上架", rejected: "已驳回" };
+  const LISTING_STATUS_CLS = (s) =>
+    s === "approved" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300"
+      : s === "pending" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+        : s === "rejected" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
+          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300";
   const INVOCATION_OUTCOME_LABEL = { ok: "成功", failed: "失败", pending: "进行中", rejected: "已拒绝" };
   const INVOCATION_OUTCOME_CLS = (s) =>
     s === "ok" ? "text-emerald-600 dark:text-emerald-400"
@@ -968,11 +1060,20 @@ export function OpsView() {
           const availability = w.sla_window?.availability;
           const latency = w.sla_window?.latency_ms;
           const slaNoData = availability == null || latency?.p50_ms == null;
+          const listing = w.listing ?? { status: "unlisted" };
+          const listingStatus = listing.status ?? "unlisted";
+          const listingDraft = listingDraftFor(w);
+          const retireDraft = retireDrafts[w.id] || { reason: "", migration_advice: "" };
+          const listingBusy = (a) => workloadListingBusy === `${w.id}:listing-${a}`;
+          const retirement = w.retirement ?? {};
           return (
             <div key={w.id} className="rounded-lg border border-slate-100 dark:border-slate-900 p-3 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-1.5 rounded text-xs ${WORKLOAD_STATUS_CLS(w.status)}`}>{WORKLOAD_STATUS_LABEL[w.status] ?? w.status}</span>
                 <span className={`px-1.5 rounded text-xs ${managedStatusCls(w.health?.status)}`}>{MANAGED_STATUS_LABEL[w.health?.status] ?? w.health?.status}</span>
+                <span className={`px-1.5 rounded text-xs ${LISTING_STATUS_CLS(listingStatus)}`} data-testid={`workload-listing-status-${w.id}`}>
+                  上架：{LISTING_STATUS_LABEL[listingStatus] ?? listingStatus}
+                </span>
                 <span className="font-medium">{w.display_name}</span>
                 <span className="text-xs text-slate-400 font-mono">{w.id}</span>
                 <span className="text-xs text-slate-500">{w.kind}</span>
@@ -999,7 +1100,10 @@ export function OpsView() {
                     <button
                       type="button"
                       disabled={Boolean(workloadBusy)}
-                      onClick={() => runWorkloadAction(w.id, "retire")}
+                      onClick={() => runWorkloadAction(w.id, "retire", {
+                        ...(retireDraft.reason.trim() ? { reason: retireDraft.reason.trim() } : {}),
+                        ...(retireDraft.migration_advice.trim() ? { migration_advice: retireDraft.migration_advice.trim() } : {}),
+                      })}
                       className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
                     >{busy("retire") ? "退役中…" : "退役"}</button>
                   )}
@@ -1024,7 +1128,24 @@ export function OpsView() {
                 稳定入口：{w.entry?.stable_path}
                 {w.health?.reason ? ` · 健康原因：${w.health.reason}` : ""}
               </div>
+              {listingStatus === "rejected" && listing.rejection_reason && (
+                <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-listing-reason-${w.id}`}>
+                  上架未通过原因：{listing.rejection_reason}
+                  {listing.reviewed_by ? `（审核人 ${listing.reviewed_by}）` : ""}
+                </div>
+              )}
+              {w.status === "retired" && retirement.migration_advice && (
+                <div className="text-xs text-slate-500" data-testid={`workload-retirement-hint-${w.id}`}>
+                  已下架 · 迁移建议：{retirement.migration_advice}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  data-testid={`workload-listing-toggle-${w.id}`}
+                  onClick={() => toggleWorkloadListing(w)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                >{workloadListingId === w.id ? "收起上架与退役" : "上架与退役"}</button>
                 <button
                   type="button"
                   data-testid={`workload-meta-toggle-${w.id}`}
@@ -1045,6 +1166,181 @@ export function OpsView() {
                 >{workloadBillingId === w.id ? "收起结算与争议" : "结算与争议"}</button>
                 <span className="text-xs text-slate-400">immutable versions · caller keys (wxk_) · SLA 读数 · settlements · disputes</span>
               </div>
+              {workloadListingId === w.id && (
+                <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-3" data-testid={`workload-listing-${w.id}`}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-medium">上架审核</span>
+                    <span className={`px-1.5 rounded ${LISTING_STATUS_CLS(listingStatus)}`}>{LISTING_STATUS_LABEL[listingStatus] ?? listingStatus}</span>
+                    {listing.reviewed_by && (
+                      <span className="text-slate-400">审核人 {listing.reviewed_by}{listing.reviewed_at ? ` · ${fmtWhen(listing.reviewed_at)}` : ""}</span>
+                    )}
+                    <span className="text-slate-400">
+                      定价取自 workload 声明 unit_price_usd = {w.unit_price_usd != null ? `$${w.unit_price_usd}` : "未定价"}
+                    </span>
+                  </div>
+                  {workloadListingErr && (
+                    <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-listing-error-${w.id}`}>操作失败：{workloadListingErr}</div>
+                  )}
+                  {listing.rejection_reason && (
+                    <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-listing-rejected-${w.id}`}>驳回原因：{listing.rejection_reason}</div>
+                  )}
+                  <form onSubmit={(e) => submitWorkloadListing(e, w.id)} className="space-y-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="text-xs space-y-1 sm:col-span-2">
+                        <span className="block text-slate-500">目录描述 *（提供者可见）</span>
+                        <textarea
+                          data-testid={`workload-listing-description-${w.id}`}
+                          className={wInputCls}
+                          rows={2}
+                          value={listingDraft.description ?? ""}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, description: e.target.value } }))}
+                          placeholder="这个服务做什么、适合什么场景"
+                        />
+                      </label>
+                      <label className="text-xs space-y-1">
+                        <span className="block text-slate-500">分类 *</span>
+                        <input
+                          data-testid={`workload-listing-category-${w.id}`}
+                          className={wInputCls}
+                          value={listingDraft.category ?? ""}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, category: e.target.value } }))}
+                          placeholder="例如 mcp-tool / model-endpoint"
+                        />
+                      </label>
+                      <label className="text-xs space-y-1">
+                        <span className="block text-slate-500">调用方式 *</span>
+                        <input
+                          data-testid={`workload-listing-calling-method-${w.id}`}
+                          className={wInputCls}
+                          value={listingDraft.calling_method ?? ""}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, calling_method: e.target.value } }))}
+                          placeholder={`ANY /api/fleet/v1/workloads/${w.id}/entry`}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1">
+                        <span className="block text-slate-500">试调默认路径</span>
+                        <input
+                          data-testid={`workload-listing-playground-path-${w.id}`}
+                          className={wInputCls}
+                          value={listingDraft.playground_path ?? "/"}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, playground_path: e.target.value } }))}
+                          placeholder="/echo"
+                        />
+                      </label>
+                      <label className="text-xs space-y-1">
+                        <span className="block text-slate-500">试调默认方法</span>
+                        <select
+                          data-testid={`workload-listing-playground-method-${w.id}`}
+                          className={wInputCls}
+                          value={listingDraft.playground_method ?? "GET"}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, playground_method: e.target.value } }))}
+                        >
+                          <option value="GET">GET</option>
+                          <option value="POST">POST</option>
+                        </select>
+                      </label>
+                      <label className="text-xs flex items-center gap-2 sm:col-span-2">
+                        <input
+                          type="checkbox"
+                          data-testid={`workload-listing-playground-enabled-${w.id}`}
+                          checked={listingDraft.playground_enabled !== false}
+                          onChange={(e) => setListingDrafts((prev) => ({ ...prev, [w.id]: { ...listingDraft, playground_enabled: e.target.checked } }))}
+                        />
+                        <span>开启目录试调（不扣额度、不计费；关闭后目录显示「试调未开通」）</span>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        data-testid={`workload-listing-submit-${w.id}`}
+                        disabled={Boolean(workloadListingBusy)}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                      >{listingBusy("submit") ? "提交中…" : listingStatus === "approved" ? "重新提交上架审核" : "提交上架审核"}</button>
+                      {listingStatus === "pending" && (
+                        <button
+                          type="button"
+                          data-testid={`workload-listing-approve-${w.id}`}
+                          disabled={Boolean(workloadListingBusy)}
+                          onClick={() => approveWorkloadListing(w.id)}
+                          className="px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
+                        >{listingBusy("approve") ? "审核中…" : "审核通过（上架）"}</button>
+                      )}
+                      <span className="text-xs text-slate-400">提交后为待审核；审核通过才会出现在公共目录</span>
+                    </div>
+                  </form>
+                  {listingStatus === "pending" && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        data-testid={`workload-listing-reject-reason-${w.id}`}
+                        className={wInputCls}
+                        value={listingRejectDrafts[w.id] ?? ""}
+                        onChange={(e) => setListingRejectDrafts((prev) => ({ ...prev, [w.id]: e.target.value }))}
+                        placeholder="驳回原因（必填，提供者可见）"
+                      />
+                      <button
+                        type="button"
+                        data-testid={`workload-listing-reject-${w.id}`}
+                        disabled={Boolean(workloadListingBusy)}
+                        onClick={() => rejectWorkloadListing(w.id)}
+                        className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                      >{listingBusy("reject") ? "驳回中…" : "驳回"}</button>
+                    </div>
+                  )}
+                  <div className="border-t border-slate-100 dark:border-slate-900 pt-2 space-y-2">
+                    <div className="text-xs font-medium">下架与迁移提示</div>
+                    {w.status === "retired" ? (
+                      <div className="text-xs text-slate-500 space-y-1" data-testid={`workload-retirement-${w.id}`}>
+                        <div>下架时间：{retirement.retired_at ? fmtWhen(retirement.retired_at) : "—"} · 原因：{retirement.reason ?? "—"}</div>
+                        <div>迁移建议：<b>{retirement.migration_advice || retirement.notice || "该服务已下架，请联系服务提供方获取迁移建议。"}</b></div>
+                        <div>
+                          存量订阅者通知：<b>{(retirement.subscribers_notified ?? []).length}</b> 个
+                          {(retirement.subscribers_notified ?? []).length > 0
+                            ? `（${(retirement.subscribers_notified ?? []).map((s) => `${s.label} ${s.key_prefix}`).join("、")}）`
+                            : "（无活跃调用方凭据）"}
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">下架原因</span>
+                            <input
+                              data-testid={`workload-retire-reason-${w.id}`}
+                              className={wInputCls}
+                              value={retireDraft.reason}
+                              placeholder="例如 sunset / 迁移到新服务"
+                              onChange={(e) => setRetireDrafts((prev) => ({ ...prev, [w.id]: { ...retireDraft, reason: e.target.value } }))}
+                            />
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">迁移建议（调用方 410 错误里原样返回）</span>
+                            <input
+                              data-testid={`workload-retire-migration-${w.id}`}
+                              className={wInputCls}
+                              value={retireDraft.migration_advice}
+                              placeholder="例如 请迁移到 wx-v2；旧入口历史保留"
+                              onChange={(e) => setRetireDrafts((prev) => ({ ...prev, [w.id]: { ...retireDraft, migration_advice: e.target.value } }))}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid={`workload-retire-submit-${w.id}`}
+                            disabled={Boolean(workloadBusy)}
+                            onClick={() => runWorkloadAction(w.id, "retire", {
+                              ...(retireDraft.reason.trim() ? { reason: retireDraft.reason.trim() } : {}),
+                              ...(retireDraft.migration_advice.trim() ? { migration_advice: retireDraft.migration_advice.trim() } : {}),
+                            })}
+                            className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                          >{busy("retire") ? "下架中…" : "下架并发送迁移提示"}</button>
+                          <span className="text-xs text-slate-400">下架后目录不再列出；调用返回 410 + 迁移建议；历史用量与结算保持可查</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
               {workloadMetaId === w.id && (() => {
                 const meta = workloadMeta[w.id] || {};
                 const activeVersion = meta.data?.versions?.active_version ?? w.active_version ?? "v1";

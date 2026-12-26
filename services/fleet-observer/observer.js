@@ -1354,6 +1354,58 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v6: catalog listing review gate + public catalog read +
+  // zero-billing playground trial. Reviewer/provider write routes stay on the
+  // service credential; the public facade reaches them through its own gate.
+  app.get("/api/fleet/v1/listings", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listListings(req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/listing/submit", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.submitListing(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, listing: result.listing, workload: result.workload });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/listing/approve", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.approveListing(req.params.id, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, changed: result.changed, listing: result.listing, workload: result.workload });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/listing/reject", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.rejectListing(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, listing: result.listing, workload: result.workload });
+  });
+
+  app.get("/api/fleet/v1/catalog/workloads", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.catalogList();
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.get("/api/fleet/v1/catalog/workloads/:id", capGate("listing_review"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.catalogGet(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/playground", capGate("playground"), async (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = await workloadPlane.playgroundFor(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json(result.body);
+  });
+
   // Runtime plane v4: immutable versions + caller credentials.
   app.get("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
@@ -1423,7 +1475,8 @@ export function createObserver({
     app.post(`/api/fleet/v1/workloads/:id/${action}`, capGate("lifecycle_actions"), (req, res) => {
       if (!requireToken(req, res)) return;
       const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;
-      const result = workloadPlane.act(req.params.id, action, { actor: actorFrom(req), reason });
+      const migrationAdvice = req.body && typeof req.body.migration_advice === "string" ? req.body.migration_advice : null;
+      const result = workloadPlane.act(req.params.id, action, { actor: actorFrom(req), reason, migrationAdvice });
       if (!result.ok) return res.status(result.status).json(result.error);
       res.json(result.workload);
     });

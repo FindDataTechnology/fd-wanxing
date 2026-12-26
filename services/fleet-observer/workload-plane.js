@@ -47,10 +47,14 @@ export const WORKLOAD_CAPABILITIES = [
   "leases",
   "tenant_quotas",
   "entry_proxy",
+  "listing_review",
+  "playground",
 ];
 export const WORKLOAD_ACTIONS = ["pause", "resume", "retire"];
 export const VERSION_STATUSES = ["active", "retired"];
 export const CALLER_KINDS = ["platform", "workload-key", "anonymous", "invalid-key"];
+export const LISTING_STATUSES = ["unlisted", "pending", "approved", "rejected"];
+export const PLAYGROUND_METHODS = ["GET", "POST"];
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -239,6 +243,58 @@ function parseTimeMs(value) {
 }
 const round4 = (n) => Number(Number(n).toFixed(4));
 
+export const DEFAULT_MIGRATION_ADVICE = "该服务已下架，请迁移到目录中的替代服务，或联系服务提供方获取迁移方案。";
+
+function listingOf(row) {
+  const pricing = {
+    currency: "USD",
+    unit_price_usd: row.unit_price_usd,
+    priced: row.unit_price_usd != null,
+    basis: "calls",
+  };
+  return {
+    status: row.listing_status || "unlisted",
+    listed: (row.listing_status || "unlisted") === "approved" && row.status === "online",
+    description: row.listing_description ?? null,
+    category: row.listing_category ?? null,
+    calling_method: row.listing_calling_method ?? null,
+    pricing,
+    playground: {
+      enabled: row.listing_playground_enabled !== 0 && row.listing_playground_enabled !== false,
+      path: row.listing_playground_path || "/",
+      method: row.listing_playground_method || "GET",
+    },
+    submitted_at: row.listing_submitted_at ?? null,
+    reviewed_at: row.listing_reviewed_at ?? null,
+    reviewed_by: row.listing_reviewed_by || "",
+    rejection_reason: row.listing_rejection_reason ?? null,
+  };
+}
+
+function retirementErrorFor(row, extra = {}) {
+  const advice = row?.retire_migration || DEFAULT_MIGRATION_ADVICE;
+  const reason = row?.retire_reason ?? null;
+  const retiredAt = row?.retired_at ?? null;
+  return errorBody("WORKLOAD_RETIRED", `workload is retired（服务已下架）；迁移建议：${advice}`, {
+    migration_advice: advice,
+    migration: { advice, reason, retired_at: retiredAt },
+    ...extra,
+  });
+}
+
+function validatePlaygroundPath(value) {
+  if (typeof value !== "string") return false;
+  const s = value.trim();
+  if (!s || !s.startsWith("/") || s.startsWith("//") || s.length > 500) return false;
+  if (/[\u0000-\u001f\u007f\s]/.test(s)) return false;
+  try {
+    const u = new URL(s, "http://local");
+    return u.origin === "http://local";
+  } catch {
+    return false;
+  }
+}
+
 export function createWorkloadPlane({
   store,
   fetchImpl = null,
@@ -285,7 +341,8 @@ export function createWorkloadPlane({
         workload: [
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
-          "sla_target", "unit_price_usd", "active_version", "created_at", "updated_at", "status_changed_at",
+          "sla_target", "unit_price_usd", "active_version", "listing", "retirement",
+          "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
         key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "created_at", "created_by", "revoked_at", "active"],
@@ -298,6 +355,7 @@ export function createWorkloadPlane({
         lease: LEASE_STATUSES,
         invocation: INVOCATION_OUTCOMES,
         version: VERSION_STATUSES,
+        listing: LISTING_STATUSES,
         caller_kind: CALLER_KINDS,
         actions: WORKLOAD_ACTIONS,
       },
@@ -308,6 +366,9 @@ export function createWorkloadPlane({
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
         "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED",
         "INVALID_KEY_REQUEST", "KEY_NOT_FOUND",
+        "INVALID_LISTING_REQUEST", "INVALID_LISTING_REVIEW", "INVALID_LISTING_STATE",
+        "CATALOG_WORKLOAD_NOT_FOUND", "INVALID_RETIREMENT",
+        "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
       ],
       generated_at: now(),
     };
@@ -411,6 +472,22 @@ export function createWorkloadPlane({
       },
       sla_target: row.sla_target,
       unit_price_usd: row.unit_price_usd,
+      listing: listingOf(row),
+      retirement: (() => {
+        const activeKeys = row.status === "retired"
+          ? store.runtimeWorkloadKeysList(row.id).filter((k) => !k.revoked_at)
+          : [];
+        return {
+          retired_at: row.retired_at ?? null,
+          reason: row.retire_reason ?? null,
+          migration_advice: row.retire_migration ?? null,
+          notice: row.status === "retired" ? (row.retire_migration || DEFAULT_MIGRATION_ADVICE) : null,
+          subscribers_notified: activeKeys.map((k) => ({
+            key_id: k.key_id, label: k.label, key_prefix: k.key_prefix, tenant: k.tenant,
+            pinned_version: k.pinned_version ?? null,
+          })),
+        };
+      })(),
     };
     if (events) view.events = store.runtimeWorkloadEvents(row.id).map(eventView);
     return view;
@@ -834,20 +911,52 @@ export function createWorkloadPlane({
     return { ok: true, status: created ? 201 : 200, created, workload: viewOf(fresh, { events: true }) };
   }
 
-  function act(id, action, { actor = "service", reason = null } = {}) {
+  function act(id, action, { actor = "service", reason = null, migrationAdvice = null } = {}) {
     if (!WORKLOAD_ACTIONS.includes(action)) {
       return { ok: false, status: 400, error: errorBody("INVALID_ACTION", `action must be one of: ${WORKLOAD_ACTIONS.join(", ")}`) };
     }
+    let migration = null;
+    if (migrationAdvice !== undefined && migrationAdvice !== null) {
+      if (typeof migrationAdvice !== "string" || !migrationAdvice.trim() || migrationAdvice.trim().length > 1000) {
+        return { ok: false, status: 400, error: errorBody("INVALID_RETIREMENT", "migration_advice must be a non-empty string (<=1000)") };
+      }
+      migration = migrationAdvice.trim();
+    }
+    const cleanReason = reason == null ? null : String(reason).trim().slice(0, 500) || null;
     const row = store.runtimeWorkloadGet(id);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${id}`) };
     const target = action === "pause" ? "paused" : action === "resume" ? "online" : "retired";
     if (row.status === "retired" && target !== "retired") {
-      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "retired workload cannot be changed") };
+      return { ok: false, status: 409, error: retirementErrorFor(row) };
     }
     if (row.status === target) {
+      // Retiring an already-retired workload is idempotent; a new migration
+      // notice or reason updates the existing notice without touching history.
+      if (target === "retired" && ((migration && migration !== row.retire_migration) || (cleanReason && cleanReason !== row.retire_reason))) {
+        const t = now();
+        const fresh = store.runtimeWorkloadSetRetirement(id, {
+          reason: cleanReason ?? row.retire_reason,
+          migration: migration ?? row.retire_migration,
+          retiredAt: row.retired_at ?? row.status_changed_at ?? t,
+        }, t);
+        store.runtimeWorkloadEventAdd({
+          id: `evt_${ulid()}`,
+          workload_id: id,
+          action: "retire_notice_updated",
+          actor: String(actor || "service").slice(0, 200),
+          reason: (migration ?? cleanReason ?? "").slice(0, 500),
+          at: t,
+        });
+        return { ok: true, status: 200, changed: true, workload: viewOf(fresh, { events: true }) };
+      }
       return { ok: true, status: 200, changed: false, workload: viewOf(row, { events: true }) };
     }
     const t = now();
+    if (target === "retired") store.runtimeWorkloadSetRetirement(id, {
+      reason: cleanReason,
+      migration,
+      retiredAt: t,
+    }, t);
     const updated = store.runtimeWorkloadSetStatus(id, target, t);
     if (target === "retired") store.runtimeLeaseExpireByWorkload(id, t);
     store.runtimeWorkloadEventAdd({
@@ -855,10 +964,424 @@ export function createWorkloadPlane({
       workload_id: id,
       action,
       actor: String(actor || "service").slice(0, 200),
-      reason: reason == null ? null : String(reason).slice(0, 500),
+      reason: cleanReason ?? (target === "retired" && migration ? `migration: ${migration}`.slice(0, 500) : null),
       at: t,
     });
     return { ok: true, status: 200, changed: true, workload: viewOf(updated, { events: true }) };
+  }
+
+  // ── Catalog listing review, public catalog & playground (Runtime Plane v6) ──
+  // Stories: us-wx-deploy-serve, us-wx-listing-review, us-wx-playground-before-buy.
+  // A workload declaration makes a service live; appearing in the public
+  // catalog requires an explicit listing submission followed by operator
+  // approval. Pending/rejected listings are never visible publicly, and the
+  // provider sees the rejection reason on their own workload view.
+
+  function validateListingSubmission(input) {
+    const errors = [];
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, errors: ["listing body must be an object"] };
+    }
+    const allowed = new Set([
+      "description", "category", "calling_method",
+      "playground_enabled", "playground_path", "playground_method",
+    ]);
+    for (const k of Object.keys(input)) {
+      if (!allowed.has(k)) errors.push(`unsupported field "${k}"`);
+    }
+    const description = typeof input.description === "string" ? input.description.trim() : "";
+    if (!description || description.length > 1000) errors.push("description must be a non-empty string (<=1000)");
+    const category = typeof input.category === "string" ? input.category.trim() : "";
+    if (!category || category.length > 80) errors.push("category must be a non-empty string (<=80)");
+    const callingMethod = typeof input.calling_method === "string" ? input.calling_method.trim() : "";
+    if (!callingMethod || callingMethod.length > 300) errors.push("calling_method must be a non-empty string (<=300)");
+    let playgroundEnabled = true;
+    if (input.playground_enabled !== undefined) {
+      if (typeof input.playground_enabled !== "boolean") errors.push("playground_enabled must be a boolean");
+      else playgroundEnabled = input.playground_enabled;
+    }
+    let playgroundPath = "/";
+    if (input.playground_path !== undefined) {
+      if (!validatePlaygroundPath(input.playground_path)) {
+        errors.push("playground_path must be an absolute path (no scheme/host or whitespace, <=500)");
+      } else {
+        playgroundPath = input.playground_path.trim();
+      }
+    }
+    let playgroundMethod = "GET";
+    if (input.playground_method !== undefined) {
+      const m = typeof input.playground_method === "string" ? input.playground_method.trim().toUpperCase() : "";
+      if (!PLAYGROUND_METHODS.includes(m)) errors.push(`playground_method must be one of: ${PLAYGROUND_METHODS.join(", ")}`);
+      else playgroundMethod = m;
+    }
+    if (errors.length) return { ok: false, errors };
+    return {
+      ok: true,
+      value: {
+        description, category, calling_method: callingMethod,
+        playground_enabled: playgroundEnabled,
+        playground_path: playgroundPath,
+        playground_method: playgroundMethod,
+      },
+    };
+  }
+
+  function submitListing(id, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(id);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${id}`) };
+    if (row.status === "retired") return { ok: false, status: 409, error: retirementErrorFor(row) };
+    const validated = validateListingSubmission(input);
+    if (!validated.ok) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_LISTING_REQUEST", "invalid listing submission", { details: validated.errors }),
+      };
+    }
+    const t = now();
+    const updated = store.runtimeWorkloadSetListing(id, {
+      status: "pending",
+      ...validated.value,
+      submitted_at: t,
+      reviewed_at: null,
+      reviewed_by: "",
+      rejection_reason: null,
+    }, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`,
+      workload_id: id,
+      action: "listing_submitted",
+      actor: String(actor || "service").slice(0, 200),
+      reason: validated.value.description.slice(0, 200),
+      at: t,
+    });
+    const view = viewOf(updated, { events: true });
+    return { ok: true, status: 200, changed: true, listing: view.listing, workload: view };
+  }
+
+  function approveListing(id, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(id);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${id}`) };
+    if (row.status === "retired") return { ok: false, status: 409, error: retirementErrorFor(row) };
+    if (row.listing_status === "approved") {
+      const view = viewOf(row, { events: true });
+      return { ok: true, status: 200, changed: false, listing: view.listing, workload: view };
+    }
+    if (row.listing_status !== "pending") {
+      return {
+        ok: false, status: 409,
+        error: errorBody("INVALID_LISTING_STATE", `listing must be pending before approval (current: ${row.listing_status || "unlisted"})`, {
+          listing_status: row.listing_status || "unlisted",
+        }),
+      };
+    }
+    const t = now();
+    const updated = store.runtimeWorkloadReviewListing(id, {
+      status: "approved", reviewedAt: t, reviewedBy: actor, rejectionReason: null,
+    }, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`,
+      workload_id: id,
+      action: "listing_approved",
+      actor: String(actor || "service").slice(0, 200),
+      reason: "listing approved; visible in public catalog",
+      at: t,
+    });
+    const view = viewOf(updated, { events: true });
+    return { ok: true, status: 200, changed: true, listing: view.listing, workload: view };
+  }
+
+  function rejectListing(id, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(id);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${id}`) };
+    if (row.status === "retired") return { ok: false, status: 409, error: retirementErrorFor(row) };
+    const errors = [];
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      errors.push("review body must be an object");
+    } else {
+      for (const k of Object.keys(input)) if (k !== "reason") errors.push(`unsupported field "${k}"`);
+    }
+    const rejectionReason = typeof input?.reason === "string" ? input.reason.trim() : "";
+    if (!rejectionReason || rejectionReason.length > 500) errors.push("reason must be a non-empty string (<=500)");
+    if (errors.length) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_LISTING_REVIEW", "invalid listing rejection", { details: errors }),
+      };
+    }
+    if (row.listing_status !== "pending") {
+      return {
+        ok: false, status: 409,
+        error: errorBody("INVALID_LISTING_STATE", `listing must be pending before rejection (current: ${row.listing_status || "unlisted"})`, {
+          listing_status: row.listing_status || "unlisted",
+        }),
+      };
+    }
+    const t = now();
+    const updated = store.runtimeWorkloadReviewListing(id, {
+      status: "rejected", reviewedAt: t, reviewedBy: actor, rejectionReason,
+    }, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`,
+      workload_id: id,
+      action: "listing_rejected",
+      actor: String(actor || "service").slice(0, 200),
+      reason: rejectionReason.slice(0, 500),
+      at: t,
+    });
+    const view = viewOf(updated, { events: true });
+    return { ok: true, status: 200, changed: true, listing: view.listing, workload: view };
+  }
+
+  function listListings(query = {}) {
+    const rawStatus = typeof query.status === "string" ? query.status.trim() : "";
+    if (rawStatus && !LISTING_STATUSES.includes(rawStatus)) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_QUERY", `status must be one of: ${LISTING_STATUSES.join(", ")}`),
+      };
+    }
+    const t = now();
+    const rows = store.runtimeWorkloadList()
+      .filter((r) => {
+        if (rawStatus) return (r.listing_status || "unlisted") === rawStatus;
+        return (r.listing_status || "unlisted") !== "unlisted";
+      })
+      .sort((a, b) => Number(b.listing_submitted_at ?? 0) - Number(a.listing_submitted_at ?? 0) || a.id.localeCompare(b.id));
+    const listings = rows.map((r) => {
+      const listing = listingOf(r);
+      return {
+        workload_id: r.id,
+        display_name: r.display_name,
+        kind: r.kind,
+        owner: r.owner,
+        status: r.status,
+        listing,
+        retired_at: r.retired_at ?? null,
+      };
+    });
+    return {
+      ok: true, status: 200,
+      body: { contract: RUNTIME_CONTRACT, generated_at: t, listings },
+    };
+  }
+
+  function catalogRowOf(row, t) {
+    const listing = listingOf(row);
+    return {
+      id: row.id,
+      display_name: row.display_name,
+      kind: row.kind,
+      owner: row.owner,
+      status: row.status,
+      active_version: row.active_version || "v1",
+      category: listing.category,
+      description: listing.description,
+      calling_method: listing.calling_method,
+      pricing: listing.pricing,
+      playground: listing.playground,
+      entry: {
+        stable_path: `/api/fleet/v1/workloads/${encodeURIComponent(row.id)}/entry`,
+        auth: { required: true, scheme: "Bearer", credential: "workload-key" },
+      },
+      sla_target: row.sla_target,
+      sla_window: slaWindowOf(row, t, 24),
+      listing: {
+        status: listing.status,
+        submitted_at: listing.submitted_at,
+        reviewed_at: listing.reviewed_at,
+        reviewed_by: listing.reviewed_by,
+      },
+      health: { status: row.health_status },
+    };
+  }
+
+  function catalogList() {
+    const t = now();
+    const workloads = store.runtimeWorkloadList()
+      .filter((r) => (r.listing_status || "unlisted") === "approved" && r.status === "online")
+      .map((r) => catalogRowOf(r, t));
+    return {
+      ok: true, status: 200,
+      body: { contract: RUNTIME_CONTRACT, generated_at: t, workloads },
+    };
+  }
+
+  function catalogGet(id) {
+    const row = store.runtimeWorkloadGet(id);
+    if (!row || row.listing_status !== "approved" || row.status !== "online") {
+      return {
+        ok: false, status: 404,
+        error: errorBody("CATALOG_WORKLOAD_NOT_FOUND", `workload is not listed in the public catalog: ${id}`),
+      };
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      body: { contract: RUNTIME_CONTRACT, generated_at: t, workload: catalogRowOf(row, t) },
+    };
+  }
+
+  function recordPlaygroundEvent(id, action, actor, reason) {
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`,
+      workload_id: id,
+      action,
+      actor: String(actor || "playground").slice(0, 200),
+      reason: String(reason || "").slice(0, 500),
+      at: now(),
+    });
+  }
+
+  function refusePlayground(id, status, code, message, extra, actor) {
+    recordPlaygroundEvent(id, "playground_refused", actor, `${code}: ${message}`);
+    return { ok: false, status, error: errorBody(code, message, extra) };
+  }
+
+  // A public trial call at the catalog. It never writes a paid invocation, a
+  // lease, a settlement line or consumes tenant quota — billing states zero
+  // explicitly. Missing listing/playground/credentials are refused by name;
+  // upstream failures are returned as real failures, never a fake success.
+  async function playgroundFor(id, rawInput = {}, { actor = "playground" } = {}) {
+    if (!capabilityEnabled("playground")) {
+      return {
+        ok: false, status: 501,
+        error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 playground 能力", { capability: "playground" }),
+      };
+    }
+    const row = store.runtimeWorkloadGet(id);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${id}`) };
+    if (row.status === "retired") return { ok: false, status: 410, error: retirementErrorFor(row) };
+    const input = rawInput === undefined || rawInput === null ? {} : rawInput;
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "playground body must be an object", { details: ["body must be an object"] }, actor);
+    }
+    const errors = [];
+    const allowed = new Set(["method", "path", "payload"]);
+    for (const k of Object.keys(input)) if (!allowed.has(k)) errors.push(`unsupported field "${k}"`);
+    if (errors.length) {
+      return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "invalid playground request", { details: errors }, actor);
+    }
+    if (row.listing_status !== "approved") {
+      return refusePlayground(id, 409, "PLAYGROUND_NOT_OPEN",
+        `试调未开通：服务尚未通过上架审核（当前 listing=${row.listing_status || "unlisted"}）`,
+        { missing: ["listing"], listing_status: row.listing_status || "unlisted" }, actor);
+    }
+    if (row.status !== "online") {
+      return refusePlayground(id, 409, "PLAYGROUND_NOT_OPEN",
+        `试调未开通：服务当前状态为 ${row.status}，需要在线运行`,
+        { missing: ["service_online"], workload_status: row.status }, actor);
+    }
+    if (!listingOf(row).playground.enabled) {
+      return refusePlayground(id, 409, "PLAYGROUND_NOT_OPEN",
+        "试调未开通：提供方未开启试调（需服务提供方开通试调）",
+        { missing: ["playground"], playground_enabled: false }, actor);
+    }
+    const credentialNames = Array.isArray(row.requirements?.credentials) ? row.requirements.credentials : [];
+    const missingCreds = credentialNames.filter((name) => !env || typeof env[name] !== "string" || !env[name].trim());
+    if (missingCreds.length) {
+      return refusePlayground(id, 409, "PLAYGROUND_CREDENTIAL_MISSING",
+        `试调缺少运行凭据：${missingCreds.join(", ")}（请补齐凭据，不返回伪造成功）`,
+        { missing: missingCreds.map((n) => `credentials:${n}`), credential_names: missingCreds }, actor);
+    }
+    let method = input.method !== undefined ? input.method : (row.listing_playground_method || "GET");
+    if (typeof method !== "string" || !PLAYGROUND_METHODS.includes(method.trim().toUpperCase())) {
+      return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "method must be GET or POST", { details: ["method must be GET or POST"] }, actor);
+    }
+    method = method.trim().toUpperCase();
+    const rawPath = input.path !== undefined ? input.path : (row.listing_playground_path || "/");
+    if (!validatePlaygroundPath(rawPath)) {
+      return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST",
+        "path must be an absolute path on this workload (no scheme/host, no whitespace, <=500)",
+        { details: ["invalid path"] }, actor);
+    }
+    const pathUrl = new URL(rawPath.trim(), "http://local");
+    if (method !== "POST" && input.payload !== undefined) {
+      return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "payload is only allowed for POST", { details: ["payload requires method POST"] }, actor);
+    }
+    let body;
+    if (method === "POST" && input.payload !== undefined) {
+      try {
+        body = JSON.stringify(input.payload);
+      } catch {
+        return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "payload must be JSON-serializable", { details: ["payload not JSON serializable"] }, actor);
+      }
+      if (Buffer.byteLength(body) > 32 * 1024) {
+        return refusePlayground(id, 400, "INVALID_PLAYGROUND_REQUEST", "payload exceeds 32KB", { details: ["payload exceeds 32KB"] }, actor);
+      }
+    }
+    let target;
+    try {
+      target = upstreamUrlFor(
+        row,
+        pathUrl.pathname.replace(/^\/+/, ""),
+        `http://local${pathUrl.pathname}${pathUrl.search}`,
+      );
+    } catch (e) {
+      recordPlaygroundEvent(id, "playground_failed", actor, `UPSTREAM_UNREACHABLE: ${e?.message ?? e}`);
+      return { ok: false, status: 502, error: errorBody("PLAYGROUND_UPSTREAM_UNREACHABLE", `bad upstream url: ${e?.message ?? e}`) };
+    }
+    const timeoutMs = Math.max(100, Math.min(120000, Number(row.requirements?.timeout_ms) || 15000));
+    const headers = {
+      accept: "application/json",
+      "x-wanxing-workload": row.id,
+      "x-wanxing-version": row.active_version || "v1",
+      "x-wanxing-tenant": row.tenant,
+      "x-wanxing-playground": "1",
+    };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const started = now();
+    try {
+      const up = await doFetch(target.toString(), {
+        method,
+        headers,
+        body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const buf = Buffer.from(await up.arrayBuffer());
+      const t = now();
+      const latencyMs = Math.max(0, t - started);
+      const contentType = up.headers.get("content-type") || null;
+      const text = buf.toString("utf8");
+      let parsed = text;
+      try { parsed = text ? JSON.parse(text) : null; } catch { /* keep raw text */ }
+      const callOk = up.status >= 200 && up.status < 400;
+      const requestPath = `${pathUrl.pathname}${pathUrl.search}`;
+      recordPlaygroundEvent(id, "playground_called", actor,
+        `${method} ${requestPath} -> HTTP ${up.status} (${latencyMs} ms, 未计费、不扣租户配额)`);
+      return {
+        ok: true, status: 200,
+        body: {
+          contract: RUNTIME_CONTRACT,
+          trial: true,
+          workload_id: id,
+          request: { method, path: requestPath },
+          upstream_status: up.status,
+          ok: callOk,
+          content_type: contentType,
+          body: parsed,
+          latency_ms: latencyMs,
+          billing: {
+            currency: "USD",
+            charged: false,
+            amount_usd: 0,
+            quota_deducted: false,
+            unit_price_usd: row.unit_price_usd,
+            note: "试调不扣额度：不计费、不消耗租户配额、不写入计量与结算",
+          },
+        },
+      };
+    } catch (e) {
+      const isTimeout = e?.name === "TimeoutError" || e?.name === "AbortError";
+      const code = isTimeout ? "UPSTREAM_TIMEOUT" : "UPSTREAM_UNREACHABLE";
+      recordPlaygroundEvent(id, "playground_failed", actor, `${code}: ${e?.message ?? e}`);
+      return {
+        ok: false, status: isTimeout ? 504 : 502,
+        error: errorBody(code, isTimeout
+          ? "upstream timed out before the declared timeout_ms"
+          : String(e?.message ?? e).slice(0, 300)),
+      };
+    }
   }
 
   function getQuota(tenant) {
@@ -910,7 +1433,7 @@ export function createWorkloadPlane({
     if (!workloadId) return { ok: false, status: 400, error: errorBody("INVALID_LEASE_REQUEST", "workload_id is required") };
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
-    if (row.status === "retired") return { ok: false, status: 410, error: errorBody("WORKLOAD_RETIRED", "workload is retired") };
+    if (row.status === "retired") return { ok: false, status: 410, error: retirementErrorFor(row) };
     if (row.status === "paused") return { ok: false, status: 503, error: errorBody("WORKLOAD_PAUSED", "workload is paused") };
 
     let tenant = row.tenant;
@@ -1367,7 +1890,7 @@ export function createWorkloadPlane({
     };
     if (row.status === "retired") {
       reject(410, "WORKLOAD_RETIRED");
-      return { ok: false, status: 410, error: errorBody("WORKLOAD_RETIRED", "workload is retired") };
+      return { ok: false, status: 410, error: retirementErrorFor(row) };
     }
     if (row.status === "paused") {
       reject(503, "WORKLOAD_PAUSED");
@@ -1617,6 +2140,13 @@ export function createWorkloadPlane({
     get,
     declare,
     act,
+    submitListing,
+    approveListing,
+    rejectListing,
+    listListings,
+    catalogList,
+    catalogGet,
+    playgroundFor,
     listVersions,
     publishVersion,
     retireVersion,

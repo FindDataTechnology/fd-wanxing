@@ -148,11 +148,188 @@ export function AgentCard({ agent: a }) {
   );
 }
 
+// Runtime-plane catalog card (Runtime Plane v6): an approved, online workload
+// is listed with its submitted description/category/calling method, pricing,
+// public SLA readout and a zero-billing playground trial. Missing listing or
+// playground access never renders a fake success — either the card hides the
+// trial control or the API refusal is shown verbatim.
+export function RuntimeCatalogCard({ workload: w }) {
+  const enabled = w?.playground?.enabled === true;
+  const [method, setMethod] = useState(w?.playground?.method || "GET");
+  const [path, setPath] = useState(w?.playground?.path || "/");
+  const [payload, setPayload] = useState("{}");
+  const [busy, setBusy] = useState(false);
+  const [trial, setTrial] = useState(null);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    setMethod(w?.playground?.method || "GET");
+    setPath(w?.playground?.path || "/");
+    setTrial(null);
+    setErr("");
+  }, [w?.id, w?.playground?.method, w?.playground?.path]);
+
+  const runPlayground = async () => {
+    setBusy(true);
+    setErr("");
+    setTrial(null);
+    try {
+      let payloadValue;
+      if (method === "POST" && payload.trim()) {
+        try {
+          payloadValue = JSON.parse(payload);
+        } catch {
+          throw new Error("请求体不是合法 JSON");
+        }
+      }
+      const body = { method, path: path.trim() };
+      if (payloadValue !== undefined) body.payload = payloadValue;
+      const r = await fetch(`/api/wanxing/v1/catalog/workloads/${encodeURIComponent(w.id)}/playground`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const e = d?.error;
+        const missing = Array.isArray(e?.missing) && e.missing.length ? `（缺：${e.missing.join("、")}）` : "";
+        throw new Error(`${e?.message || `HTTP ${r.status}`}${missing}`);
+      }
+      setTrial(d);
+    } catch (e) {
+      setErr(String(e?.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sla = w?.sla_window;
+  const hasSla = sla && sla.calls > 0 && sla.availability != null;
+  const priced = w?.pricing?.priced === true;
+  return (
+    <div data-testid={`runtime-catalog-card-${w.id}`} className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col gap-2">
+      <div className="flex items-baseline gap-2 flex-wrap">
+        <span className="font-semibold">{w.display_name}</span>
+        <span className="text-xs text-slate-400">v{w.active_version ?? "v1"}</span>
+        <span className="text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{w.category ?? "未分类"}</span>
+        <span className="text-xs text-slate-500">{w.kind}</span>
+      </div>
+      <p className="text-sm text-slate-600 dark:text-slate-400 flex-1">{w.description ?? "—"}</p>
+      <div className="text-xs text-slate-500 space-y-1">
+        <div>
+          定价：<b>{priced ? `$${w.pricing.unit_price_usd}/次（${w.pricing.currency}）` : "未定价"}</b>
+          <span className="text-slate-400"> · 上架审核通过 {w.listing?.reviewed_at ? new Date(Number(w.listing.reviewed_at)).toLocaleString("zh-CN", { hour12: false }) : ""}</span>
+        </div>
+        <div data-testid={`runtime-sla-${w.id}`}>
+          SLA：{hasSla ? (
+            <>
+              <b>{`${(Number(sla.availability) * 100).toFixed(1)}%`}</b>
+              {" · "}P50 <b>{sla.latency_ms?.p50_ms} ms</b> / P95 <b>{sla.latency_ms?.p95_ms} ms</b>
+              <span className="text-slate-400">（近 {sla.window_hours}h · {sla.calls} 次调用）</span>
+            </>
+          ) : <b>暂无数据</b>}
+          {!hasSla && <span className="text-slate-400">（近 24h 无调用，不编造 100%）</span>}
+        </div>
+        <div>
+          调用方式：<span className="font-mono break-all">{w.calling_method ?? "—"}</span>
+        </div>
+        <div className="font-mono break-all text-slate-400">
+          统一入口：{w.entry?.stable_path} · 需 Bearer 调用方凭据（{w.entry?.auth?.credential ?? "workload-key"}）
+        </div>
+      </div>
+
+      {!enabled ? (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs text-slate-500" data-testid={`catalog-playground-off-${w.id}`}>
+          试调未开通：服务尚未开通试调（需服务提供方开通），仍可按上述调用方式接入。
+        </div>
+      ) : (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2" data-testid={`catalog-playground-${w.id}`}>
+          <div className="text-xs font-medium">先试调一次 <span className="font-normal text-slate-400">（返回真实上游响应；试调不扣额度、不计费、不消耗配额）</span></div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">方法</span>
+              <select
+                data-testid={`catalog-playground-method-${w.id}`}
+                value={method}
+                onChange={(e) => setMethod(e.target.value)}
+                className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+              </select>
+            </label>
+            <label className="text-xs space-y-1 sm:col-span-2">
+              <span className="block text-slate-500">路径（在服务入口上的相对路径）</span>
+              <input
+                data-testid={`catalog-playground-path-${w.id}`}
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+              />
+            </label>
+          </div>
+          {method === "POST" && (
+            <label className="text-xs space-y-1 block">
+              <span className="block text-slate-500">请求体 JSON</span>
+              <textarea
+                data-testid={`catalog-playground-payload-${w.id}`}
+                value={payload}
+                onChange={(e) => setPayload(e.target.value)}
+                rows={2}
+                className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+              />
+            </label>
+          )}
+          <button
+            type="button"
+            data-testid={`catalog-playground-run-${w.id}`}
+            disabled={busy}
+            onClick={runPlayground}
+            className="px-3 py-1.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+          >{busy ? "试调中…" : "试调一次"}</button>
+          {err && <div data-testid={`catalog-playground-error-${w.id}`} className="text-xs text-rose-600 dark:text-rose-400">试调失败：{err}</div>}
+          {trial && (
+            <div data-testid={`catalog-playground-result-${w.id}`} className="rounded border border-slate-200 dark:border-slate-800 p-2 space-y-1 text-xs">
+              <div className={trial.ok ? "text-emerald-700 dark:text-emerald-300" : "text-rose-600 dark:text-rose-400"}>
+                上游 HTTP {trial.upstream_status} · {trial.ok ? "成功" : "失败"} · {trial.latency_ms} ms
+              </div>
+              <div className="text-slate-500">
+                {trial.billing?.charged === false ? "试调不扣额度：计费 $0，未消耗租户配额，未写入计量/结算" : trial.billing?.note}
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-all bg-slate-50 dark:bg-slate-950 rounded p-2 text-slate-700 dark:text-slate-300">{JSON.stringify(trial.body, null, 2)}</pre>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CatalogView() {
   const [page, setPage] = useState(1);
   const [doc, setDoc] = useState(null);
   const [err, setErr] = useState(null);
   const [loading, setLoading] = useState(false);
+  // Runtime-plane catalog (v6): approved online workloads, separate from the
+  // deployed-agent directory because the review gate and playground live on
+  // the runtime plane.
+  const [runtimeCatalog, setRuntimeCatalog] = useState({ loading: true, error: null, workloads: [] });
+  useEffect(() => {
+    let live = true;
+    fetch("/api/wanxing/v1/catalog/workloads")
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`runtime catalog HTTP ${r.status}`);
+        return r.json();
+      })
+      .then((d) => live && setRuntimeCatalog({
+        loading: false, error: null,
+        workloads: Array.isArray(d?.workloads) ? d.workloads : [],
+      }))
+      .catch((e) => live && setRuntimeCatalog({
+        loading: false, error: String(e?.message || e), workloads: [],
+      }));
+    return () => { live = false; };
+  }, []);
   // M4②: the search box queries the SERVER (debounced) — the whole catalog,
   // not the loaded page. Chips come from the facets summary.
   const [qInput, setQInput] = useState("");
@@ -296,6 +473,34 @@ export function CatalogView() {
       <p className="text-sm text-slate-500 mb-4">
         调用键持有者可经 A2A 协议直接对话任一公开 agent——如何开始见<a className="underline" href="#/docs">文档</a>。
       </p>
+
+      <section className="mb-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4" data-testid="runtime-catalog-section">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 mb-1">
+          <h2 className="text-base font-semibold">AI 运行面 · 已上架服务</h2>
+          <span className="text-xs text-slate-500" data-testid="runtime-catalog-total">
+            {runtimeCatalog.loading ? "读取中…" : `共 ${runtimeCatalog.workloads.length} 个`}
+          </span>
+        </div>
+        <p className="text-xs text-slate-500 mb-3">
+          经上架审核通过且在线的运行时服务：公开定价、调用方式与近 24h SLA；可先试调一次看真实返回（试调不扣额度）。
+        </p>
+        {runtimeCatalog.error ? (
+          <div data-testid="runtime-catalog-error" className="rounded-lg border border-amber-400 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-200 px-4 py-3 text-sm">
+            运行时服务目录暂不可用（{runtimeCatalog.error}）——这不是「没有服务」，请稍后再试。
+          </div>
+        ) : runtimeCatalog.loading ? (
+          <div className="text-sm text-slate-500" data-testid="runtime-catalog-loading">读取运行时服务目录…</div>
+        ) : runtimeCatalog.workloads.length === 0 ? (
+          <div data-testid="runtime-catalog-empty" className="text-sm text-slate-500">
+            暂无已上架服务——服务需在控制台提交上架并通过审核后才会出现在此处。
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {runtimeCatalog.workloads.map((w) => <RuntimeCatalogCard key={w.id} workload={w} />)}
+          </div>
+        )}
+      </section>
+
       <div className="flex items-center gap-3 mb-3">
         <input
           value={qInput}

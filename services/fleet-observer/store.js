@@ -341,13 +341,45 @@ export function createEventStore({ file, pgUri } = {}) {
     health_reason TEXT,
     health_probed_at INTEGER,
     active_version TEXT NOT NULL DEFAULT 'v1',
+    listing_status TEXT NOT NULL DEFAULT 'unlisted',
+    listing_description TEXT,
+    listing_category TEXT,
+    listing_calling_method TEXT,
+    listing_playground_enabled INTEGER NOT NULL DEFAULT 1,
+    listing_playground_path TEXT NOT NULL DEFAULT '/',
+    listing_playground_method TEXT NOT NULL DEFAULT 'GET',
+    listing_submitted_at INTEGER,
+    listing_reviewed_at INTEGER,
+    listing_reviewed_by TEXT NOT NULL DEFAULT '',
+    listing_rejection_reason TEXT,
+    retire_reason TEXT,
+    retire_migration TEXT,
+    retired_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     status_changed_at INTEGER NOT NULL
   )`);
-  if (!db.prepare("PRAGMA table_info(runtime_workloads)").all().some((c) => c.name === "active_version")) {
-    db.exec("ALTER TABLE runtime_workloads ADD COLUMN active_version TEXT NOT NULL DEFAULT 'v1'");
-  }
+  const workloadCols = () => new Set(db.prepare("PRAGMA table_info(runtime_workloads)").all().map((c) => c.name));
+  const ensureWorkloadCol = (name, ddl) => {
+    if (!workloadCols().has(name)) db.exec(`ALTER TABLE runtime_workloads ADD COLUMN ${ddl}`);
+  };
+  ensureWorkloadCol("active_version", "active_version TEXT NOT NULL DEFAULT 'v1'");
+  // Runtime plane v6: listing review gate (目录上架审核) and structured
+  // retirement notice (下架 + 迁移建议). Idempotent migration for existing DBs.
+  ensureWorkloadCol("listing_status", "listing_status TEXT NOT NULL DEFAULT 'unlisted'");
+  ensureWorkloadCol("listing_description", "listing_description TEXT");
+  ensureWorkloadCol("listing_category", "listing_category TEXT");
+  ensureWorkloadCol("listing_calling_method", "listing_calling_method TEXT");
+  ensureWorkloadCol("listing_playground_enabled", "listing_playground_enabled INTEGER NOT NULL DEFAULT 1");
+  ensureWorkloadCol("listing_playground_path", "listing_playground_path TEXT NOT NULL DEFAULT '/'");
+  ensureWorkloadCol("listing_playground_method", "listing_playground_method TEXT NOT NULL DEFAULT 'GET'");
+  ensureWorkloadCol("listing_submitted_at", "listing_submitted_at INTEGER");
+  ensureWorkloadCol("listing_reviewed_at", "listing_reviewed_at INTEGER");
+  ensureWorkloadCol("listing_reviewed_by", "listing_reviewed_by TEXT NOT NULL DEFAULT ''");
+  ensureWorkloadCol("listing_rejection_reason", "listing_rejection_reason TEXT");
+  ensureWorkloadCol("retire_reason", "retire_reason TEXT");
+  ensureWorkloadCol("retire_migration", "retire_migration TEXT");
+  ensureWorkloadCol("retired_at", "retired_at INTEGER");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_versions (
     workload_id TEXT NOT NULL,
     version TEXT NOT NULL,
@@ -503,6 +535,20 @@ export function createEventStore({ file, pgUri } = {}) {
     health_reason: r.health_reason ?? null,
     health_probed_at: r.health_probed_at == null ? null : Number(r.health_probed_at),
     active_version: r.active_version || "v1",
+    listing_status: r.listing_status || "unlisted",
+    listing_description: r.listing_description ?? null,
+    listing_category: r.listing_category ?? null,
+    listing_calling_method: r.listing_calling_method ?? null,
+    listing_playground_enabled: r.listing_playground_enabled == null ? 1 : Number(r.listing_playground_enabled),
+    listing_playground_path: r.listing_playground_path || "/",
+    listing_playground_method: r.listing_playground_method || "GET",
+    listing_submitted_at: r.listing_submitted_at == null ? null : Number(r.listing_submitted_at),
+    listing_reviewed_at: r.listing_reviewed_at == null ? null : Number(r.listing_reviewed_at),
+    listing_reviewed_by: r.listing_reviewed_by ?? "",
+    listing_rejection_reason: r.listing_rejection_reason ?? null,
+    retire_reason: r.retire_reason ?? null,
+    retire_migration: r.retire_migration ?? null,
+    retired_at: r.retired_at == null ? null : Number(r.retired_at),
     created_at: Number(r.created_at),
     updated_at: Number(r.updated_at),
     status_changed_at: Number(r.status_changed_at),
@@ -991,6 +1037,48 @@ export function createEventStore({ file, pgUri } = {}) {
       const ts = Number(nowMs);
       db.prepare("UPDATE runtime_workloads SET status = ?, status_changed_at = ?, updated_at = ? WHERE id = ?")
         .run(status, ts, ts, id);
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadSetListing(id, listing, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare(`UPDATE runtime_workloads SET
+        listing_status = ?, listing_description = ?, listing_category = ?, listing_calling_method = ?,
+        listing_playground_enabled = ?, listing_playground_path = ?, listing_playground_method = ?,
+        listing_submitted_at = ?, listing_reviewed_at = ?, listing_reviewed_by = ?, listing_rejection_reason = ?,
+        updated_at = ? WHERE id = ?`).run(
+        listing.status,
+        listing.description ?? null,
+        listing.category ?? null,
+        listing.calling_method ?? null,
+        listing.playground_enabled ? 1 : 0,
+        listing.playground_path || "/",
+        listing.playground_method || "GET",
+        listing.submitted_at ?? null,
+        listing.reviewed_at ?? null,
+        listing.reviewed_by ?? "",
+        listing.rejection_reason ?? null,
+        ts, id,
+      );
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadReviewListing(id, { status, reviewedAt, reviewedBy, rejectionReason }, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare(`UPDATE runtime_workloads SET
+        listing_status = ?, listing_reviewed_at = ?, listing_reviewed_by = ?, listing_rejection_reason = ?,
+        updated_at = ? WHERE id = ?`).run(
+        status, Number(reviewedAt), String(reviewedBy ?? ""), rejectionReason ?? null, ts, id,
+      );
+      return this.runtimeWorkloadGet(id);
+    },
+
+    runtimeWorkloadSetRetirement(id, { reason, migration, retiredAt }, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare(`UPDATE runtime_workloads SET
+        retire_reason = ?, retire_migration = ?, retired_at = ?, updated_at = ? WHERE id = ?`).run(
+        reason ?? null, migration ?? null, retiredAt == null ? null : Number(retiredAt), ts, id,
+      );
       return this.runtimeWorkloadGet(id);
     },
 

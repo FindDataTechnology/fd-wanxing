@@ -11,7 +11,20 @@
     "entry": "ANY /api/fleet/v1/workloads/:id/entry[/subpath]",
     "pause": "POST /api/fleet/v1/workloads/:id/pause",
     "resume": "POST /api/fleet/v1/workloads/:id/resume",
-    "retire": "POST /api/fleet/v1/workloads/:id/retire",
+    "retire": "POST /api/fleet/v1/workloads/:id/retire {reason?, migration_advice?}",
+    "listings_list": "GET /api/fleet/v1/listings?status=",
+    "listing_submit": "POST /api/fleet/v1/workloads/:id/listing/submit {description, category, calling_method, playground_enabled?, playground_path?, playground_method?}",
+    "listing_approve": "POST /api/fleet/v1/workloads/:id/listing/approve",
+    "listing_reject": "POST /api/fleet/v1/workloads/:id/listing/reject {reason}",
+    "catalog_list": "GET /api/fleet/v1/catalog/workloads",
+    "catalog_detail": "GET /api/fleet/v1/catalog/workloads/:id",
+    "playground": "POST /api/fleet/v1/workloads/:id/playground {method?, path?, payload?}",
+    "console_listing_submit": "POST /api/wanxing/v1/console/workloads/:id/listing/submit (console gate)",
+    "console_listing_approve": "POST /api/wanxing/v1/console/workloads/:id/listing/approve (console gate)",
+    "console_listing_reject": "POST /api/wanxing/v1/console/workloads/:id/listing/reject (console gate)",
+    "public_catalog_list": "GET /api/wanxing/v1/catalog/workloads",
+    "public_catalog_detail": "GET /api/wanxing/v1/catalog/workloads/:id",
+    "public_playground": "POST /api/wanxing/v1/catalog/workloads/:id/playground",
     "leases_list": "GET /api/fleet/v1/leases",
     "lease_acquire": "POST /api/fleet/v1/leases",
     "lease_heartbeat": "POST /api/fleet/v1/leases/:id/heartbeat",
@@ -88,6 +101,8 @@
       "active_version",
       "sla_target",
       "unit_price_usd",
+      "listing",
+      "retirement",
       "created_at",
       "updated_at",
       "status_changed_at"
@@ -274,7 +289,15 @@
     "SETTLEMENT_NOT_FOUND",
     "INVOCATION_NOT_FOUND",
     "INVOCATION_NOT_BILLABLE",
-    "INVALID_DISPUTE_REQUEST"
+    "INVALID_DISPUTE_REQUEST",
+    "INVALID_LISTING_REQUEST",
+    "INVALID_LISTING_REVIEW",
+    "INVALID_LISTING_STATE",
+    "CATALOG_WORKLOAD_NOT_FOUND",
+    "INVALID_RETIREMENT",
+    "INVALID_PLAYGROUND_REQUEST",
+    "PLAYGROUND_NOT_OPEN",
+    "PLAYGROUND_CREDENTIAL_MISSING"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -374,6 +397,84 @@
     "dispute": {
       "endpoint": "POST /api/fleet/v1/workloads/:id/invocations/:invocationId/dispute {reason?}",
       "rules": "only ok/failed invocations are billable and can be disputed (409 INVOCATION_NOT_BILLABLE); marking is idempotent; invocation.dispute records status/reason/marked_at/marked_by; response lists affected_settlements with frozen view"
+    }
+  },
+  "listing_review": {
+    "listing_status": [
+      "unlisted",
+      "pending",
+      "approved",
+      "rejected"
+    ],
+    "workload_view_listing": {
+      "fields": [
+        "status",
+        "listed",
+        "description",
+        "category",
+        "calling_method",
+        "pricing",
+        "playground",
+        "submitted_at",
+        "reviewed_at",
+        "reviewed_by",
+        "rejection_reason"
+      ],
+      "pricing": "{currency:'USD', unit_price_usd, priced, basis:'calls'} — taken from the workload declaration; never invented",
+      "playground": "{enabled, path, method}"
+    },
+    "rules": {
+      "default": "declaring or re-declaring a workload does not put it in the catalog; default listing.status=unlisted",
+      "submit": "POST .../listing/submit requires description(<=1000), category(<=80), calling_method(<=300); optional playground_enabled(bool), playground_path (starts with '/', not '//', no whitespace, <=500), playground_method (GET|POST); sets status=pending and stamps listing_submitted_at; invalid -> 400 INVALID_LISTING_REQUEST; retired workload -> 409 INVALID_LISTING_STATE",
+      "approve": "POST .../listing/approve sets status=approved, stamps reviewed_at/reviewed_by; idempotent (already approved -> changed:false); anything not pending -> 409 INVALID_LISTING_STATE",
+      "reject": "POST .../listing/reject requires reason(<=500) -> status=rejected with rejection_reason returned on the provider workload view; missing/too long -> 400 INVALID_LISTING_REVIEW; not pending -> 409 INVALID_LISTING_STATE",
+      "catalog_gate": "GET /api/fleet/v1/catalog/workloads and /catalog/workloads/:id expose only listing.status=approved AND status=online workloads; pending/rejected/unlisted or paused/retired are absent (detail -> 404 CATALOG_WORKLOAD_NOT_FOUND); catalog fields (description, category, calling_method, pricing, playground, sla_window, entry) equal the approved submission/published declaration",
+      "provider_visibility": "the provider workload view and GET /api/fleet/v1/listings?status= expose listing.status, reviewed_at/by and rejection_reason; the public catalog never exposes rejected or pending rows"
+    }
+  },
+  "catalog_and_playground": {
+    "catalog_fields": [
+      "id",
+      "display_name",
+      "kind",
+      "owner",
+      "active_version",
+      "category",
+      "description",
+      "calling_method",
+      "pricing",
+      "playground",
+      "entry",
+      "sla_window",
+      "listing"
+    ],
+    "playground_request": "{method?: 'GET'|'POST' (POST only; anything else 400 INVALID_PLAYGROUND_REQUEST), path?: string (same rules as listing_playground_path), payload?: only allowed for POST and <= 32KB}",
+    "playground_response": "{contract:'wanxing-runtime.v1', trial:true, workload_id, request:{method,path}, upstream_status, ok, content_type, body, latency_ms, billing:{currency:'USD', charged:false, amount_usd:0, quota_deducted:false, unit_price_usd, note:'试调不扣额度：不计费、不消耗租户配额、不写入计量与结算'}}",
+    "billing_disclosure": "the catalog entry always states pricing and the trial billing rule before the call; a trial never creates an invocation, lease or settlement and never deducts tenant quota",
+    "refusals": {
+      "PLAYGROUND_NOT_OPEN": "409 with missing array: ['listing'] when not listed, ['service_online'] when not online, ['playground'] when the provider disabled playground",
+      "PLAYGROUND_CREDENTIAL_MISSING": "409 with missing ['credentials:<NAME>', ...] and credential_names[] when declared runtime credentials are absent; never faked as success",
+      "WORKLOAD_RETIRED": "410 with error.migration_advice and error.migration {advice, reason, retired_at}",
+      "upstream_failure": "upstream non-2xx is returned honestly as ok:false with the real upstream_status/body; upstream unreachable -> 502 UPSTREAM_UNREACHABLE, timeout -> 504 UPSTREAM_TIMEOUT; no billing entry is created"
+    }
+  },
+  "retirement": {
+    "request": "POST /api/fleet/v1/workloads/:id/retire {reason?, migration_advice?}; migration_advice must be a non-empty string <=1000 when provided, otherwise 400 INVALID_RETIREMENT",
+    "workload_view_retirement": {
+      "fields": [
+        "retired_at",
+        "reason",
+        "migration_advice",
+        "notice",
+        "subscribers_notified"
+      ],
+      "subscribers_notified": "active caller keys at retirement: [{key_id, label, key_prefix, tenant, pinned_version}] — the provider sees who must be notified"
+    },
+    "rules": {
+      "catalog": "retired workloads are removed from the public catalog immediately",
+      "calls": "entry, lease acquire and playground return 410 WORKLOAD_RETIRED with structured error.migration_advice and error.migration {advice, reason, retired_at}",
+      "history": "invocations, settlements and SLA readouts stay queryable for the retired workload; retirement never deletes metering or settlement evidence",
+      "idempotent_update": "calling retire again on an already retired workload updates reason/migration_advice and returns the refreshed notice without changing retired_at"
     }
   }
 }

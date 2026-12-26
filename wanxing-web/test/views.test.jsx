@@ -1070,3 +1070,88 @@ test("runtime plane v5: OpsView renders SLA latency/window, settlement panel, de
     assert.ok(src.includes(needle), `OpsView missing v5 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v6: public catalog listing + playground + review/retire UI ─
+test("runtime plane v6: CatalogView renders the runtime catalog section and RuntimeCatalogCard honest states", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/CatalogView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "runtime-catalog-section",
+    "/api/wanxing/v1/catalog/workloads",
+    "RuntimeCatalogCard",
+    "catalog-playground-run-",
+    "catalog-playground-result-",
+    "catalog-playground-error-",
+    "catalog-playground-off-",
+    "试调不扣额度",
+    "试调未开通",
+    "暂无已上架服务",
+    "暂无数据",
+    "pricing.unit_price_usd",
+    "calling_method",
+    "entry?.auth",
+  ]) {
+    assert.ok(src.includes(needle), `CatalogView missing v6 surface marker: ${needle}`);
+  }
+  const { RuntimeCatalogCard } = await import("../src/views/CatalogView.jsx");
+  const noCalls = renderOk(<RuntimeCatalogCard workload={{
+    id: "wx-v6-card", display_name: "V6 卡片", kind: "agent-service", active_version: "v1",
+    category: "mcp-tool", description: "描述", calling_method: "POST entry",
+    pricing: { currency: "USD", unit_price_usd: 0.01, priced: true, basis: "calls" },
+    playground: { enabled: true, path: "/echo", method: "POST" },
+    entry: { stable_path: "/api/fleet/v1/workloads/wx-v6-card/entry", auth: { required: true, credential: "workload-key" } },
+    sla_window: { window_hours: 24, calls: 0, availability: null, latency_ms: { samples: 0, p50_ms: null, p95_ms: null, max_ms: null } },
+    listing: { status: "approved", reviewed_at: 1 },
+  }} />, "RuntimeCatalogCard no calls");
+  assert.ok(noCalls.includes("runtime-catalog-card-wx-v6-card"));
+  assert.ok(noCalls.includes("暂无数据"), "无调用必须显示暂无数据");
+  assert.ok(noCalls.includes("$0.01/次"), "定价读取 pricing.unit_price_usd");
+  assert.ok(noCalls.includes("catalog-playground-run-wx-v6-card"), "试调按钮可见");
+  assert.ok(noCalls.includes("试调不扣额度"), "计费事先明示为不扣额度");
+
+  const off = renderOk(<RuntimeCatalogCard workload={{
+    id: "wx-v6-off", display_name: "V6 未开通", kind: "agent-service",
+    category: "mcp-tool", description: "描述", calling_method: "POST entry",
+    pricing: { currency: "USD", unit_price_usd: null, priced: false, basis: "calls" },
+    playground: { enabled: false, path: "/", method: "GET" },
+    entry: { stable_path: "/entry", auth: { required: true, credential: "workload-key" } },
+    sla_window: { window_hours: 24, calls: 0, availability: null, latency_ms: {} },
+    listing: { status: "approved" },
+  }} />, "RuntimeCatalogCard playground off");
+  assert.ok(off.includes("catalog-playground-off-wx-v6-off"));
+  assert.ok(off.includes("试调未开通"), "未开通试调必须明示缺什么");
+  assert.ok(!off.includes("catalog-playground-run-wx-v6-off"), "未开通时不得渲染可点试调按钮");
+});
+
+test("runtime plane v6: OpsView exposes listing review panel, rejection reason, playground config and retirement notice", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-listing-status-",
+    "workload-listing-reason-",
+    "workload-listing-toggle-",
+    "workload-listing-submit-",
+    "workload-listing-approve-",
+    "workload-listing-reject-",
+    "workload-listing-reject-reason-",
+    "workload-listing-description-",
+    "workload-listing-calling-method-",
+    "workload-listing-playground-enabled-",
+    "workload-listing-playground-path-",
+    "workload-retire-reason-",
+    "workload-retire-migration-",
+    "workload-retire-submit-",
+    "workload-retirement-",
+    "subscribers_notified",
+    "postListingAction",
+    "/listing/${action}",
+    "approveWorkloadListing",
+    "rejectWorkloadListing",
+    "migration_advice",
+    "上架未通过原因",
+    "存量订阅者通知",
+    "下架并发送迁移提示",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v6 surface marker: ${needle}`);
+  }
+});
