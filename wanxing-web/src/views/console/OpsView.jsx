@@ -137,6 +137,9 @@ export function OpsView() {
   const [budgetDrafts, setBudgetDrafts] = useState({}); // id -> {limit_usd, period, alert_percent}
   // Runtime plane v14: per-workload capacity ceilings (concurrency / calls per minute).
   const [limitDrafts, setLimitDrafts] = useState({}); // id -> {max_concurrent_leases, max_calls_per_minute}
+  // Runtime plane v15: planned maintenance windows + key rotation grace drafts.
+  const [maintenanceDrafts, setMaintenanceDrafts] = useState({}); // id -> {minutes, reason}
+  const [keyGraceDrafts, setKeyGraceDrafts] = useState({}); // `${workloadId}:${keyId}` -> string
   // Runtime plane v8: tenant-level budget, budget alerts, key permission scopes
   // and console managed-infra register/re-point + probe.
   const [tenantBudgets, setTenantBudgets] = useState([]);
@@ -160,11 +163,11 @@ export function OpsView() {
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
-  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300" });
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret,rotated} shown once
   // Runtime plane v14: inline edit for alert webhook config (label/url/events/cooldown).
   const [alertEditId, setAlertEditId] = useState(null);
-  const [alertEditDraft, setAlertEditDraft] = useState({ label: "", url: "", cooldown_secs: "300", events: {} });
+  const [alertEditDraft, setAlertEditDraft] = useState({ label: "", url: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60", events: {} });
   // Runtime plane v11: alert silences (maintenance windows).
   const [alertSilences, setAlertSilences] = useState([]);
   const [alertSilenceDraft, setAlertSilenceDraft] = useState({ event: "", target: "", reason: "", duration_secs: "3600" });
@@ -657,6 +660,14 @@ export function OpsView() {
         if (!Number.isInteger(cd) || cd < 0 || cd > 86400) throw new Error("冷却秒数必须是 0–86400 的整数");
         body.cooldown_secs = cd;
       }
+      const maRaw = String(d.max_attempts ?? "").trim();
+      const ma = maRaw === "" ? 4 : Number(maRaw);
+      if (!Number.isInteger(ma) || ma < 1 || ma > 10) throw new Error("重试次数必须是 1–10 的整数");
+      const rbRaw = String(d.retry_base_secs ?? "").trim();
+      const rb = rbRaw === "" ? 60 : Number(rbRaw);
+      if (!Number.isInteger(rb) || rb < 1 || rb > 3600) throw new Error("重试基础间隔秒数必须是 1–3600 的整数");
+      body.max_attempts = ma;
+      body.retry_base_secs = rb;
       const r = await authFetch("/api/wanxing/v1/console/alert-webhooks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -669,7 +680,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
       }
       setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
-      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300" });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
       setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
       await loadAlertWebhooks();
     } catch (err) {
@@ -806,6 +817,8 @@ export function OpsView() {
       label: w.label ?? "",
       url: w.url ?? "",
       cooldown_secs: String(w.cooldown_secs ?? 300),
+      max_attempts: String(w.max_attempts ?? 4),
+      retry_base_secs: String(w.retry_base_secs ?? 60),
       events,
     });
     setAlertEditId(w.id);
@@ -826,10 +839,14 @@ export function OpsView() {
       if (events.length === 0) throw new Error("至少选择一个告警事件");
       const cd = Number(d.cooldown_secs);
       if (!Number.isInteger(cd) || cd < 0 || cd > 86400) throw new Error("冷却秒数必须是 0–86400 的整数");
+      const ma = Number(d.max_attempts);
+      if (!Number.isInteger(ma) || ma < 1 || ma > 10) throw new Error("重试次数必须是 1–10 的整数");
+      const rb = Number(d.retry_base_secs);
+      if (!Number.isInteger(rb) || rb < 1 || rb > 3600) throw new Error("重试基础间隔秒数必须是 1–3600 的整数");
       const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/update`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label, url, events, cooldown_secs: cd }),
+        body: JSON.stringify({ label, url, events, cooldown_secs: cd, max_attempts: ma, retry_base_secs: rb }),
       });
       const res = await r.json().catch(() => null);
       if (!r.ok) {
@@ -1143,6 +1160,10 @@ export function OpsView() {
         max_calls_per_minute: w.limits?.max_calls_per_minute != null ? String(w.limits.max_calls_per_minute) : "",
       },
     }));
+    setMaintenanceDrafts((prev) => (prev[w.id] ? prev : {
+      ...prev,
+      [w.id]: { minutes: "30", reason: "" },
+    }));
     setWorkloadGuardId(w.id);
   };
 
@@ -1250,6 +1271,25 @@ export function OpsView() {
   };
 
   const clearLimits = (id) => postGuardAction(id, "limits", { max_concurrent_leases: null, max_calls_per_minute: null });
+
+  // Runtime plane v15: schedule an immediate maintenance window (duration in
+  // minutes) or cancel an upcoming/active one; observer validates overlaps.
+  const scheduleMaintenance = async (e, id) => {
+    e.preventDefault();
+    const draft = maintenanceDrafts[id] || { minutes: "30", reason: "" };
+    const minutes = Number(draft.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
+      setWorkloadGuardErr("维护时长必须是 1–10080 分钟的整数");
+      return;
+    }
+    const body = { duration_secs: minutes * 60 };
+    if (String(draft.reason ?? "").trim()) body.reason = String(draft.reason).trim();
+    await postGuardAction(id, "maintenance", body);
+  };
+
+  const cancelMaintenance = async (id, maintenanceId) => {
+    await postGuardAction(id, `maintenance/${maintenanceId}/cancel`, {});
+  };
 
   const loadWorkloadMeta = async (id) => {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
@@ -1522,13 +1562,25 @@ export function OpsView() {
   // Runtime plane v14: rotate a caller credential; default revokes the old key
   // in the same observer transaction and returns the new secret exactly once.
   const rotateWorkloadKey = async (id, keyId) => {
-    setWorkloadMetaBusy(`${id}:key-rotate:${keyId}`);
     setWorkloadMetaErr("");
+    const graceRaw = String(keyGraceDrafts[`${id}:${keyId}`] ?? "").trim();
+    const body = {};
+    if (graceRaw) {
+      const g = Number(graceRaw);
+      if (!Number.isInteger(g) || g < 1 || g > 86400) {
+        setWorkloadMetaErr("宽限秒数必须是 1–86400 的整数");
+        return;
+      }
+      body.grace_period_secs = g;
+    } else {
+      body.revoke_old = true;
+    }
+    setWorkloadMetaBusy(`${id}:key-rotate:${keyId}`);
     try {
       const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys/${encodeURIComponent(keyId)}/rotate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revoke_old: true }),
+        body: JSON.stringify(body),
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) {
@@ -1545,8 +1597,11 @@ export function OpsView() {
           expires_at: d.key.expires_at,
           rate_limit_per_minute: d.key.rate_limit_per_minute,
           rotated_from: d.rotated_from || d.key.rotated_from || keyId,
+          grace_period_secs: d.grace_period_secs ?? null,
+          grace_expires_at: d.grace_expires_at ?? d.previous_key?.expires_at ?? null,
         });
       }
+      setKeyGraceDrafts((prev) => ({ ...prev, [`${id}:${keyId}`]: "" }));
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -2469,6 +2524,14 @@ export function OpsView() {
                 <span data-testid={`workload-limits-summary-${w.id}`}>
                   工作负载上限：并发 <b>{w.limits?.max_concurrent_leases ?? "不限"}</b> · 每分钟 <b>{w.limits?.max_calls_per_minute ?? "不限"}</b>
                 </span>
+                <span data-testid={`workload-maintenance-summary-${w.id}`}>
+                  维护：<b>{w.maintenance?.active
+                    ? `维护中（至 ${fmtWhen(w.maintenance.active.ends_at)}）`
+                    : w.maintenance?.upcoming
+                      ? `计划 ${fmtWhen(w.maintenance.upcoming.starts_at)}`
+                      : "无"}</b>
+                  {w.maintenance?.active?.reason ? ` · ${w.maintenance.active.reason}` : w.maintenance?.upcoming?.reason ? ` · ${w.maintenance.upcoming.reason}` : ""}
+                </span>
               </div>
               <div className="text-xs text-slate-400 font-mono truncate" title={w.entry?.stable_path}>
                 稳定入口：{w.entry?.stable_path}
@@ -2874,6 +2937,68 @@ export function OpsView() {
                           </span>
                         </div>
                       </form>
+                      <form onSubmit={(e) => scheduleMaintenance(e, w.id)} className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2 lg:col-span-2" data-testid={`workload-maintenance-form-${w.id}`}>
+                        <div className="text-xs font-medium">计划维护窗口（立即开始；窗口内稳定入口与显式租约返回 503 WORKLOAD_MAINTENANCE + Retry-After，不建租约、不写调用、不计费；到点自动恢复）</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">持续时长（1–10080 分钟）</span>
+                            <input
+                              data-testid={`workload-maintenance-minutes-${w.id}`}
+                              className={wInputCls}
+                              value={(maintenanceDrafts[w.id] || { minutes: "30", reason: "" }).minutes ?? ""}
+                              placeholder="30"
+                              onChange={(e) => {
+                                const cur = maintenanceDrafts[w.id] || { minutes: "30", reason: "" };
+                                setMaintenanceDrafts((prev) => ({ ...prev, [w.id]: { ...cur, minutes: e.target.value } }));
+                              }}
+                            />
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">原因（可空，单行 ≤200）</span>
+                            <input
+                              data-testid={`workload-maintenance-reason-${w.id}`}
+                              className={wInputCls}
+                              value={(maintenanceDrafts[w.id] || { minutes: "30", reason: "" }).reason ?? ""}
+                              placeholder="例如 升级模型权重"
+                              onChange={(e) => {
+                                const cur = maintenanceDrafts[w.id] || { minutes: "30", reason: "" };
+                                setMaintenanceDrafts((prev) => ({ ...prev, [w.id]: { ...cur, reason: e.target.value } }));
+                              }}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`workload-maintenance-schedule-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            className="px-2 py-0.5 rounded border border-amber-300 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300 disabled:opacity-50"
+                          >{guardBusy("maintenance") ? "安排中…" : "立即开始维护窗口"}</button>
+                          <span className="text-xs text-slate-400">
+                            当前：{w.maintenance?.active ? `维护中至 ${fmtWhen(w.maintenance.active.ends_at)}` : w.maintenance?.upcoming ? `计划 ${fmtWhen(w.maintenance.upcoming.starts_at)}` : "无维护窗口"}；重叠窗口返回 409 MAINTENANCE_OVERLAP
+                          </span>
+                        </div>
+                        {(w.maintenance?.active || w.maintenance?.upcoming) && (
+                          <div className="space-y-1">
+                            {[w.maintenance?.active, w.maintenance?.upcoming].filter(Boolean).map((m) => (
+                              <div key={m.id} className="flex flex-wrap items-center gap-2 text-xs" data-testid={`workload-maintenance-row-${w.id}-${m.id}`}>
+                                <span className={`px-1.5 rounded ${m.state === "active" ? "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300" : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"}`}>
+                                  {m.state === "active" ? "维护中" : "即将维护"}
+                                </span>
+                                <span>{fmtWhen(m.starts_at)} → {fmtWhen(m.ends_at)}</span>
+                                {m.reason && <span className="text-slate-500">{m.reason}</span>}
+                                <button
+                                  type="button"
+                                  data-testid={`workload-maintenance-cancel-${w.id}-${m.id}`}
+                                  disabled={Boolean(workloadGuardBusy)}
+                                  onClick={() => cancelMaintenance(w.id, m.id)}
+                                  className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                >{guardBusy(`maintenance/${m.id}/cancel`) ? "取消中…" : "取消窗口"}</button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </form>
                     </div>
                   </div>
                 );
@@ -2895,7 +3020,11 @@ export function OpsView() {
                     {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
                     {issuedWorkloadKey?.workload_id === w.id && (
                       <div data-testid={`workload-key-issued-${w.id}`} className="rounded border border-amber-200 dark:border-amber-800 p-2 text-xs space-y-1">
-                        <div>新签发调用方凭据{issuedWorkloadKey.rotated_from ? "（由旧凭据轮换，旧凭据已吊销）" : ""}（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}{issuedWorkloadKey.expires_at ? ` · ${fmtWhen(issuedWorkloadKey.expires_at)} 过期` : ""}{issuedWorkloadKey.rate_limit_per_minute != null ? ` · ${issuedWorkloadKey.rate_limit_per_minute} 次/分` : ""}</div>
+                        <div>新签发调用方凭据{issuedWorkloadKey.rotated_from
+                          ? (issuedWorkloadKey.grace_period_secs
+                            ? `（由旧凭据轮换，旧凭据宽限 ${issuedWorkloadKey.grace_period_secs}s 保留至 ${issuedWorkloadKey.grace_expires_at ? fmtWhen(issuedWorkloadKey.grace_expires_at) : "到期"}）`
+                            : "（由旧凭据轮换，旧凭据已吊销）")
+                          : ""}（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}{issuedWorkloadKey.expires_at ? ` · ${fmtWhen(issuedWorkloadKey.expires_at)} 过期` : ""}{issuedWorkloadKey.rate_limit_per_minute != null ? ` · ${issuedWorkloadKey.rate_limit_per_minute} 次/分` : ""}</div>
                         {issuedWorkloadKey.rotated_from && <div className="text-slate-400 font-mono" data-testid={`workload-key-rotated-from-${w.id}`}>rotated_from: {issuedWorkloadKey.rotated_from}</div>}
                         <code className="block break-all font-mono">{issuedWorkloadKey.key}</code>
                       </div>
@@ -3085,7 +3214,7 @@ export function OpsView() {
                         </div>
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
-                          <div className="text-[11px] text-slate-400">「轮换」会签发继承作用域的新凭据并默认吊销旧凭据（新密钥仅显示一次）；已吊销凭据不可轮换（KEY_NOT_ROTATABLE），已过期凭据请重新签发。</div>
+                          <div className="text-[11px] text-slate-400">「轮换」会签发继承作用域的新凭据并默认吊销旧凭据（新密钥仅显示一次）；在宽限秒数框填 1–86400 时旧凭据不吊销、改为在 min(原有效期, 当前+宽限) 到期（到期后 401 CALLER_KEY_EXPIRED），留空=立即吊销；已吊销凭据不可轮换（KEY_NOT_ROTATABLE），已过期凭据请重新签发。</div>
                           <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
                             <table className="w-full text-xs">
                               <thead>
@@ -3122,6 +3251,18 @@ export function OpsView() {
                                     <td className="px-2 py-1">
                                       {k.active ? (
                                         <span className="flex flex-wrap items-center gap-1">
+                                          <input
+                                            data-testid={`workload-key-rotate-grace-${w.id}-${k.key_id}`}
+                                            className="w-24 px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                                            value={keyGraceDrafts[`${w.id}:${k.key_id}`] ?? ""}
+                                            placeholder="宽限秒(空=立即)"
+                                            title="填写 1–86400：旧凭据保留至宽限期结束（不吊销）；留空：立即吊销旧凭据"
+                                            onChange={(e) => {
+                                              const kk = `${w.id}:${k.key_id}`;
+                                              const val = e.target.value;
+                                              setKeyGraceDrafts((prev) => ({ ...prev, [kk]: val }));
+                                            }}
+                                          />
                                           <button
                                             type="button"
                                             data-testid={`workload-key-rotate-${w.id}-${k.key_id}`}
@@ -3515,6 +3656,26 @@ export function OpsView() {
               onChange={(e) => setAlertDraft((d) => ({ ...d, cooldown_secs: e.target.value }))}
             />
           </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">重试次数（1–10）</span>
+            <input
+              data-testid="alert-webhook-max-attempts"
+              className={wInputCls}
+              value={alertDraft.max_attempts}
+              placeholder="4"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, max_attempts: e.target.value }))}
+            />
+          </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">重试基础间隔秒（1–3600）</span>
+            <input
+              data-testid="alert-webhook-retry-base"
+              className={wInputCls}
+              value={alertDraft.retry_base_secs}
+              placeholder="60"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, retry_base_secs: e.target.value }))}
+            />
+          </label>
           <label className="flex items-center gap-1 text-xs pb-1">
             <input
               type="checkbox"
@@ -3599,6 +3760,7 @@ export function OpsView() {
                 <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
                 <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev === "managed_sla_breach" ? "被管SLA阈值" : ev === "managed_cost_threshold" ? "被管成本阈值" : ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
+                <span className="text-slate-400" data-testid={`alert-webhook-retry-policy-${w.id}`}>重试 {w.max_attempts ?? 4} 次 · 间隔 {w.retry_base_secs ?? 60}s</span>
                 <span className={`px-1.5 rounded ${w.last_status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : w.last_status === "failed" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
                   {w.last_status === "delivered" ? "最近送达" : w.last_status === "failed" ? "最近失败" : "尚未投递"}
                 </span>
@@ -3680,6 +3842,24 @@ export function OpsView() {
                           className={wInputCls}
                           value={alertEditDraft.cooldown_secs}
                           onChange={(e) => setAlertEditDraft((d) => ({ ...d, cooldown_secs: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1 w-28">
+                        <span className="block text-slate-500">重试次数（1–10）</span>
+                        <input
+                          data-testid={`alert-webhook-edit-max-attempts-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.max_attempts}
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, max_attempts: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1 w-32">
+                        <span className="block text-slate-500">重试基础间隔秒（1–3600）</span>
+                        <input
+                          data-testid={`alert-webhook-edit-retry-base-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.retry_base_secs}
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, retry_base_secs: e.target.value }))}
                         />
                       </label>
                     </div>

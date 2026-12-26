@@ -332,6 +332,7 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
     app.get("/api/fleet/v1/workloads/:id/rollout", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout`));
     app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
+    app.get("/api/fleet/v1/workloads/:id/maintenance", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
     // Runtime plane v6: listing review queue + catalog reads under the console gate.
     app.get("/api/fleet/v1/listings", fleetForward((req) => `/api/fleet/v1/listings${new URL(req.originalUrl, "http://local").search}`));
@@ -448,6 +449,11 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v14: per-workload capacity ceilings (PUT replaces both).
     app.post("/api/wanxing/v1/console/workloads/:id/limits", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/limits`, "PUT"));
+    // Runtime plane v15: planned maintenance windows (schedule / cancel).
+    app.post("/api/wanxing/v1/console/workloads/:id/maintenance", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance`));
+    app.post("/api/wanxing/v1/console/workloads/:id/maintenance/:maintenanceId/cancel", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance/${encodeURIComponent(req.params.maintenanceId)}/cancel`));
     // Runtime plane v8: tenant spend budget + budget-alert read + console
     // managed-infra registration/re-pointing and probe. Observer stays the
     // single validator/auditor; writes carry the console identity as actor.

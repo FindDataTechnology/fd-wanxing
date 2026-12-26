@@ -1613,6 +1613,40 @@ export function createObserver({
     res.json({ workload_id: req.params.id, changed: result.changed, limits: result.limits, workload: result.workload });
   });
 
+  // Runtime plane v15: planned maintenance windows (503 WORKLOAD_MAINTENANCE
+  // while active; automatic expiry at ends_at; upcoming/active can be cancelled).
+  app.get("/api/fleet/v1/workloads/:id/maintenance", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listMaintenances(req.params.id);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/maintenance", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.scheduleMaintenance(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({
+      workload_id: req.params.id,
+      maintenance: result.maintenance,
+      active_maintenance: result.active_maintenance,
+      workload: result.workload,
+    });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/maintenance/:maintenanceId/cancel", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.cancelMaintenance(req.params.id, req.params.maintenanceId, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({
+      workload_id: req.params.id,
+      changed: result.changed,
+      cancelled: result.cancelled,
+      maintenance: result.maintenance,
+      active_maintenance: result.active_maintenance,
+    });
+  });
+
   // Runtime plane v8: tenant-level spend budget (aggregate across all
   // workloads of the tenant) and the budget-alert read face. Same
   // admission_budgets capability gate as the workload budget it extends.
@@ -1753,6 +1787,8 @@ export function createObserver({
     if (!result.ok) return res.status(result.status).json(result.error);
     res.status(result.status).json({
       rotated_from: result.rotated_from, revoked_old: result.revoked_old,
+      grace_period_secs: result.grace_period_secs ?? null,
+      grace_expires_at: result.grace_expires_at ?? null,
       key: result.key, previous_key: result.previous_key,
     });
   });

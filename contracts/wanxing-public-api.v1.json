@@ -1206,6 +1206,14 @@
                 "budgets_exceeded": {
                   "type": "number",
                   "description": "Runtime plane v7: non-retired priced workloads whose next call would exceed the configured budget."
+                },
+                "maintenance_active": {
+                  "type": "number",
+                  "description": "Runtime plane v15: non-retired workloads currently inside an active planned maintenance window."
+                },
+                "maintenance_upcoming": {
+                  "type": "number",
+                  "description": "Runtime plane v15: non-retired workloads with an upcoming planned maintenance window."
                 }
               }
             },

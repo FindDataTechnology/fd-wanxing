@@ -1474,3 +1474,47 @@ test("runtime plane v14: OpsView exposes workload capacity limits, key rotation 
     assert.ok(src.includes(needle), `OpsView missing v14 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v15: maintenance windows, key rotation grace, webhook retry policy ──
+test("runtime plane v15: OpsView exposes workload maintenance window controls, key rotation grace input and webhook retry policy fields", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-maintenance-summary-",
+    "workload-maintenance-form-",
+    "workload-maintenance-minutes-",
+    "workload-maintenance-reason-",
+    "workload-maintenance-schedule-",
+    "workload-maintenance-row-",
+    "workload-maintenance-cancel-",
+    "scheduleMaintenance",
+    "cancelMaintenance",
+    "maintenance/",
+    "/cancel",
+    "duration_secs",
+    "WORKLOAD_MAINTENANCE",
+    "MAINTENANCE_OVERLAP",
+    "Retry-After",
+    "计划维护窗口",
+    "维护中",
+    "立即开始维护窗口",
+    "取消窗口",
+    "workload-key-rotate-grace-",
+    "keyGraceDrafts",
+    "grace_period_secs",
+    "宽限秒数",
+    "旧凭据宽限",
+    "CALLER_KEY_EXPIRED",
+    "alert-webhook-max-attempts",
+    "alert-webhook-retry-base",
+    "alert-webhook-retry-policy-",
+    "alert-webhook-edit-max-attempts-",
+    "alert-webhook-edit-retry-base-",
+    "max_attempts",
+    "retry_base_secs",
+    "重试次数",
+    "重试基础间隔秒",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v15 marker: ${needle}`);
+  }
+});

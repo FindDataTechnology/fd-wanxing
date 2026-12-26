@@ -127,6 +127,12 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         if (url.endsWith("/events")) {
           return new Response(JSON.stringify({ workload_id: "wx-demo", events: [] }), { headers: { "Content-Type": "application/json" } });
         }
+        if (url.endsWith("/maintenance")) {
+          return new Response(JSON.stringify({
+            generated_at: 1, workload_id: "wx-demo", active_maintenance: null,
+            summary: { total: 0, upcoming: 0, active: 0, ended: 0, cancelled: 0 }, maintenances: [],
+          }), { headers: { "Content-Type": "application/json" } });
+        }
         if (url.includes("/invocations")) {
           const q = new URL(url).searchParams;
           const outcome = q.get("outcome") && q.get("outcome") !== "all" ? q.get("outcome") : null;
@@ -238,16 +244,42 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
       // v14: caller key rotation forwarding.
       if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/rotate" && init.method === "POST") {
         const body = JSON.parse(init.body || "{}");
+        const grace = body.grace_period_secs != null ? Number(body.grace_period_secs) : null;
+        const keepOld = grace != null || body.revoke_old === false;
         return new Response(JSON.stringify({
-          rotated_from: "wkey_1", revoked_old: body.revoke_old !== false,
+          rotated_from: "wkey_1", revoked_old: !keepOld,
+          grace_period_secs: grace, grace_expires_at: grace != null ? 123456 : null,
           key: {
             key_id: "wkey_rot", workload_id: "wx-demo", label: "caller-a", key_prefix: "wxk_rot",
             tenant: "platform", pinned_version: "v1", active: true, revoked_at: null,
             rotated_from: "wkey_1", key: "wxk_rotated_secret_once",
           },
-          previous_key: { key_id: "wkey_1", active: body.revoke_old === false, revoked_at: body.revoke_old === false ? null : 1 },
+          previous_key: {
+            key_id: "wkey_1", active: keepOld,
+            expires_at: grace != null ? 123456 : null,
+            revoked_at: keepOld ? null : 1,
+          },
           actor: init.headers?.["x-wanxing-actor"] || "service",
         }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      // v15: maintenance window schedule/cancel forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/maintenance" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        const maint = {
+          id: "wxm_1", workload_id: "wx-demo", starts_at: 1000, ends_at: 1000 + Number(body.duration_secs || 60) * 1000,
+          reason: body.reason || "", state: "active", active: true, created_by: init.headers?.["x-wanxing-actor"] || "service",
+          retry_after_secs: Number(body.duration_secs || 60),
+        };
+        return new Response(JSON.stringify({ workload_id: "wx-demo", maintenance: maint, active_maintenance: maint, workload: { id: "wx-demo" } }), {
+          status: 201, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/maintenance/wxm_1/cancel" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, cancelled: true,
+          maintenance: { id: "wxm_1", workload_id: "wx-demo", state: "cancelled", active: false, cancelled_by: init.headers?.["x-wanxing-actor"] || "service" },
+          active_maintenance: null,
+        }), { headers: { "Content-Type": "application/json" } });
       }
       // v14: alert webhook edit (PATCH upstream) and secret rotation.
       if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1" && init.method === "PATCH") {
@@ -255,6 +287,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({
           id: "wxwh_1", label: body.label ?? "oncall", url: body.url ?? "https://hooks.example.test/wx",
           events: body.events ?? ["budget", "managed_infra"], cooldown_secs: body.cooldown_secs ?? 300,
+          max_attempts: body.max_attempts ?? 4, retry_base_secs: body.retry_base_secs ?? 60,
           enabled: body.enabled ?? true, updated_by: init.headers?.["x-wanxing-actor"] || "service",
           secret_rotated_at: null, changed: true,
         }), { headers: { "Content-Type": "application/json" } });
@@ -2152,6 +2185,98 @@ test("runtime plane v14: console gate forwards workload limits (PUT), key rotati
     assert.equal(rc.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/rotate-secret");
     assert.equal(rc.method, "POST");
     assert.equal(rc.headers["x-wanxing-actor"], "console");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v15: maintenance windows + rotation grace + webhook retry policy console forwarding ──
+test("runtime plane v15: console gate forwards workload maintenance schedule/cancel, grace key rotation, and webhook retry policy with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const [method, p] of [
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/maintenance"],
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/maintenance/wxm_1/cancel"],
+    ]) {
+      assert.equal((await fetch(`${base}${p}`, { method })).status, 401, `${method} ${p} requires console gate`);
+    }
+
+    const readMaint = await fetch(`${base}/api/fleet/v1/workloads/wx-demo/maintenance`, { headers: H });
+    assert.equal(readMaint.status, 200);
+    const rm = await readMaint.json();
+    assert.equal(rm.workload_id, "wx-demo");
+    assert.deepEqual(rm.summary, { total: 0, upcoming: 0, active: 0, ended: 0, cancelled: 0 });
+    assert.equal(obsCalls.at(-1).url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/maintenance");
+    assert.equal(obsCalls.at(-1).method, "GET");
+
+    const sched = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/maintenance`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ duration_secs: 1800, reason: "upgrade" }),
+    });
+    assert.equal(sched.status, 201, await sched.clone().text());
+    const sj = await sched.json();
+    assert.equal(sj.maintenance.id, "wxm_1");
+    assert.equal(sj.maintenance.state, "active");
+    assert.equal(sj.maintenance.retry_after_secs, 1800);
+    assert.equal(sj.maintenance.created_by, "console");
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/maintenance");
+    assert.equal(sc.method, "POST");
+    assert.equal(sc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(sc.body), { duration_secs: 1800, reason: "upgrade" });
+
+    const cancel = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/maintenance/wxm_1/cancel`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(cancel.status, 200);
+    const cj = await cancel.json();
+    assert.equal(cj.cancelled, true);
+    assert.equal(cj.maintenance.cancelled_by, "console");
+    const cc = obsCalls.at(-1);
+    assert.equal(cc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/maintenance/wxm_1/cancel");
+    assert.equal(cc.method, "POST");
+    assert.equal(cc.headers["x-wanxing-actor"], "console");
+
+    const graceRotate = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/keys/wkey_1/rotate`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ grace_period_secs: 30 }),
+    });
+    assert.equal(graceRotate.status, 201);
+    const gr = await graceRotate.json();
+    assert.equal(gr.revoked_old, false);
+    assert.equal(gr.grace_period_secs, 30);
+    assert.equal(gr.grace_expires_at, 123456);
+    assert.equal(gr.previous_key.revoked_at, null);
+    const gc = obsCalls.at(-1);
+    assert.equal(gc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/rotate");
+    assert.equal(gc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(gc.body), { grace_period_secs: 30 });
+
+    const retryWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/update`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "oncall-2", url: "https://hooks.example.test/new", events: ["budget"], cooldown_secs: 30, max_attempts: 6, retry_base_secs: 15, enabled: true }),
+    });
+    assert.equal(retryWh.status, 200);
+    const rwj = await retryWh.json();
+    assert.equal(rwj.max_attempts, 6);
+    assert.equal(rwj.retry_base_secs, 15);
+    assert.equal(rwj.updated_by, "console");
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1");
+    assert.equal(rc.method, "PATCH");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(rc.body), {
+      label: "oncall-2", url: "https://hooks.example.test/new", events: ["budget"],
+      cooldown_secs: 30, max_attempts: 6, retry_base_secs: 15, enabled: true,
+    });
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

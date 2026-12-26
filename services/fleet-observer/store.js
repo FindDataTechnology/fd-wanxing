@@ -193,6 +193,8 @@ function mapAlertWebhookRow(r) {
     last_attempt_at: r.last_attempt_at == null ? null : Number(r.last_attempt_at),
     last_status: r.last_status ?? null, last_error: r.last_error ?? null,
     secret_rotated_at: r.secret_rotated_at == null ? null : Number(r.secret_rotated_at),
+    max_attempts: r.max_attempts == null ? 4 : Number(r.max_attempts),
+    retry_base_secs: r.retry_base_secs == null ? 60 : Number(r.retry_base_secs),
   };
 }
 
@@ -629,10 +631,18 @@ export function createEventStore({ file, pgUri } = {}) {
     last_attempt_at INTEGER,
     last_status TEXT,
     last_error TEXT,
-    secret_rotated_at INTEGER
+    secret_rotated_at INTEGER,
+    max_attempts INTEGER NOT NULL DEFAULT 4,
+    retry_base_secs INTEGER NOT NULL DEFAULT 60
   )`);
-  if (!db.prepare("PRAGMA table_info(runtime_alert_webhooks)").all().some((c) => c.name === "secret_rotated_at")) {
-    db.exec(`ALTER TABLE runtime_alert_webhooks ADD COLUMN secret_rotated_at INTEGER`);
+  for (const [col, ddl] of [
+    ["secret_rotated_at", "INTEGER"],
+    ["max_attempts", "INTEGER NOT NULL DEFAULT 4"],
+    ["retry_base_secs", "INTEGER NOT NULL DEFAULT 60"],
+  ]) {
+    if (!db.prepare("PRAGMA table_info(runtime_alert_webhooks)").all().some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE runtime_alert_webhooks ADD COLUMN ${col} ${ddl}`);
+    }
   }
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_alert_deliveries (
     id TEXT PRIMARY KEY,
@@ -685,6 +695,20 @@ export function createEventStore({ file, pgUri } = {}) {
     cancelled_by TEXT NOT NULL DEFAULT ''
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_alert_silences_expires ON runtime_alert_silences(expires_at)`);
+  // Runtime plane v15: per-workload planned maintenance windows. Rows are kept
+  // after end/cancel for auditability; state is derived from now vs starts_at/ends_at.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_maintenances (
+    id TEXT PRIMARY KEY,
+    workload_id TEXT NOT NULL,
+    starts_at INTEGER NOT NULL,
+    ends_at INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    cancelled_at INTEGER,
+    cancelled_by TEXT NOT NULL DEFAULT ''
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_workload_maintenances_wl ON runtime_workload_maintenances(workload_id, starts_at, ends_at)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_leases (
     lease_id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -866,6 +890,18 @@ export function createEventStore({ file, pgUri } = {}) {
     expires_at: Number(r.expires_at),
     released_at: r.released_at == null ? null : Number(r.released_at),
     reclaimed_at: r.reclaimed_at == null ? null : Number(r.reclaimed_at),
+  } : null;
+
+  const mapMaintenance = (r) => r ? {
+    id: r.id,
+    workload_id: r.workload_id,
+    starts_at: Number(r.starts_at),
+    ends_at: Number(r.ends_at),
+    reason: r.reason ?? "",
+    created_at: Number(r.created_at),
+    created_by: r.created_by ?? "",
+    cancelled_at: r.cancelled_at == null ? null : Number(r.cancelled_at),
+    cancelled_by: r.cancelled_by ?? "",
   } : null;
 
   // Shared hourly accumulation (rollupHour / rollupHourCommit —
@@ -1510,6 +1546,70 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadKeyGet(keyId);
     },
 
+    // Runtime plane v15: shorten a source key's expiry during a grace-period
+    // rotation (never touches revoked_at; NULL clears expiry).
+    runtimeWorkloadKeySetExpiresAt(workloadId, keyId, expiresAt) {
+      db.prepare("UPDATE runtime_workload_keys SET expires_at = ? WHERE workload_id = ? AND key_id = ? AND revoked_at IS NULL")
+        .run(expiresAt == null ? null : Number(expiresAt), workloadId, keyId);
+      return this.runtimeWorkloadKeyGet(keyId);
+    },
+
+    // ── Runtime plane v15: workload maintenance windows ────────────────────
+    runtimeWorkloadMaintenanceAdd(m) {
+      db.prepare(`INSERT INTO runtime_workload_maintenances
+        (id, workload_id, starts_at, ends_at, reason, created_at, created_by, cancelled_at, cancelled_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '')`).run(
+        m.id, m.workload_id, Number(m.starts_at), Number(m.ends_at), String(m.reason ?? ""),
+        Number(m.created_at), String(m.created_by ?? "").slice(0, 200),
+      );
+      return this.runtimeWorkloadMaintenanceGet(m.id);
+    },
+
+    runtimeWorkloadMaintenanceGet(id) {
+      return mapMaintenance(db.prepare("SELECT * FROM runtime_workload_maintenances WHERE id = ?").get(id));
+    },
+
+    runtimeWorkloadMaintenanceList(workloadId, limit = 100) {
+      const n = Math.max(1, Math.min(Number(limit) || 100, 500));
+      return db.prepare(`SELECT * FROM runtime_workload_maintenances
+        WHERE workload_id = ? ORDER BY starts_at DESC, id DESC LIMIT ?`).all(workloadId, n).map(mapMaintenance);
+    },
+
+    // Non-cancelled windows that overlap [startsAt, endsAt); ended windows
+    // (ends_at <= startsAt) never overlap and do not block scheduling.
+    runtimeWorkloadMaintenanceOverlap(workloadId, startsAt, endsAt, excludeId = null) {
+      const rows = excludeId
+        ? db.prepare(`SELECT * FROM runtime_workload_maintenances
+            WHERE workload_id = ? AND cancelled_at IS NULL AND ends_at > ? AND starts_at < ? AND id != ?
+            ORDER BY starts_at, id`).all(workloadId, Number(startsAt), Number(endsAt), excludeId)
+        : db.prepare(`SELECT * FROM runtime_workload_maintenances
+            WHERE workload_id = ? AND cancelled_at IS NULL AND ends_at > ? AND starts_at < ?
+            ORDER BY starts_at, id`).all(workloadId, Number(startsAt), Number(endsAt));
+      return rows.map(mapMaintenance);
+    },
+
+    // Window covering `at`: starts_at <= at < ends_at and not cancelled.
+    runtimeWorkloadMaintenanceActive(workloadId, at) {
+      const r = db.prepare(`SELECT * FROM runtime_workload_maintenances
+        WHERE workload_id = ? AND cancelled_at IS NULL AND starts_at <= ? AND ends_at > ?
+        ORDER BY starts_at DESC, id DESC LIMIT 1`).get(workloadId, Number(at), Number(at));
+      return mapMaintenance(r);
+    },
+
+    // Next scheduled window starting strictly after `at`.
+    runtimeWorkloadMaintenanceUpcoming(workloadId, at) {
+      const r = db.prepare(`SELECT * FROM runtime_workload_maintenances
+        WHERE workload_id = ? AND cancelled_at IS NULL AND starts_at > ? AND ends_at > ?
+        ORDER BY starts_at ASC, id ASC LIMIT 1`).get(workloadId, Number(at), Number(at));
+      return mapMaintenance(r);
+    },
+
+    runtimeWorkloadMaintenanceCancel(id, nowMs, actor = "") {
+      db.prepare(`UPDATE runtime_workload_maintenances SET cancelled_at = ?, cancelled_by = ?
+        WHERE id = ? AND cancelled_at IS NULL`).run(Number(nowMs), String(actor ?? "").slice(0, 200), id);
+      return this.runtimeWorkloadMaintenanceGet(id);
+    },
+
     runtimeWorkloadEventAdd(ev) {
       db.prepare(`INSERT INTO runtime_workload_events (id, workload_id, action, actor, reason, at)
         VALUES (?, ?, ?, ?, ?, ?)`).run(ev.id, ev.workload_id, ev.action, ev.actor ?? "", ev.reason ?? null, Number(ev.at));
@@ -1575,13 +1675,14 @@ export function createEventStore({ file, pgUri } = {}) {
     // ── Runtime plane v9: alert webhooks + delivery log ─────────────────────
     runtimeAlertWebhookAdd(row) {
       db.prepare(`INSERT INTO runtime_alert_webhooks
-        (id, label, url, secret, events_json, cooldown_secs, enabled, created_at, created_by, updated_at, updated_by, last_attempt_at, last_status, last_error)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        (id, label, url, secret, events_json, cooldown_secs, enabled, created_at, created_by, updated_at, updated_by, last_attempt_at, last_status, last_error, max_attempts, retry_base_secs)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         row.id, row.label, row.url, row.secret, JSON.stringify(row.events ?? []),
         Number(row.cooldown_secs ?? 300), row.enabled === false ? 0 : 1,
         Number(row.created_at), String(row.created_by ?? "").slice(0, 200),
         Number(row.updated_at), String(row.updated_by ?? "").slice(0, 200),
         row.last_attempt_at ?? null, row.last_status ?? null, row.last_error ?? null,
+        Number(row.max_attempts ?? 4), Number(row.retry_base_secs ?? 60),
       );
       return this.runtimeAlertWebhookGet(row.id);
     },
@@ -1616,9 +1717,11 @@ export function createEventStore({ file, pgUri } = {}) {
       const secretRotatedAt = row.secretRotatedAt !== undefined
         ? (row.secretRotatedAt == null ? null : Number(row.secretRotatedAt))
         : cur.secret_rotated_at;
+      const nextMaxAttempts = row.maxAttempts === undefined ? cur.max_attempts : Number(row.maxAttempts);
+      const nextRetryBaseSecs = row.retryBaseSecs === undefined ? cur.retry_base_secs : Number(row.retryBaseSecs);
       db.prepare(`UPDATE runtime_alert_webhooks SET
         label = ?, url = ?, secret = ?, events_json = ?, cooldown_secs = ?, enabled = ?,
-        updated_at = ?, updated_by = ?, secret_rotated_at = ? WHERE id = ?`).run(
+        updated_at = ?, updated_by = ?, secret_rotated_at = ?, max_attempts = ?, retry_base_secs = ? WHERE id = ?`).run(
         row.label ?? cur.label,
         row.url ?? cur.url,
         secret,
@@ -1628,8 +1731,16 @@ export function createEventStore({ file, pgUri } = {}) {
         Number(row.updatedAt ?? cur.updated_at),
         String(row.updatedBy ?? cur.updated_by ?? "").slice(0, 200),
         secretRotatedAt,
+        nextMaxAttempts,
+        nextRetryBaseSecs,
         id,
       );
+      // v15: policy changes apply to in-flight retries immediately — keep
+      // scheduled deliveries' max_attempts in sync with the webhook row.
+      if (nextMaxAttempts !== cur.max_attempts) {
+        db.prepare(`UPDATE runtime_alert_deliveries SET max_attempts = ?
+          WHERE webhook_id = ? AND retry_state = 'scheduled'`).run(nextMaxAttempts, id);
+      }
       return this.runtimeAlertWebhookGet(id);
     },
 

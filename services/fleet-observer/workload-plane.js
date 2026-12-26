@@ -71,6 +71,12 @@ export const BUDGET_ALERT_LEVELS = ["none", "ok", "warning", "exceeded", "unknow
 export const DEFAULT_ALERT_PERCENT = 80;
 export const KEY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 export const KEY_SCOPE_MAX_PREFIXES = 20;
+// Runtime plane v15: planned maintenance windows per workload.
+export const MAINTENANCE_STATES = ["upcoming", "active", "ended", "cancelled"];
+export const MAINTENANCE_MIN_DURATION_SECS = 60;
+export const MAINTENANCE_MAX_DURATION_SECS = 604800;
+export const KEY_ROTATE_GRACE_MIN_SECS = 1;
+export const KEY_ROTATE_GRACE_MAX_SECS = 86400;
 const BUDGET_EPSILON = 1e-9;
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -475,7 +481,7 @@ export function createWorkloadPlane({
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
           "sla_target", "unit_price_usd", "active_version", "rollout", "listing", "retirement",
-          "admission", "budget", "limits",
+          "admission", "budget", "limits", "maintenance",
           "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
@@ -485,11 +491,12 @@ export function createWorkloadPlane({
           "auto_promoted", "auto_promote", "candidate_health", "candidate_sla_window", "routing",
         ],
         key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "expires_at", "expired", "rate_limit_per_minute", "rotated_from", "active"],
+        maintenance: ["id", "workload_id", "starts_at", "ends_at", "reason", "state", "active", "created_at", "created_by", "cancelled_at", "cancelled_by", "retry_after_secs"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
         tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
-        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error", "secret_rotated_at"],
+        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error", "secret_rotated_at", "max_attempts", "retry_base_secs"],
         alert_delivery: [
           "id", "webhook_id", "event", "alert_key", "level", "status", "state", "http_status", "error",
           "attempted_at", "duration_ms", "payload", "job_id", "attempt_number", "max_attempts",
@@ -509,6 +516,13 @@ export function createWorkloadPlane({
           max_attempts: 4,
           base_backoff_ms: 60000,
           backoff: "exponential (base * 2^(attempt-1), capped at 3600000ms)",
+          per_webhook: {
+            fields: ["max_attempts", "retry_base_secs"],
+            max_attempts_range: [1, 10],
+            retry_base_secs_range: [1, 3600],
+            defaults: { max_attempts: 4, retry_base_secs: 60 },
+            semantics: "each webhook carries its own retry policy; backoff = min(3600000ms, retry_base_secs*1000 * 2^(attempt-1)); editing max_attempts updates scheduled retries for the webhook immediately; replays use the webhook's current max_attempts",
+          },
           states: ["delivered", "retrying", "dead_letter"],
           dead_letter: "failed attempts at max_attempts become dead_letter and are kept for replay",
           replay_endpoint: "POST /api/fleet/v1/alert-deliveries/:id/replay",
@@ -518,7 +532,7 @@ export function createWorkloadPlane({
         },
         management: {
           update_endpoint: "PATCH /api/fleet/v1/alert-webhooks/:id",
-          update_fields: ["label", "url", "events", "cooldown_secs", "enabled"],
+          update_fields: ["label", "url", "events", "cooldown_secs", "max_attempts", "retry_base_secs", "enabled"],
           rotate_secret_endpoint: "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
           rotate_secret_semantics: "generates a new whsec_ secret, records secret_rotated_at, returns it once; old secret is invalid immediately for retries, replays and tests",
           disabled_semantics: "fresh alerts skip disabled webhooks; due retries of a disabled webhook stay scheduled instead of dead-lettering and resume after re-enable; removed webhooks dead-letter pending retries",
@@ -546,13 +560,23 @@ export function createWorkloadPlane({
         expiry: "optional expires_at is an epoch-ms timestamp in the future at issue; expired keys are rejected 401 CALLER_KEY_EXPIRED, reported expired=true and no longer block version retirement or pinned-version guards",
         rate_limit: "optional rate_limit_per_minute is an integer 1..100000; accepted (non-rejected) calls in the trailing 60s count; excess calls are rejected 429 KEY_RATE_LIMITED with Retry-After",
         rotation_endpoint: "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate",
-        rotation_semantics: "creates a new key inheriting label/tenant/pinned_version/permissions plus expires_at/rate_limit_per_minute unless overridden (null clears); rotated_from records the source key; revoke_old defaults true and revokes the source key; revoked source keys are 409 KEY_NOT_ROTATABLE; an expired source key requires an explicit future expires_at or null",
+        rotation_semantics: "creates a new key inheriting label/tenant/pinned_version/permissions plus expires_at/rate_limit_per_minute unless overridden (null clears); rotated_from records the source key; revoke_old defaults true and revokes the source key; revoked source keys are 409 KEY_NOT_ROTATABLE; an expired source key requires an explicit future expires_at or null; optional grace_period_secs (integer 1..86400) keeps the source key valid without revoking it by setting its expires_at to min(existing source expires_at, now + grace_period_secs*1000), after which it fails 401 CALLER_KEY_EXPIRED; grace_period_secs is mutually exclusive with revoke_old=true and requires a source key that is not already expired",
       },
       workload_limits: {
         endpoint: "PUT /api/fleet/v1/workloads/:id/limits",
         fields: ["max_concurrent_leases", "max_calls_per_minute"],
         ranges: { max_concurrent_leases: "1..100000 or null", max_calls_per_minute: "1..1000000 or null" },
         semantics: "optional per-workload capacity ceilings stored on the workload (null clears); PUT replaces both fields (omitted = null); enforced before tenant quotas: concurrency excess is 429 WORKLOAD_QUOTA_EXCEEDED, trailing-60s call excess is 429 WORKLOAD_RATE_LIMITED, both with Retry-After: 1; rejected entry calls are recorded without a lease or charge",
+      },
+      workload_maintenance: {
+        list_endpoint: "GET /api/fleet/v1/workloads/:id/maintenance",
+        schedule_endpoint: "POST /api/fleet/v1/workloads/:id/maintenance",
+        cancel_endpoint: "POST /api/fleet/v1/workloads/:id/maintenance/:maintenanceId/cancel",
+        fields: ["starts_at", "duration_secs", "ends_at", "reason"],
+        min_duration_secs: MAINTENANCE_MIN_DURATION_SECS,
+        max_duration_secs: MAINTENANCE_MAX_DURATION_SECS,
+        states: MAINTENANCE_STATES,
+        semantics: "starts_at defaults to now (optional epoch-ms, not in the past); provide exactly one of duration_secs (60..604800) or ends_at (epoch-ms, duration within 60..604800s); un-cancelled overlapping windows are rejected 409 MAINTENANCE_OVERLAP; while active (starts_at <= now < ends_at) stable entry and POST /leases return 503 WORKLOAD_MAINTENANCE + Retry-After without creating a lease, invocation or charge (entry refusals still record a rejected trace); the window expires automatically at ends_at with no scheduler; upcoming/active windows can be cancelled (idempotent; ended/cancelled rows are kept for audit); actor console maps to the console identity",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -571,11 +595,13 @@ export function createWorkloadPlane({
         budget_period: BUDGET_PERIODS,
         budget_alert_level: BUDGET_ALERT_LEVELS,
         key_methods: KEY_METHODS,
+        maintenance: MAINTENANCE_STATES,
       },
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "CALLER_KEY_EXPIRED", "KEY_RATE_LIMITED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
         "WORKLOAD_QUOTA_EXCEEDED", "WORKLOAD_RATE_LIMITED", "INVALID_WORKLOAD_LIMITS", "KEY_NOT_ROTATABLE",
+        "WORKLOAD_MAINTENANCE", "INVALID_MAINTENANCE", "MAINTENANCE_OVERLAP", "MAINTENANCE_NOT_FOUND",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
         "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED", "VERSION_IN_ROLLOUT",
@@ -753,6 +779,45 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v15: maintenance window state is derived from now vs
+  // starts_at/ends_at (plus cancellation); no background job flips state.
+  function maintenanceStateOf(m, t) {
+    if (m.cancelled_at != null) return "cancelled";
+    if (Number(m.starts_at) <= t && Number(m.ends_at) > t) return "active";
+    if (Number(m.starts_at) > t) return "upcoming";
+    return "ended";
+  }
+
+  function maintenanceView(m, t = now()) {
+    if (!m) return null;
+    const state = maintenanceStateOf(m, t);
+    const startsAt = Number(m.starts_at);
+    const endsAt = Number(m.ends_at);
+    return {
+      id: m.id,
+      workload_id: m.workload_id,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      reason: m.reason ?? "",
+      state,
+      active: state === "active",
+      created_at: Number(m.created_at),
+      created_by: m.created_by ?? "",
+      cancelled_at: m.cancelled_at == null ? null : Number(m.cancelled_at),
+      cancelled_by: m.cancelled_by ?? "",
+      retry_after_secs: state === "active" ? Math.max(1, Math.ceil((endsAt - t) / 1000)) : null,
+    };
+  }
+
+  function maintenanceSummaryFor(workloadId, t) {
+    const active = store.runtimeWorkloadMaintenanceActive(workloadId, t);
+    const upcoming = store.runtimeWorkloadMaintenanceUpcoming(workloadId, t);
+    return {
+      active: maintenanceView(active, t),
+      upcoming: maintenanceView(upcoming, t),
+    };
+  }
+
   function viewOf(row, { events = false } = {}) {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -818,6 +883,7 @@ export function createWorkloadPlane({
       admission: admissionView(row.id),
       budget: budgetView(row, t),
       limits: workloadLimitsView(row),
+      maintenance: maintenanceSummaryFor(row.id, t),
       listing: listingOf(row),
       retirement: (() => {
         const activeKeys = row.status === "retired"
@@ -847,6 +913,7 @@ export function createWorkloadPlane({
       health,
       calls_total: 0, calls_ok: 0, calls_failed: 0, calls_rejected: 0,
       admission_allowlist: 0, budgets_configured: 0, budgets_exceeded: 0,
+      maintenance_active: 0, maintenance_upcoming: 0,
     };
     for (const v of views) {
       if (out[v.status] !== undefined) out[v.status] += 1;
@@ -859,6 +926,8 @@ export function createWorkloadPlane({
         if (v.admission?.mode === "allowlist") out.admission_allowlist += 1;
         if (v.budget?.configured) out.budgets_configured += 1;
         if (v.budget?.exceeded) out.budgets_exceeded += 1;
+        if (v.maintenance?.active) out.maintenance_active += 1;
+        if (v.maintenance?.upcoming) out.maintenance_upcoming += 1;
       }
     }
     return out;
@@ -1651,12 +1720,27 @@ export function createWorkloadPlane({
     }
     const errors = [];
     for (const k of Object.keys(input)) {
-      if (!["revoke_old", "expires_at", "rate_limit_per_minute"].includes(k)) errors.push(`unsupported field "${k}"`);
+      if (!["revoke_old", "expires_at", "rate_limit_per_minute", "grace_period_secs"].includes(k)) errors.push(`unsupported field "${k}"`);
     }
     let revokeOld = true;
     if (input.revoke_old !== undefined) {
       if (typeof input.revoke_old !== "boolean") errors.push("revoke_old must be a boolean");
       else revokeOld = input.revoke_old;
+    }
+    let graceSecs = null;
+    let graceProvided = false;
+    if (input.grace_period_secs !== undefined) {
+      graceProvided = true;
+      const raw = input.grace_period_secs;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < KEY_ROTATE_GRACE_MIN_SECS || n > KEY_ROTATE_GRACE_MAX_SECS) {
+        errors.push(`grace_period_secs must be an integer ${KEY_ROTATE_GRACE_MIN_SECS}..${KEY_ROTATE_GRACE_MAX_SECS}`);
+      } else {
+        graceSecs = n;
+      }
+    }
+    if (graceProvided && input.revoke_old === true) {
+      errors.push("grace_period_secs cannot be combined with revoke_old=true");
     }
     const t = now();
     let expiresAt = source.expires_at == null ? null : Number(source.expires_at);
@@ -1672,6 +1756,10 @@ export function createWorkloadPlane({
     } else if (expiresAt != null && expiresAt <= t) {
       errors.push("expires_at must be in the future (inherited source key has expired; provide a new expires_at or null)");
     }
+    const sourceExpired = source.expires_at != null && Number(source.expires_at) <= t;
+    if (graceSecs != null && sourceExpired) {
+      errors.push("grace_period_secs requires a source key that is not already expired");
+    }
     let rateLimit = source.rate_limit_per_minute == null ? null : Number(source.rate_limit_per_minute);
     if (input.rate_limit_per_minute !== undefined) {
       if (input.rate_limit_per_minute === null) rateLimit = null;
@@ -1685,6 +1773,8 @@ export function createWorkloadPlane({
     if (errors.length) {
       return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key rotation request", { details: errors }) };
     }
+    // Grace rotation never revokes the source key; its expiry is shortened instead.
+    if (graceSecs != null) revokeOld = false;
     if (source.pinned_version) {
       const verRes = resolveVersionSpec(row, source.pinned_version);
       if (!verRes.ok) return { ok: false, status: verRes.status, error: verRes.error };
@@ -1705,13 +1795,22 @@ export function createWorkloadPlane({
       created_at: t,
       created_by: String(actor || "service").slice(0, 200),
     });
+    // v15 grace period: keep the source key usable until min(source expiry,
+    // now + grace). After that existing expiry checks reject it with 401
+    // CALLER_KEY_EXPIRED — no scheduler or extra column needed.
+    let previous = source;
+    let graceExpiresAt = null;
+    if (graceSecs != null) {
+      const graceCap = t + graceSecs * 1000;
+      graceExpiresAt = source.expires_at != null ? Math.min(Number(source.expires_at), graceCap) : graceCap;
+      previous = store.runtimeWorkloadKeySetExpiresAt(workloadId, source.key_id, graceExpiresAt);
+    }
     store.runtimeWorkloadEventAdd({
       id: `evt_${ulid()}`, workload_id: workloadId, action: "key_created",
       actor: String(actor || "service").slice(0, 200),
-      reason: `rotated caller key ${source.label} (${source.key_prefix}) to ${created.key_prefix}; rotated from ${source.key_id}${expiresAt != null ? ` expires_at ${new Date(expiresAt).toISOString()}` : ""}${rateLimit != null ? ` rate_limit ${rateLimit}/min` : ""}`,
+      reason: `rotated caller key ${source.label} (${source.key_prefix}) to ${created.key_prefix}; rotated from ${source.key_id}${expiresAt != null ? ` expires_at ${new Date(expiresAt).toISOString()}` : ""}${rateLimit != null ? ` rate_limit ${rateLimit}/min` : ""}${graceSecs != null ? `; old key grace ${graceSecs}s expires_at ${new Date(graceExpiresAt).toISOString()}` : ""}`,
       at: t,
     });
-    let previous = source;
     if (revokeOld) {
       previous = store.runtimeWorkloadKeyRevoke(workloadId, source.key_id, t);
       store.runtimeWorkloadEventAdd({
@@ -1722,6 +1821,7 @@ export function createWorkloadPlane({
     }
     return {
       ok: true, status: 201, rotated_from: source.key_id, revoked_old: revokeOld,
+      grace_period_secs: graceSecs, grace_expires_at: graceExpiresAt,
       key: { ...keyView(created), key: secret },
       previous_key: keyView(previous),
     };
@@ -1784,6 +1884,157 @@ export function createWorkloadPlane({
       ok: true, status: 200, changed: true,
       limits: workloadLimitsView(updated),
       workload: viewOf(updated, { events: true }),
+    };
+  }
+
+  // ── Runtime plane v15: planned maintenance windows ────────────────────────
+  function listMaintenances(workloadId) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const t = now();
+    const rows = store.runtimeWorkloadMaintenanceList(workloadId, 200);
+    const maintenances = rows.map((m) => maintenanceView(m, t));
+    const summary = { total: rows.length, upcoming: 0, active: 0, ended: 0, cancelled: 0 };
+    for (const m of maintenances) summary[m.state] = (summary[m.state] ?? 0) + 1;
+    const active = store.runtimeWorkloadMaintenanceActive(workloadId, t);
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        workload_id: workloadId,
+        active_maintenance: maintenanceView(active, t),
+        summary,
+        maintenances,
+      },
+    };
+  }
+
+  function scheduleMaintenance(workloadId, input = {}, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot schedule maintenance windows") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_MAINTENANCE", "maintenance window body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    const allowed = ["starts_at", "ends_at", "duration_secs", "reason"];
+    for (const k of Object.keys(input)) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
+    let reason = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") errors.push("reason must be a string");
+      else {
+        const r = input.reason.trim();
+        if (r.length > 200 || /[\u0000-\u001f]/.test(r)) errors.push("reason must be a single-line string (<=200)");
+        else reason = r;
+      }
+    }
+    const t = now();
+    let startsAt = t;
+    if (input.starts_at !== undefined && input.starts_at !== null) {
+      const raw = input.starts_at;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < t - 5000 || n > 4102444800000) {
+        errors.push("starts_at must be an integer epoch-ms timestamp that is not in the past");
+      } else {
+        startsAt = n;
+      }
+    }
+    const hasDuration = input.duration_secs !== undefined;
+    const hasEndsAt = input.ends_at !== undefined;
+    let endsAt = null;
+    let durationSecs = null;
+    if (hasDuration && hasEndsAt) errors.push("provide either duration_secs or ends_at, not both");
+    else if (!hasDuration && !hasEndsAt) errors.push("duration_secs or ends_at is required");
+    if (hasDuration) {
+      const raw = input.duration_secs;
+      const n = raw === null || raw === "" || typeof raw === "boolean" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < MAINTENANCE_MIN_DURATION_SECS || n > MAINTENANCE_MAX_DURATION_SECS) {
+        errors.push(`duration_secs must be an integer ${MAINTENANCE_MIN_DURATION_SECS}..${MAINTENANCE_MAX_DURATION_SECS}`);
+      } else {
+        durationSecs = n;
+        endsAt = startsAt + n * 1000;
+      }
+    }
+    if (hasEndsAt) {
+      const raw = input.ends_at;
+      const n = raw === null || raw === "" || typeof raw === "boolean" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n <= startsAt) {
+        errors.push("ends_at must be an integer epoch-ms timestamp after starts_at");
+      } else {
+        const durMs = n - startsAt;
+        if (durMs < MAINTENANCE_MIN_DURATION_SECS * 1000 || durMs > MAINTENANCE_MAX_DURATION_SECS * 1000) {
+          errors.push(`maintenance window duration must be between ${MAINTENANCE_MIN_DURATION_SECS} and ${MAINTENANCE_MAX_DURATION_SECS} seconds`);
+        } else {
+          endsAt = n;
+          durationSecs = Math.round(durMs / 1000);
+        }
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_MAINTENANCE", "invalid maintenance window", { details: errors }) };
+    }
+    const overlaps = store.runtimeWorkloadMaintenanceOverlap(workloadId, startsAt, endsAt);
+    if (overlaps.length) {
+      const o = overlaps[0];
+      return {
+        ok: false, status: 409,
+        error: errorBody("MAINTENANCE_OVERLAP", "maintenance window overlaps an existing window", {
+          workload_id: workloadId, overlapping_id: o.id,
+          overlapping_starts_at: Number(o.starts_at), overlapping_ends_at: Number(o.ends_at),
+        }),
+      };
+    }
+    const actorStr = String(actor || "service").slice(0, 200);
+    const created = store.runtimeWorkloadMaintenanceAdd({
+      id: `wxm_${ulid()}`,
+      workload_id: workloadId,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      reason,
+      created_at: t,
+      created_by: actorStr,
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "maintenance_scheduled",
+      actor: actorStr,
+      reason: `scheduled maintenance window ${created.id} ${new Date(startsAt).toISOString()} → ${new Date(endsAt).toISOString()}${reason ? ` (${reason})` : ""}`,
+      at: t,
+    });
+    const fallbackWithEvents = (id) => viewOf(store.runtimeWorkloadGet(id), { events: true });
+    return {
+      ok: true, status: 201,
+      maintenance: maintenanceView(created, t),
+      active_maintenance: maintenanceView(store.runtimeWorkloadMaintenanceActive(workloadId, t), t),
+      workload: fallbackWithEvents(workloadId),
+    };
+  }
+
+  function cancelMaintenance(workloadId, maintenanceId, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const existing = store.runtimeWorkloadMaintenanceGet(maintenanceId);
+    if (!existing || existing.workload_id !== workloadId) {
+      return { ok: false, status: 404, error: errorBody("MAINTENANCE_NOT_FOUND", `unknown maintenance window: ${maintenanceId}`, { workload_id: workloadId }) };
+    }
+    const t = now();
+    const state = maintenanceStateOf(existing, t);
+    if (existing.cancelled_at != null || state === "ended") {
+      return { ok: true, status: 200, changed: false, cancelled: false, maintenance: maintenanceView(existing, t) };
+    }
+    const actorStr = String(actor || "service").slice(0, 200);
+    const cancelled = store.runtimeWorkloadMaintenanceCancel(maintenanceId, t, actorStr);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "maintenance_cancelled",
+      actor: actorStr,
+      reason: `cancelled maintenance window ${maintenanceId}${state === "active" ? " (was active)" : ""}`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true, cancelled: true,
+      maintenance: maintenanceView(cancelled, t),
+      active_maintenance: maintenanceView(store.runtimeWorkloadMaintenanceActive(workloadId, t), t),
     };
   }
 
@@ -2824,6 +3075,28 @@ export function createWorkloadPlane({
     if (row.status === "retired") return { ok: false, status: 410, error: retirementErrorFor(row) };
     if (row.status === "paused") return { ok: false, status: 503, error: errorBody("WORKLOAD_PAUSED", "workload is paused") };
 
+    // v15: an active planned maintenance window short-circuits all admissions
+    // (no lease, no invocation, no charge) with 503 + Retry-After.
+    {
+      const tm = now();
+      const maint = store.runtimeWorkloadMaintenanceActive(workloadId, tm);
+      if (maint) {
+        const retryAfterSecs = Math.max(1, Math.ceil((Number(maint.ends_at) - tm) / 1000));
+        return {
+          ok: false, status: 503,
+          headers: { "Retry-After": String(retryAfterSecs) },
+          error: errorBody("WORKLOAD_MAINTENANCE", "workload is in a maintenance window", {
+            workload_id: workloadId,
+            maintenance_id: maint.id,
+            starts_at: Number(maint.starts_at),
+            ends_at: Number(maint.ends_at),
+            retry_after_secs: retryAfterSecs,
+            reason: maint.reason ?? "",
+          }),
+        };
+      }
+    }
+
     let tenant = row.tenant;
     if (input.tenant !== undefined && input.tenant !== null && input.tenant !== "") {
       if (typeof input.tenant !== "string" || !TENANT_RE.test(input.tenant.trim())) {
@@ -3753,6 +4026,9 @@ export function createWorkloadPlane({
     revokeKey,
     rotateKey,
     setWorkloadLimits,
+    listMaintenances,
+    scheduleMaintenance,
+    cancelMaintenance,
     resolveEntryCredential,
     getQuota,
     setQuota,

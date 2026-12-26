@@ -311,6 +311,9 @@ CREATE TABLE IF NOT EXISTS observer.runtime_alert_webhooks (
 
 -- v14 alert webhook secret rotation timestamp (last rotation, epoch ms).
 ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS secret_rotated_at BIGINT;
+-- v15 per-webhook retry policy (defaults match the v12 4 attempts / 60s base).
+ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS max_attempts BIGINT NOT NULL DEFAULT 4;
+ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS retry_base_secs BIGINT NOT NULL DEFAULT 60;
 
 CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
   id TEXT PRIMARY KEY,
@@ -358,6 +361,21 @@ CREATE TABLE IF NOT EXISTS observer.runtime_alert_silences (
   cancelled_by TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_alert_silences_expires ON observer.runtime_alert_silences(expires_at);
+
+-- v15 runtime plane: per-workload planned maintenance windows. Rows are kept
+-- after end/cancel for auditability; state is derived from now vs starts_at/ends_at.
+CREATE TABLE IF NOT EXISTS observer.runtime_workload_maintenances (
+  id TEXT PRIMARY KEY,
+  workload_id TEXT NOT NULL,
+  starts_at BIGINT NOT NULL,
+  ends_at BIGINT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at BIGINT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  cancelled_at BIGINT,
+  cancelled_by TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_runtime_workload_maintenances_wl ON observer.runtime_workload_maintenances(workload_id, starts_at, ends_at);
 
 CREATE TABLE IF NOT EXISTS observer.runtime_leases (
   lease_id TEXT PRIMARY KEY,

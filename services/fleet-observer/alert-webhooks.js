@@ -36,6 +36,13 @@ export const WORKLOAD_HEALTH_ALERT_STATUSES = ["unhealthy", "unreachable"];
 export const ALERT_DELIVERY_MAX_ATTEMPTS = 4;
 export const ALERT_RETRY_BASE_MS = 60_000;
 export const ALERT_RETRY_MAX_DELAY_MS = 3_600_000;
+// Runtime plane v15: per-webhook retry policy (defaults preserve v12 behavior).
+export const ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS = 4;
+export const ALERT_WEBHOOK_MIN_MAX_ATTEMPTS = 1;
+export const ALERT_WEBHOOK_MAX_MAX_ATTEMPTS = 10;
+export const ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS = 60;
+export const ALERT_WEBHOOK_MIN_RETRY_BASE_SECS = 1;
+export const ALERT_WEBHOOK_MAX_RETRY_BASE_SECS = 3600;
 export const ALERT_DELIVERY_STATES = ["delivered", "retrying", "dead_letter", "superseded"];
 // Runtime plane v11: maintenance windows that silence matching alerts at
 // dispatch time. Default one hour, bounded so an operator cannot forget a
@@ -101,8 +108,26 @@ export function validateWebhookInput(input) {
       cooldownSecs = n;
     }
   }
+  let maxAttempts = ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS;
+  if (input.max_attempts !== undefined && input.max_attempts !== null && input.max_attempts !== "") {
+    const n = typeof input.max_attempts === "boolean" ? NaN : Number(input.max_attempts);
+    if (!Number.isInteger(n) || n < ALERT_WEBHOOK_MIN_MAX_ATTEMPTS || n > ALERT_WEBHOOK_MAX_MAX_ATTEMPTS) {
+      errors.push(`max_attempts must be an integer ${ALERT_WEBHOOK_MIN_MAX_ATTEMPTS}..${ALERT_WEBHOOK_MAX_MAX_ATTEMPTS}`);
+    } else {
+      maxAttempts = n;
+    }
+  }
+  let retryBaseSecs = ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS;
+  if (input.retry_base_secs !== undefined && input.retry_base_secs !== null && input.retry_base_secs !== "") {
+    const n = typeof input.retry_base_secs === "boolean" ? NaN : Number(input.retry_base_secs);
+    if (!Number.isInteger(n) || n < ALERT_WEBHOOK_MIN_RETRY_BASE_SECS || n > ALERT_WEBHOOK_MAX_RETRY_BASE_SECS) {
+      errors.push(`retry_base_secs must be an integer ${ALERT_WEBHOOK_MIN_RETRY_BASE_SECS}..${ALERT_WEBHOOK_MAX_RETRY_BASE_SECS}`);
+    } else {
+      retryBaseSecs = n;
+    }
+  }
   if (errors.length) return { ok: false, errors };
-  return { ok: true, value: { label, url, events, cooldown_secs: cooldownSecs } };
+  return { ok: true, value: { label, url, events, cooldown_secs: cooldownSecs, max_attempts: maxAttempts, retry_base_secs: retryBaseSecs } };
 }
 
 /** Validate a webhook edit body (v14). Unknown fields are rejected. */
@@ -111,7 +136,7 @@ export function validateWebhookPatch(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return { ok: false, errors: ["webhook update body must be an object"] };
   }
-  const allowed = ["label", "url", "events", "cooldown_secs", "enabled"];
+  const allowed = ["label", "url", "events", "cooldown_secs", "enabled", "max_attempts", "retry_base_secs"];
   const keys = Object.keys(input);
   if (!keys.length) errors.push(`at least one of ${allowed.join(", ")} is required`);
   for (const k of keys) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
@@ -146,6 +171,20 @@ export function validateWebhookPatch(input) {
   if (input.enabled !== undefined) {
     if (typeof input.enabled !== "boolean") errors.push("enabled must be a boolean");
     else value.enabled = input.enabled;
+  }
+  if (input.max_attempts !== undefined) {
+    const raw = input.max_attempts;
+    const n = raw === null || raw === "" || typeof raw === "boolean" ? NaN : Number(raw);
+    if (!Number.isInteger(n) || n < ALERT_WEBHOOK_MIN_MAX_ATTEMPTS || n > ALERT_WEBHOOK_MAX_MAX_ATTEMPTS) {
+      errors.push(`max_attempts must be an integer ${ALERT_WEBHOOK_MIN_MAX_ATTEMPTS}..${ALERT_WEBHOOK_MAX_MAX_ATTEMPTS}`);
+    } else value.max_attempts = n;
+  }
+  if (input.retry_base_secs !== undefined) {
+    const raw = input.retry_base_secs;
+    const n = raw === null || raw === "" || typeof raw === "boolean" ? NaN : Number(raw);
+    if (!Number.isInteger(n) || n < ALERT_WEBHOOK_MIN_RETRY_BASE_SECS || n > ALERT_WEBHOOK_MAX_RETRY_BASE_SECS) {
+      errors.push(`retry_base_secs must be an integer ${ALERT_WEBHOOK_MIN_RETRY_BASE_SECS}..${ALERT_WEBHOOK_MAX_RETRY_BASE_SECS}`);
+    } else value.retry_base_secs = n;
   }
   if (errors.length) return { ok: false, errors };
   return { ok: true, value };
@@ -222,6 +261,8 @@ function webhookView(row) {
     last_status: row.last_status,
     last_error: row.last_error,
     secret_rotated_at: row.secret_rotated_at ?? null,
+    max_attempts: Number(row.max_attempts ?? ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS),
+    retry_base_secs: Number(row.retry_base_secs ?? ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS),
   };
 }
 
@@ -242,9 +283,23 @@ export function createAlertNotifier({
   const retryMaxAttempts = Math.max(1, Math.min(10, Number(maxAttempts) || ALERT_DELIVERY_MAX_ATTEMPTS));
   const retryDelayBaseMs = Math.max(0, Number.isFinite(Number(retryBaseMs)) ? Number(retryBaseMs) : ALERT_RETRY_BASE_MS);
 
-  function backoffMs(attempt) {
+  function backoffMs(attempt, baseMs = retryDelayBaseMs) {
     const n = Math.max(1, Number(attempt) || 1);
-    return Math.min(ALERT_RETRY_MAX_DELAY_MS, retryDelayBaseMs * (2 ** (n - 1)));
+    const base = Number.isFinite(Number(baseMs)) && Number(baseMs) >= 0 ? Number(baseMs) : retryDelayBaseMs;
+    return Math.min(ALERT_RETRY_MAX_DELAY_MS, base * (2 ** (n - 1)));
+  }
+
+  // Per-webhook retry policy (v15): a stored webhook carries max_attempts and
+  // retry_base_secs; absent fields fall back to the notifier defaults so
+  // pre-v15 callers/tests keep their 4-attempt / 60s behavior.
+  function hookMaxAttempts(hook, fallback = retryMaxAttempts) {
+    const n = Number(hook?.max_attempts);
+    return Number.isInteger(n) && n >= 1 && n <= 10 ? n : fallback;
+  }
+
+  function hookRetryBaseMs(hook) {
+    const n = Number(hook?.retry_base_secs);
+    return Number.isInteger(n) && n >= 1 && n <= 3600 ? n * 1000 : retryDelayBaseMs;
   }
 
   function deliveryView(row, t = now()) {
@@ -285,6 +340,8 @@ export function createAlertNotifier({
       secret: `whsec_${randomBytes(24).toString("hex")}`,
       events: parsed.value.events,
       cooldown_secs: parsed.value.cooldown_secs,
+      max_attempts: parsed.value.max_attempts,
+      retry_base_secs: parsed.value.retry_base_secs,
       enabled: true,
       created_at: t,
       created_by: actor,
@@ -316,10 +373,14 @@ export function createAlertNotifier({
       url: v.url ?? existing.url,
       events: v.events ?? existing.events,
       cooldown_secs: v.cooldown_secs ?? existing.cooldown_secs,
+      max_attempts: v.max_attempts ?? Number(existing.max_attempts ?? ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS),
+      retry_base_secs: v.retry_base_secs ?? Number(existing.retry_base_secs ?? ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS),
       enabled: v.enabled ?? existing.enabled,
     };
     const changed = next.label !== existing.label || next.url !== existing.url
       || Number(next.cooldown_secs) !== Number(existing.cooldown_secs)
+      || Number(next.max_attempts) !== Number(existing.max_attempts ?? ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS)
+      || Number(next.retry_base_secs) !== Number(existing.retry_base_secs ?? ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS)
       || Boolean(next.enabled) !== Boolean(existing.enabled)
       || JSON.stringify(next.events) !== JSON.stringify(existing.events);
     if (!changed) return { ok: true, status: 200, changed: false, webhook: webhookView(existing) };
@@ -328,6 +389,8 @@ export function createAlertNotifier({
       url: next.url,
       events: next.events,
       cooldownSecs: next.cooldown_secs,
+      maxAttempts: next.max_attempts,
+      retryBaseSecs: next.retry_base_secs,
       enabled: next.enabled,
       updatedAt: now(),
       updatedBy: String(actor || "service").slice(0, 200),
@@ -574,7 +637,7 @@ export function createAlertNotifier({
     const t = now();
     const job = jobId ? String(jobId) : `wxad_${ulid()}`;
     const attempt = Math.max(1, Number(attemptNumber) || 1);
-    const cap = Math.max(1, Number(attemptCap) || retryMaxAttempts);
+    const cap = Math.max(1, Number(attemptCap) || hookMaxAttempts(hook));
     let payload = null;
     let raw;
     if (typeof payloadRaw === "string") {
@@ -631,7 +694,7 @@ export function createAlertNotifier({
     if (status !== "delivered") {
       if (attempt < cap) {
         retryState = "scheduled";
-        nextAttemptAt = t + backoffMs(attempt);
+        nextAttemptAt = t + backoffMs(attempt, hookRetryBaseMs(hook));
       } else {
         retryState = "dead_letter";
         deadLetteredAt = t;
@@ -809,7 +872,7 @@ export function createAlertNotifier({
       level: row.level,
       jobId: newJobId,
       attemptNumber: 1,
-      maxAttempts: row.max_attempts,
+      maxAttempts: hookMaxAttempts(hook, row.max_attempts),
       payloadObj,
       replayOf: originalJob,
     });
