@@ -114,7 +114,13 @@
     "alert_webhook_rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
     "console_alert_webhook_rotate_secret": "POST /api/wanxing/v1/console/alert-webhooks/:id/rotate-secret (console gate)",
     "rollout_weight": "POST /api/fleet/v1/workloads/:id/rollout/weight {weight_percent 1..99, reason?}",
-    "console_rollout_weight": "POST /api/wanxing/v1/console/workloads/:id/rollout/weight (console gate)"
+    "console_rollout_weight": "POST /api/wanxing/v1/console/workloads/:id/rollout/weight (console gate)",
+    "workload_sla_target": "POST /api/fleet/v1/workloads/:id/sla-target {sla_target: number in (0,1] | null, reason? <=500 single-line}",
+    "console_workload_sla_target": "POST /api/wanxing/v1/console/workloads/:id/sla-target (console gate)",
+    "lease_reclaim": "POST /api/fleet/v1/leases/:id/reclaim {reason? <=200 single-line}",
+    "console_lease_reclaim": "POST /api/wanxing/v1/console/leases/:id/reclaim (console gate)",
+    "audit_export": "GET /api/fleet/v1/audit/export?workload_id=&action=&since=&until=&limit= (default 1000, max 5000)",
+    "console_audit_export": "GET /api/wanxing/v1/console/audit/export (console gate; text/csv attachment)"
   },
   "declaration": {
     "required": [
@@ -223,12 +229,15 @@
     "status": [
       "active",
       "released",
-      "expired"
+      "expired",
+      "reclaimed"
     ],
     "rules": {
       "heartbeat": "extends expires_at; an expired lease cannot be heartbeated back",
       "sweep": "active leases past expires_at -> expired + reclaimed_at set; summary.leaked_active must be 0",
-      "every_entry_call": "stable entry acquires a lease, records one invocation and releases the lease on completion"
+      "every_entry_call": "stable entry acquires a lease, records one invocation and releases the lease on completion",
+      "reclaim": "administrative reclaim of an active lease via POST /leases/:id/reclaim (or console gate): status -> reclaimed with reclaimed_at and released_at set, active concurrency/quota freed immediately, lease_reclaimed workload audit event written; non-active -> 409 LEASE_NOT_ACTIVE; unknown -> 404 LEASE_NOT_FOUND; already-accrued charges untouched",
+      "summary": "summary includes active, released, expired, reclaimed, leaked_active, total (active+released+expired+reclaimed)"
     }
   },
   "tenant_quota": {
@@ -394,7 +403,10 @@
     "WORKLOAD_QUOTA_EXCEEDED",
     "WORKLOAD_RATE_LIMITED",
     "INVALID_WORKLOAD_LIMITS",
-    "KEY_NOT_ROTATABLE"
+    "KEY_NOT_ROTATABLE",
+    "INVALID_SLA_TARGET",
+    "LEASE_NOT_FOUND",
+    "INVALID_LEASE_RECLAIM"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -895,5 +907,37 @@
     "semantics": "optional per-workload capacity ceilings stored on runtime_workloads (NULL = no workload-level limit); PUT replaces both fields (omitted field = null); at least one field required; unknown field / out-of-range -> 400 INVALID_WORKLOAD_LIMITS; retired workload -> 409 WORKLOAD_RETIRED; unchanged -> changed=false with no audit write; audit action limits_set",
     "enforcement": "checked in acquireLease after admission/budget/tenant-budget and before tenant quotas: active leases for workload >= max_concurrent_leases -> 429 WORKLOAD_QUOTA_EXCEEDED with Retry-After: 1 and details {workload_id, active, limit, retry_after_ms: 1000}; leases created in trailing 60s >= max_calls_per_minute -> 429 WORKLOAD_RATE_LIMITED with Retry-After: 1 and details {workload_id, used_last_minute, limit, retry_after_ms: 1000}; entry rejections are recorded as rejected traces without lease or charge",
     "response": "{workload_id, changed, limits:{max_concurrent_leases, max_calls_per_minute}, workload}; workload view includes limits"
+  },
+  "workload_sla_target": {
+    "endpoint": "POST /api/fleet/v1/workloads/:id/sla-target",
+    "console_endpoint": "POST /api/wanxing/v1/console/workloads/:id/sla-target",
+    "fields": [
+      "sla_target",
+      "reason"
+    ],
+    "rules": "sla_target is required and must be a number in (0, 1] or null (clears the target); reason optional single-line <=500 chars; unknown fields / bad values -> 400 INVALID_SLA_TARGET + details; retired workload -> 409 WORKLOAD_RETIRED; unchanged -> 200 changed=false without audit; change is audited as sla_target_updated and takes effect immediately for sla_breach alerts, rollout auto-abort and auto-promote"
+  },
+  "audit_export": {
+    "endpoint": "GET /api/fleet/v1/audit/export",
+    "console_endpoint": "GET /api/wanxing/v1/console/audit/export",
+    "query": [
+      "workload_id",
+      "action",
+      "since",
+      "until",
+      "limit"
+    ],
+    "limit_default": 1000,
+    "limit_max": 5000,
+    "content_type": "text/csv; charset=utf-8",
+    "columns": [
+      "id",
+      "at",
+      "workload_id",
+      "action",
+      "actor",
+      "reason"
+    ],
+    "semantics": "same workload_id/action/since/until filters as GET /api/fleet/v1/audit; returns UTF-8 CSV with BOM and RFC 4180 quoting, at as ISO-8601; cells beginning with = + - @ or tab are prefixed with an apostrophe against spreadsheet formula injection; headers X-Wanxing-Audit-Total and X-Wanxing-Audit-Shown report counts; malformed since/until or since > until -> 400 INVALID_QUERY"
   }
 }

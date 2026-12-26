@@ -1549,3 +1549,45 @@ test("runtime plane v16: OpsView exposes rollout weight adjust form, webhook wor
     assert.ok(src.includes(needle), `OpsView.jsx should contain v16 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v17: SLA target adjust + lease reclaim + audit CSV export ──
+test("runtime plane v17: OpsView exposes SLA target adjust form, active lease reclaim panel and audit CSV export button", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-sla-form-",
+    "workload-sla-value-",
+    "workload-sla-reason-",
+    "workload-sla-save-",
+    "workload-sla-clear-",
+    "saveSlaTarget",
+    "clearSlaTarget",
+    '"sla-target"',
+    "sla_target_updated",
+    "INVALID_SLA_TARGET",
+    "SLA 目标在线调整",
+    "保存 SLA 目标",
+    "清除 SLA 目标",
+    "runtime-leases-panel",
+    "runtime-leases-refresh",
+    "runtime-leases-error",
+    "runtime-lease-row-",
+    "lease-reclaim-reason-",
+    "lease-reclaim-",
+    "loadActiveLeases",
+    "reclaimLease",
+    "/leases?status=active&limit=20",
+    "/reclaim",
+    "lease_reclaimed",
+    "强制回收",
+    "活跃租约管理",
+    "audit-export",
+    "audit-export-error",
+    "exportAuditCsv",
+    "/audit/export",
+    "导出 CSV",
+    "auditExportBusy",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v17 marker: ${needle}`);
+  }
+});

@@ -197,6 +197,14 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           workload: { id: "wx-demo", active_version: "v2", events: [{ action: "rollout_weight_changed", actor: init.headers?.["x-wanxing-actor"] || "service", reason: body.reason || "" }] },
         }), { headers: { "Content-Type": "application/json" } });
       }
+      // v17: online SLA target adjustment forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/sla-target" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, sla_target: body.sla_target ?? null,
+          workload: { id: "wx-demo", sla_target: body.sla_target ?? null, events: [{ action: "sla_target_updated", actor: init.headers?.["x-wanxing-actor"] || "service", reason: body.reason || "" }] },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/promote" && init.method === "POST") {
         const body = JSON.parse(init.body || "{}");
         return new Response(JSON.stringify({
@@ -411,6 +419,14 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         const action = url.split("/").pop();
         return new Response(JSON.stringify({ id: "wx-demo", status: action === "pause" ? "paused" : action === "resume" ? "online" : "retired", events: [] }), { headers: { "Content-Type": "application/json" } });
       }
+      // v17: administrative lease reclaim forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/leases/ls_demo/reclaim" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          lease: { lease_id: "ls_demo", workload_id: "wx-demo", tenant: "tenant-a", holder: "h1", status: "reclaimed", reclaimed_at: 123, released_at: 123 },
+          workload: { id: "wx-demo", events: [{ action: "lease_reclaimed", actor: init.headers?.["x-wanxing-actor"] || "service", reason: body.reason || "" }] },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/leases")) {
         return new Response(JSON.stringify({
           generated_at: 1, contract: "wanxing-runtime.v1",
@@ -478,6 +494,18 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
             { id: "tevt_1", tenant: "tenant-a", action: "quota_set", actor: "console", reason: "max_concurrent_leases=12, max_calls_per_minute=600", at: 1 },
           ],
         }), { headers: { "Content-Type": "application/json" } });
+      }
+      // v17: audit CSV export forwarding with content-type, filename and count headers.
+      if (url.startsWith("https://obs.internal/api/fleet/v1/audit/export")) {
+        return new Response("\ufeffid,at,workload_id,action,actor,reason\r\nevt_1,2027-01-01T00:00:00.000Z,wx-demo,sla_target_updated,console,changed\r\n", {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="wanxing-audit-1000.csv"',
+            "X-Wanxing-Audit-Total": "1",
+            "X-Wanxing-Audit-Shown": "1",
+            "X-Wanxing-Audit-Limit": "5000",
+          },
+        });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/audit")) {
         return new Response(JSON.stringify({
@@ -2366,6 +2394,70 @@ test("runtime plane v16: console gate forwards rollout weight adjust and webhook
     assert.deepEqual(JSON.parse(clearObs.body), { workload_ids: null });
     const clearJson = await clearWh.json();
     assert.deepEqual(clearJson.workload_ids, []);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v17: SLA target adjust + lease reclaim + audit CSV export forwarding ──
+test("runtime plane v17: console gate forwards SLA target adjust, lease reclaim and audit CSV export with actor=console and headers", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const [method, p] of [
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/sla-target"],
+      ["POST", "/api/wanxing/v1/console/leases/ls_demo/reclaim"],
+      ["GET", "/api/wanxing/v1/console/audit/export"],
+    ]) {
+      assert.equal((await fetch(`${base}${p}`, { method })).status, 401, `${method} ${p} requires console gate`);
+    }
+
+    const sla = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/sla-target`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ sla_target: 0.95, reason: "raise" }),
+    });
+    assert.equal(sla.status, 200, await sla.clone().text());
+    const sj = await sla.json();
+    assert.equal(sj.changed, true);
+    assert.equal(sj.sla_target, 0.95);
+    assert.equal(sj.workload.events[0].action, "sla_target_updated");
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/sla-target");
+    assert.equal(sc.method, "POST");
+    assert.equal(sc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(sc.body), { sla_target: 0.95, reason: "raise" });
+
+    const rec = await fetch(`${base}/api/wanxing/v1/console/leases/ls_demo/reclaim`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ reason: "stuck holder" }),
+    });
+    assert.equal(rec.status, 200, await rec.clone().text());
+    const rj = await rec.json();
+    assert.equal(rj.lease.status, "reclaimed");
+    assert.equal(rj.workload.events[0].action, "lease_reclaimed");
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/leases/ls_demo/reclaim");
+    assert.equal(rc.method, "POST");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(rc.body), { reason: "stuck holder" });
+
+    const exp = await fetch(`${base}/api/wanxing/v1/console/audit/export?limit=5000&action=sla_target_updated`, { headers: H });
+    assert.equal(exp.status, 200);
+    assert.match(exp.headers.get("content-type") || "", /^text\/csv;\s*charset=utf-8/i);
+    assert.equal(exp.headers.get("content-disposition"), 'attachment; filename="wanxing-audit-1000.csv"');
+    assert.equal(exp.headers.get("x-wanxing-audit-total"), "1");
+    assert.equal(exp.headers.get("x-wanxing-audit-shown"), "1");
+    assert.equal(exp.headers.get("x-wanxing-audit-limit"), "5000");
+    const buf = Buffer.from(await exp.arrayBuffer());
+    assert.deepEqual([...buf.subarray(0, 3)], [0xef, 0xbb, 0xbf], "BOM preserved through console forward");
+    assert.match(buf.subarray(3).toString("utf8"), /sla_target_updated/);
+    const ec = obsCalls.at(-1);
+    assert.equal(ec.url, "https://obs.internal/api/fleet/v1/audit/export?limit=5000&action=sla_target_updated");
+    assert.equal(ec.method, "GET");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

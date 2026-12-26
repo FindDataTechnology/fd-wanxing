@@ -376,6 +376,26 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - `collectAlertsWithSilences` 返回 `maintenance_silenced`；dispatch 摘要新增 `maintenance_silenced`（被维护窗口自动静默的告警数）与 `workload_filtered`（被 Webhook 负载过滤跳过的次数）；`evaluated`/`silenced` 语义保持为「维护窗口与手动静默过滤后的信号数 / 手动静默计数」。
 - 契约 alerts 段新增 `maintenance_silence` 与 `workload_filter` 说明；`OpsView` 告警面板新增提示 `alert-maintenance-silence-hint`。
 
+### 2.16 SLA 目标在线调整、租约管理员强制回收、审计 CSV 导出（v17）
+
+**SLA 目标在线调整（能力 `workloads`）**
+
+- 新端点 `POST /api/fleet/v1/workloads/:id/sla-target`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/sla-target`，actor 归属 console 身份）。请求体仅允许必填 `sla_target`（`(0, 1]` 的数字，或 `null` 清除）与可选单行 `reason`（≤500 字符）；未知字段/非法值 → `400 INVALID_SLA_TARGET` + `details`；未知 workload → `404 WORKLOAD_NOT_FOUND`；已退役 → `409 WORKLOAD_RETIRED`。
+- 语义：直接更新已声明 workload 的 `sla_target`，无需重新声明；与当前值相同返回 `200 {workload_id, changed:false, sla_target, workload}` 且不写审计；变化写审计 `sla_target_updated`（reason 记录新旧值与可选原因）并返回 `200 {workload_id, changed:true, sla_target, workload}`。新目标立即作用于 `alertSignals` 的 `sla_breach` 判定、灰度自动回滚与自动晋级判定以及 `/sla` 读数。
+- 契约新增 `workload_sla_target` 段；控制台 `OpsView` 准入与预算面板新增 SLA 表单（`workload-sla-form-*`、`workload-sla-value-*`、`-reason-*`、`-save-*`、`-clear-*`），当前值以百分比展示。
+
+**租约管理员强制回收（能力 `leases`）**
+
+- 新端点 `POST /api/fleet/v1/leases/:id/reclaim`（控制台转发 `POST /api/wanxing/v1/console/leases/:id/reclaim`），请求体可选单行 `reason`（≤200 字符）；未知字段/非法值 → `400 INVALID_LEASE_RECLAIM`；未知租约 → `404 LEASE_NOT_FOUND`；非 active 租约 → `409 LEASE_NOT_ACTIVE`（error 带 `lease`）。
+- 语义：无需等待 expiry 立即把 active 租约置为 `reclaimed`，同时写 `reclaimed_at` 与 `released_at`，活跃并发/租户配额立即释放；在所属 workload 写审计事件 `lease_reclaimed`（记录 lease_id、holder、tenant 与可选原因）；已发生的调用计费不变。租约状态枚举扩展为 `active | released | expired | reclaimed`，`GET /leases` 的 `summary` 新增 `reclaimed` 且 `total = active + released + expired + reclaimed`。
+- 契约新增 `lease_control` 段；控制台 `OpsView` 运行面面板新增活跃租约管理块（`runtime-leases-panel`、`runtime-lease-row-*`、`lease-reclaim-reason-*`、`lease-reclaim-*`），可填原因并强制回收。
+
+**审计 CSV 导出（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/audit/export?workload_id=&action=&since=&until=&limit=`（控制台经 `GET /api/wanxing/v1/console/audit/export` 同参数转发）。复用全局审计的 `workload_id/action/since/until` 过滤与校验（非法时间或 `since > until` → `400 INVALID_QUERY`）；`limit` 默认 1000、上限 5000。
+- 响应：`Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-audit-<ms>.csv"`，列固定为 `id,at,workload_id,action,actor,reason`（`at` 为 ISO-8601），带 UTF-8 BOM 与 RFC 4180 引号转义；以 `= + - @` 或 tab 开头的单元格前置单引号防止电子表格公式注入；响应头 `X-Wanxing-Audit-Total` / `X-Wanxing-Audit-Shown` / `X-Wanxing-Audit-Limit` 报告计数。
+- 契约新增 `audit_export` 段；控制台 `OpsView` 运行审计面板新增「导出 CSV」按钮（`audit-export`），经 console gate 下载当前审计 CSV。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -383,7 +403,8 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - `POST /api/fleet/v1/leases` `{workload_id, tenant?, holder?, ttl_ms?}` → `201 {lease_id, status:"active", created_at, heartbeat_at, expires_at, ...}`；`ttl_ms` 默认 15s，范围 1s–300s。
 - `POST /api/fleet/v1/leases/:id/heartbeat` `{ttl_ms?}` → 延长 `expires_at`；非 active 返回 `409 LEASE_NOT_ACTIVE`（过期租约不能心跳复活）。
 - `POST /api/fleet/v1/leases/:id/release` → `released`。
-- `GET /api/fleet/v1/leases?status=&workload_id=&tenant=&limit=` → `{summary:{active, released, expired, leaked_active, total}, leases:[...]}`。
+- `POST /api/fleet/v1/leases/:id/reclaim` `{reason?}` → `reclaimed`（v17 管理员强制回收：立即释放并发/配额、写 `lease_reclaimed` workload 审计；非 active 409 `LEASE_NOT_ACTIVE`，未知 404 `LEASE_NOT_FOUND`）。
+- `GET /api/fleet/v1/leases?status=&workload_id=&tenant=&limit=` → `{summary:{active, released, expired, reclaimed, leaked_active, total}, leases:[...]}`（`status=reclaimed` 可过滤）。
 - 过期回收：observer 每 `FLEET_LEASE_SWEEP_SECS`（默认 5s）跑一次 sweeper；所有租约读路径（list/detail/board）也先同步 sweep。整秒超过 `expires_at` 的 active 租约被标 `expired` 并写 `reclaimed_at`；`summary.leaked_active` 恒为 0。runner 被 `kill -9` 后最迟 `ttl_ms + sweep`（默认 20s，30s 内）被回收。
 
 租户配额（`tenant_quotas` 能力）：
@@ -448,3 +469,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-rollout-weight-adjust` | 活动灰度可在线调整权重（1..99）：即时影响下一次未锁定入口分桶，不重启计时/健康；同权重 changed=false 不写审计；变化写 rollout_weight_changed；非法 400 INVALID_ROLLOUT、无活动灰度 409、已退役 409；控制台可填可调 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` 灰度权重调整；生产实测见 change tasks |
 | `us-wx-alert-webhook-workload-filter` | 告警 Webhook 可配 workload_ids（0..50 个合法 id、去重排序、空=全部）；非空时仅投递命中工作负载的告警，租户预算/被管基础设施告警被过滤并计 workload_filtered；测试/重试/重放不受影响；PATCH 可改可清；控制台可配并显示摘要 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 工作负载过滤；生产实测见 change tasks |
 | `us-wx-maintenance-alert-silence` | 维护窗口内的工作负载自动静默其 fresh workload_health/sla_breach 告警：不投递、不耗冷却、不落投递，summary 计 maintenance_silenced；窗口结束后恢复；其他工作负载/手动静默/测试/重试/重放不受影响；契约与 OpsView 提示可见 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` 告警面板维护静默提示；生产实测见 change tasks |
+| `us-wx-sla-target-adjust` | 已声明 workload 可在线修改/清除 SLA 目标，无需重新声明；变更写 sla_target_updated 审计并立即作用于 sla_breach 告警、灰度自动回滚/晋级与 SLA 读数；未变化不写审计；控制台可填可清 | 本文件 §2.16；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` SLA 表单；生产实测见 change tasks |
+| `us-wx-lease-admin-reclaim` | 管理员可强制回收 active 租约：状态变 reclaimed、释放并发/配额、写 lease_reclaimed 审计，非 active 409、未知 404；summary 含 reclaimed 并计入 total；控制台活跃租约面板可填原因并强制回收 | 本文件 §2.16/§3；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` 活跃租约管理；生产实测见 change tasks |
+| `us-wx-audit-csv-export` | 全局运行审计可按 workload/action/时间窗导出 CSV（默认 1000、上限 5000 行）：UTF-8 BOM、RFC 4180 转义、公式注入防护、下载文件名与计数响应头；控制台审计面板可一键导出 | 本文件 §2.16；`scripts/test-runtime-v17.mjs`；`test-wanxing-console.mjs`；`OpsView` 导出 CSV；生产实测见 change tasks |

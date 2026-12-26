@@ -451,6 +451,12 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v14: per-workload capacity ceilings (PUT replaces both).
     app.post("/api/wanxing/v1/console/workloads/:id/limits", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/limits`, "PUT"));
+    // Runtime plane v17: adjust a declared workload's SLA target online.
+    app.post("/api/wanxing/v1/console/workloads/:id/sla-target", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/sla-target`));
+    // Runtime plane v17: administrative reclaim of an active lease.
+    app.post("/api/wanxing/v1/console/leases/:id/reclaim", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/leases/${encodeURIComponent(req.params.id)}/reclaim`));
     // Runtime plane v15: planned maintenance windows (schedule / cancel).
     app.post("/api/wanxing/v1/console/workloads/:id/maintenance", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance`));
@@ -476,6 +482,26 @@ export function registerConsoleRoutes(app, {
     // Reads stay under the console gate through fleetForward; every write
     // carries the console identity as actor and is validated by the observer.
     app.get("/api/fleet/v1/audit", fleetForward((req) => `/api/fleet/v1/audit${new URL(req.originalUrl, "http://local").search}`));
+    // Runtime plane v17: CSV audit export through the console gate; pass the
+    // download filename and count headers through verbatim.
+    app.get("/api/wanxing/v1/console/audit/export", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/audit/export${new URL(req.originalUrl, "http://local").search}`);
+      } catch (e) {
+        const status = Number.isInteger(e?.status) ? e.status : 502;
+        return res.status(status === 503 ? 503 : 502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.status(r.status);
+      res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
+      for (const h of ["content-disposition", "x-wanxing-audit-total", "x-wanxing-audit-shown", "x-wanxing-audit-limit"]) {
+        const v = r.headers.get(h);
+        if (v) res.set(h, v);
+      }
+      return res.send(body);
+    });
     app.get("/api/fleet/v1/tenant-audit", fleetForward((req) => `/api/fleet/v1/tenant-audit${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
     app.get("/api/fleet/v1/alert-silences", fleetForward((req) => `/api/fleet/v1/alert-silences${new URL(req.originalUrl, "http://local").search}`));

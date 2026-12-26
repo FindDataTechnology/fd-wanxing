@@ -190,6 +190,15 @@ export function OpsView() {
   const [alertSilenceMsg, setAlertSilenceMsg] = useState("");
   const [audit, setAudit] = useState(null); // {events,total,shown}
   const [auditErr, setAuditErr] = useState("");
+  // Runtime plane v17: audit CSV export, online SLA target adjustment and
+  // active-lease administrative reclaim.
+  const [auditExportBusy, setAuditExportBusy] = useState(false);
+  const [auditExportErr, setAuditExportErr] = useState("");
+  const [slaDrafts, setSlaDrafts] = useState({}); // id -> {sla_target (percent), reason}
+  const [leasePanel, setLeasePanel] = useState(null); // {summary, leases}
+  const [leaseErr, setLeaseErr] = useState("");
+  const [leaseBusy, setLeaseBusy] = useState(null);
+  const [leaseReclaimDrafts, setLeaseReclaimDrafts] = useState({}); // lease_id -> reason
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), alongside the workload audit above.
   const [tenantAudit, setTenantAudit] = useState(null); // {events,total,shown}
@@ -220,6 +229,7 @@ export function OpsView() {
     loadAlertWebhooks();
     loadAuditEvents();
     loadTenantAuditEvents();
+    loadActiveLeases();
     const t = setInterval(load, 30_000);
     return () => {
       live = false;
@@ -638,6 +648,80 @@ export function OpsView() {
       setAuditErr("");
     } catch (err) {
       setAuditErr(String(err?.message || err));
+    }
+  };
+
+  const loadActiveLeases = async () => {
+    try {
+      const r = await authFetch("/api/fleet/v1/leases?status=active&limit=20");
+      if (r.status === 401 || r.status === 403) return;
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setLeasePanel(d);
+      setLeaseErr("");
+    } catch (err) {
+      setLeaseErr(String(err?.message || err));
+    }
+  };
+
+  const exportAuditCsv = async () => {
+    setAuditExportBusy(true);
+    setAuditExportErr("");
+    try {
+      const r = await authFetch("/api/wanxing/v1/console/audit/export?limit=5000");
+      if (!r.ok) {
+        const d = await r.json().catch(() => null);
+        throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      }
+      const blob = await r.blob();
+      const cd = r.headers?.get?.("content-disposition") || "";
+      const match = /filename="?([^";]+)"?/.exec(cd);
+      const filename = match ? match[1] : "wanxing-audit.csv";
+      if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      setAuditExportErr(String(err?.message || err));
+    } finally {
+      setAuditExportBusy(false);
+    }
+  };
+
+  const reclaimLease = async (leaseId) => {
+    setLeaseBusy(leaseId);
+    setLeaseErr("");
+    try {
+      const reason = String(leaseReclaimDrafts[leaseId] ?? "").trim();
+      const r = await authFetch(`/api/wanxing/v1/console/leases/${encodeURIComponent(leaseId)}/reclaim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reason ? { reason } : {}),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setLeaseReclaimDrafts((prev) => {
+        const next = { ...prev };
+        delete next[leaseId];
+        return next;
+      });
+      await loadActiveLeases();
+      await loadAuditEvents();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setLeaseErr(String(err?.message || err));
+    } finally {
+      setLeaseBusy(null);
     }
   };
 
@@ -1224,6 +1308,15 @@ export function OpsView() {
           },
         }));
       }
+      if (path === "sla-target") {
+        setSlaDrafts((prev) => ({
+          ...prev,
+          [id]: {
+            sla_target: d?.sla_target != null ? String(Number((Number(d.sla_target) * 100).toFixed(4))) : "",
+            reason: "",
+          },
+        }));
+      }
       await reloadWorkloadBoard();
       await loadTenantBudgets();
       return d;
@@ -1289,6 +1382,31 @@ export function OpsView() {
   };
 
   const clearLimits = (id) => postGuardAction(id, "limits", { max_concurrent_leases: null, max_calls_per_minute: null });
+
+  const saveSlaTarget = async (e, id) => {
+    e.preventDefault();
+    const draft = slaDrafts[id] || { sla_target: "", reason: "" };
+    const text = String(draft.sla_target ?? "").trim();
+    const pct = Number(text);
+    if (!text || !Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      setWorkloadGuardErr("SLA 可用性目标必须是 (0, 100] 的数字（留空请使用清除 SLA 目标）");
+      return;
+    }
+    const reason = String(draft.reason ?? "").trim();
+    if (/[\r\n]/.test(reason) || reason.length > 500) {
+      setWorkloadGuardErr("SLA 调整原因必须是单行且 ≤500 字符");
+      return;
+    }
+    const body = { sla_target: pct / 100 };
+    if (reason) body.reason = reason;
+    const res = await postGuardAction(id, "sla-target", body);
+    if (res) await loadAuditEvents();
+  };
+
+  const clearSlaTarget = async (id) => {
+    const res = await postGuardAction(id, "sla-target", { sla_target: null });
+    if (res) await loadAuditEvents();
+  };
 
   // Runtime plane v15: schedule an immediate maintenance window (duration in
   // minutes) or cancel an upcoming/active one; observer validates overlaps.
@@ -2257,6 +2375,48 @@ export function OpsView() {
             </div>
           )}
         </div>
+        <div className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid="runtime-leases-panel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-medium">
+              活跃租约管理 <span className="font-normal text-slate-400">（GET /api/fleet/v1/leases?status=active · 强制回收立即释放并发配额并写 workload 审计 lease_reclaimed）</span>
+            </div>
+            <button
+              type="button"
+              data-testid="runtime-leases-refresh"
+              onClick={() => loadActiveLeases()}
+              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+            >刷新租约</button>
+          </div>
+          {leaseErr && <div data-testid="runtime-leases-error" className="text-xs text-rose-600 dark:text-rose-400">租约操作失败：{leaseErr}</div>}
+          {leasePanel?.summary && (
+            <div className="text-[11px] text-slate-400">
+              活跃 <b>{leasePanel.summary.active ?? 0}</b> · 已释放 {leasePanel.summary.released ?? 0} · 已过期 {leasePanel.summary.expired ?? 0} · 强制回收 {leasePanel.summary.reclaimed ?? 0} · 泄漏 {leasePanel.summary.leaked_active ?? 0}
+            </div>
+          )}
+          {leasePanel && (leasePanel.leases ?? []).length === 0 && <div className="text-xs text-slate-400">当前没有活跃租约。</div>}
+          {(leasePanel?.leases ?? []).map((l) => (
+            <div key={l.lease_id} className="flex flex-wrap items-center gap-2 text-xs" data-testid={`runtime-lease-row-${l.lease_id}`}>
+              <span className="font-mono">{l.lease_id}</span>
+              <span className="font-mono font-medium">{l.workload_id}</span>
+              <span className="text-slate-500">{l.tenant} / {l.holder || "—"}</span>
+              <span className="text-slate-400">到期 {fmtWhen(l.expires_at)}</span>
+              <input
+                data-testid={`lease-reclaim-reason-${l.lease_id}`}
+                className={`${wInputCls} max-w-[14rem]`}
+                value={leaseReclaimDrafts[l.lease_id] ?? ""}
+                placeholder="回收原因（可空）"
+                onChange={(e) => setLeaseReclaimDrafts((prev) => ({ ...prev, [l.lease_id]: e.target.value }))}
+              />
+              <button
+                type="button"
+                data-testid={`lease-reclaim-${l.lease_id}`}
+                disabled={Boolean(leaseBusy)}
+                onClick={() => reclaimLease(l.lease_id)}
+                className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
+              >{leaseBusy === l.lease_id ? "回收中…" : "强制回收"}</button>
+            </div>
+          ))}
+        </div>
         {budgetAlerts && (budgetAlerts.summary?.total ?? 0) > 0 && (
           <div data-testid="budget-alerts-panel" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/10 p-2 text-xs space-y-1">
             <div className="font-medium">
@@ -2820,6 +2980,10 @@ export function OpsView() {
                   max_concurrent_leases: w.limits?.max_concurrent_leases != null ? String(w.limits.max_concurrent_leases) : "",
                   max_calls_per_minute: w.limits?.max_calls_per_minute != null ? String(w.limits.max_calls_per_minute) : "",
                 };
+                const sd = slaDrafts[w.id] || {
+                  sla_target: w.sla_target != null ? String(Number((Number(w.sla_target) * 100).toFixed(4))) : "",
+                  reason: "",
+                };
                 const guardBusy = (p) => workloadGuardBusy === `${w.id}:${p}`;
                 return (
                   <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-3" data-testid={`workload-guard-${w.id}`}>
@@ -2983,6 +3147,49 @@ export function OpsView() {
                           >{guardBusy("limits") ? "清除中…" : "清除容量上限"}</button>
                           <span className="text-xs text-slate-400">
                             当前：并发 {w.limits?.max_concurrent_leases ?? "不限"} · 每分钟 {w.limits?.max_calls_per_minute ?? "不限"}（近 60 秒 {w.quota?.calls_last_minute ?? 0} 次租约）；超出返回 429 WORKLOAD_QUOTA_EXCEEDED / WORKLOAD_RATE_LIMITED + Retry-After: 1
+                          </span>
+                        </div>
+                      </form>
+                      <form onSubmit={(e) => saveSlaTarget(e, w.id)} className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2 lg:col-span-2" data-testid={`workload-sla-form-${w.id}`}>
+                        <div className="text-xs font-medium">SLA 目标在线调整（无需重新声明；立即影响 sla_breach 告警与灰度自动回滚/晋级）</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">可用性目标（%，(0, 100]，留空=无目标）</span>
+                            <input
+                              data-testid={`workload-sla-value-${w.id}`}
+                              className={wInputCls}
+                              value={sd.sla_target ?? ""}
+                              placeholder="例如 99.5"
+                              onChange={(e) => setSlaDrafts((prev) => ({ ...prev, [w.id]: { ...sd, sla_target: e.target.value } }))}
+                            />
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">调整原因（可空，单行 ≤500）</span>
+                            <input
+                              data-testid={`workload-sla-reason-${w.id}`}
+                              className={wInputCls}
+                              value={sd.reason ?? ""}
+                              placeholder="例如 重新承诺本季度可用性"
+                              onChange={(e) => setSlaDrafts((prev) => ({ ...prev, [w.id]: { ...sd, reason: e.target.value } }))}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`workload-sla-save-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                          >{guardBusy("sla-target") ? "保存中…" : "保存 SLA 目标"}</button>
+                          <button
+                            type="button"
+                            data-testid={`workload-sla-clear-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            onClick={() => clearSlaTarget(w.id)}
+                            className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                          >{guardBusy("sla-target") ? "清除中…" : "清除 SLA 目标"}</button>
+                          <span className="text-xs text-slate-400">
+                            当前：{w.sla_target != null ? `${(Number(w.sla_target) * 100).toFixed(2)}%` : "未设置"}；变更写入审计 sla_target_updated，非法值返回 400 INVALID_SLA_TARGET
                           </span>
                         </div>
                       </form>
@@ -4147,14 +4354,24 @@ export function OpsView() {
           <div className="font-semibold">
             运行审计 <span className="text-xs font-normal text-slate-400">（跨 workload 生命周期事件 · 最近 20 条）</span>
           </div>
-          <button
-            type="button"
-            data-testid="audit-refresh"
-            onClick={() => loadAuditEvents()}
-            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
-          >刷新审计</button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="audit-refresh"
+              onClick={() => loadAuditEvents()}
+              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+            >刷新审计</button>
+            <button
+              type="button"
+              data-testid="audit-export"
+              disabled={auditExportBusy}
+              onClick={() => exportAuditCsv()}
+              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+            >{auditExportBusy ? "导出中…" : "导出 CSV"}</button>
+          </div>
         </div>
         {auditErr && <div data-testid="audit-error" className="text-xs text-rose-600 dark:text-rose-400">审计加载失败：{auditErr}</div>}
+        {auditExportErr && <div data-testid="audit-export-error" className="text-xs text-rose-600 dark:text-rose-400">导出失败：{auditExportErr}</div>}
         {!audit && !auditErr && <div className="text-xs text-slate-400">暂无审计读数（需要控制台只读会话）。</div>}
         {audit && (audit.events ?? []).length === 0 && <div className="text-xs text-slate-400">尚无生命周期审计事件。</div>}
         {audit && (audit.events ?? []).length > 0 && (

@@ -1361,6 +1361,20 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v17: CSV export of the workload audit feed with the same
+  // filters as GET /audit and a larger row ceiling (default 1000, max 5000).
+  app.get("/api/fleet/v1/audit/export", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.exportAuditEvents(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.set("X-Wanxing-Audit-Total", String(result.total));
+    res.set("X-Wanxing-Audit-Shown", String(result.shown));
+    res.set("X-Wanxing-Audit-Limit", String(result.limit));
+    res.send(result.csv);
+  });
+
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), same capability and credential gate as the global audit.
   app.get("/api/fleet/v1/tenant-audit", capGate("workloads"), (req, res) => {
@@ -1613,6 +1627,14 @@ export function createObserver({
     res.json({ workload_id: req.params.id, changed: result.changed, limits: result.limits, workload: result.workload });
   });
 
+  // Runtime plane v17: adjust the SLA target of a declared workload online.
+  app.post("/api/fleet/v1/workloads/:id/sla-target", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setWorkloadSlaTarget(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ workload_id: req.params.id, changed: result.changed, sla_target: result.sla_target, workload: result.workload });
+  });
+
   // Runtime plane v15: planned maintenance windows (503 WORKLOAD_MAINTENANCE
   // while active; automatic expiry at ends_at; upcoming/active can be cancelled).
   app.get("/api/fleet/v1/workloads/:id/maintenance", capGate("workloads"), (req, res) => {
@@ -1862,6 +1884,14 @@ export function createObserver({
     const result = workloadPlane.releaseLease(req.params.id);
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json(result.lease);
+  });
+
+  // Runtime plane v17: administrative reclaim of an active lease.
+  app.post("/api/fleet/v1/leases/:id/reclaim", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.reclaimLease(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ lease: result.lease, workload: result.workload });
   });
 
   app.get("/api/fleet/v1/tenants/:tenant/quota", capGate("tenant_quotas"), (req, res) => {

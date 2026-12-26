@@ -40,7 +40,7 @@ export const HEALTH_STATUSES = ["healthy", "unhealthy", "unreachable", "unknown"
 export const ROLLOUT_STATUSES = ["active", "promoted", "aborted"];
 export const ROLLOUT_WEIGHT_MIN = 1;
 export const ROLLOUT_WEIGHT_MAX = 99;
-export const LEASE_STATUSES = ["active", "released", "expired"];
+export const LEASE_STATUSES = ["active", "released", "expired", "reclaimed"];
 export const INVOCATION_OUTCOMES = ["ok", "failed", "pending", "rejected"];
 
 // Named capabilities a deployment may lack. Disabled ones answer 501 with an
@@ -592,6 +592,29 @@ export function createWorkloadPlane({
         states: MAINTENANCE_STATES,
         semantics: "starts_at defaults to now (optional epoch-ms, not in the past); provide exactly one of duration_secs (60..604800) or ends_at (epoch-ms, duration within 60..604800s); un-cancelled overlapping windows are rejected 409 MAINTENANCE_OVERLAP; while active (starts_at <= now < ends_at) stable entry and POST /leases return 503 WORKLOAD_MAINTENANCE + Retry-After without creating a lease, invocation or charge (entry refusals still record a rejected trace); the window expires automatically at ends_at with no scheduler; upcoming/active windows can be cancelled (idempotent; ended/cancelled rows are kept for audit); actor console maps to the console identity",
       },
+      workload_sla_target: {
+        endpoint: "POST /api/fleet/v1/workloads/:id/sla-target",
+        console_endpoint: "POST /api/wanxing/v1/console/workloads/:id/sla-target",
+        fields: ["sla_target", "reason"],
+        rules: "sla_target is required and must be a number in (0, 1] or null (clears the SLA target); optional single-line reason <=500 chars; unsupported fields are rejected 400; unchanged input returns 200 changed=false without audit; a change is audited as sla_target_updated and takes effect immediately for alertSignals sla_breach, rollout auto-abort and auto-promote; retired workloads are rejected 409 WORKLOAD_RETIRED",
+      },
+      lease_control: {
+        list_endpoint: "GET /api/fleet/v1/leases",
+        reclaim_endpoint: "POST /api/fleet/v1/leases/:id/reclaim",
+        console_reclaim_endpoint: "POST /api/wanxing/v1/console/leases/:id/reclaim",
+        statuses: LEASE_STATUSES,
+        reclaim_semantics: "administratively reclaims an active lease without waiting for expiry: status becomes reclaimed, reclaimed_at and released_at are set, active concurrency/quota is released immediately, and a lease_reclaimed workload audit event records the lease, holder, tenant and optional single-line reason (<=200 chars); non-active leases return 409 LEASE_NOT_ACTIVE, unknown leases 404 LEASE_NOT_FOUND; charges already accrued are untouched; counts summary includes reclaimed and total counts active+released+expired+reclaimed",
+      },
+      audit_export: {
+        endpoint: "GET /api/fleet/v1/audit/export",
+        console_endpoint: "GET /api/wanxing/v1/console/audit/export",
+        query: ["workload_id", "action", "since", "until", "limit"],
+        limit_default: 1000,
+        limit_max: 5000,
+        content_type: "text/csv; charset=utf-8",
+        columns: ["id", "at", "workload_id", "action", "actor", "reason"],
+        semantics: "same workload_id/action/since/until filters as GET /api/fleet/v1/audit; returns UTF-8 CSV with BOM and RFC 4180 quoting, at as ISO-8601; cells beginning with = + - @ or tab are prefixed with an apostrophe against spreadsheet formula injection; headers X-Wanxing-Audit-Total and X-Wanxing-Audit-Shown report counts; malformed since/until or since > until is 400 INVALID_QUERY",
+      },
       status: {
         workload: WORKLOAD_STATUSES,
         health: HEALTH_STATUSES,
@@ -613,7 +636,8 @@ export function createWorkloadPlane({
       },
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "CALLER_KEY_EXPIRED", "KEY_RATE_LIMITED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
-        "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
+        "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE", "LEASE_NOT_FOUND", "INVALID_LEASE_RECLAIM",
+        "INVALID_SLA_TARGET",
         "WORKLOAD_QUOTA_EXCEEDED", "WORKLOAD_RATE_LIMITED", "INVALID_WORKLOAD_LIMITS", "KEY_NOT_ROTATABLE",
         "WORKLOAD_MAINTENANCE", "INVALID_MAINTENANCE", "MAINTENANCE_OVERLAP", "MAINTENANCE_NOT_FOUND",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
@@ -1958,6 +1982,69 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v17: adjust an already-declared workload's SLA target in
+  // place. Takes effect immediately for SLA alerting, rollout auto-abort and
+  // auto-promote; unchanged input is a no-op with no audit event.
+  function setWorkloadSlaTarget(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot change its SLA target") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_SLA_TARGET", "SLA target body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    const allowed = ["sla_target", "reason"];
+    for (const k of Object.keys(input)) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
+    let next = null;
+    if (!Object.prototype.hasOwnProperty.call(input, "sla_target")) {
+      errors.push("sla_target is required (a number in (0, 1] or null to clear)");
+    } else if (input.sla_target !== null) {
+      if (typeof input.sla_target !== "number" || !Number.isFinite(input.sla_target) || input.sla_target <= 0 || input.sla_target > 1) {
+        errors.push("sla_target must be a number in (0, 1] or null");
+      } else {
+        next = input.sla_target;
+      }
+    }
+    let note = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") {
+        errors.push("reason must be a single-line string (<=500 chars)");
+      } else {
+        const trimmed = input.reason.trim();
+        if (/[\r\n]/.test(trimmed)) errors.push("reason must be a single-line string");
+        else if (trimmed.length > 500) errors.push("reason must be <=500 chars");
+        else note = trimmed;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_SLA_TARGET", "invalid SLA target update", { details: errors }) };
+    }
+    const prev = row.sla_target == null ? null : Number(row.sla_target);
+    const changed = prev !== next;
+    if (!changed) {
+      return {
+        ok: true, status: 200, changed: false,
+        sla_target: prev,
+        workload: viewOf(row, { events: true }),
+      };
+    }
+    const t = now();
+    const updated = store.runtimeWorkloadSetSlaTarget(workloadId, next, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "sla_target_updated",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `set sla_target=${next == null ? "none" : next} (was ${prev == null ? "none" : prev})${note ? ` — ${note}` : ""}`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      sla_target: updated.sla_target == null ? null : Number(updated.sla_target),
+      workload: viewOf(updated, { events: true }),
+    };
+  }
+
   // ── Runtime plane v15: planned maintenance windows ────────────────────────
   function listMaintenances(workloadId) {
     const row = store.runtimeWorkloadGet(workloadId);
@@ -3283,6 +3370,54 @@ export function createWorkloadPlane({
     return { ok: true, status: 200, lease: updated };
   }
 
+  // Runtime plane v17: administrative reclaim of an active lease. Frees the
+  // concurrency slot immediately (without waiting for TTL), records who/why on
+  // a workload audit event and leaves already-accrued charges untouched.
+  function reclaimLease(leaseId, input = {}, { actor = "service" } = {}) {
+    if (input == null) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_RECLAIM", "reclaim body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) if (k !== "reason") errors.push(`unsupported field "${k}"`);
+    let note = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") {
+        errors.push("reason must be a single-line string (<=200 chars)");
+      } else {
+        const trimmed = input.reason.trim();
+        if (/[\r\n]/.test(trimmed)) errors.push("reason must be a single-line string");
+        else if (trimmed.length > 200) errors.push("reason must be <=200 chars");
+        else note = trimmed;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_RECLAIM", "invalid lease reclaim request", { details: errors }) };
+    }
+    const t = now();
+    store.runtimeLeaseSweepExpired(t);
+    const row = store.runtimeLeaseGet(leaseId);
+    if (!row) return { ok: false, status: 404, error: errorBody("LEASE_NOT_FOUND", `unknown lease: ${leaseId}`) };
+    if (row.status !== "active") {
+      return { ok: false, status: 409, error: errorBody("LEASE_NOT_ACTIVE", `lease is ${row.status}`, { lease: row }) };
+    }
+    const updated = store.runtimeLeaseReclaim(leaseId, t);
+    const workload = store.runtimeWorkloadGet(row.workload_id);
+    if (workload) {
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: row.workload_id, action: "lease_reclaimed",
+        actor: String(actor || "service").slice(0, 200),
+        reason: `reclaimed lease ${row.lease_id} (holder ${row.holder || "-"}, tenant ${row.tenant || "-"})${note ? ` — ${note}` : ""}`,
+        at: t,
+      });
+    }
+    return {
+      ok: true, status: 200,
+      lease: updated,
+      workload: workload ? viewOf(workload, { events: true }) : null,
+    };
+  }
+
   function listLeases(query = {}) {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -3333,6 +3468,52 @@ export function createWorkloadPlane({
         shown: events.length,
         events,
       },
+    };
+  }
+
+  // Runtime plane v17: CSV export of the global workload audit read face.
+  // Reuses the exact filters of listAuditEvents with a larger row ceiling;
+  // cells are RFC 4180 quoted and guarded against spreadsheet formula injection.
+  function exportAuditEvents(query = {}) {
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 1000;
+    const workloadId = query.workload_id ? String(query.workload_id).trim() : null;
+    const action = query.action ? String(query.action).trim() : null;
+    const { total, events } = store.runtimeWorkloadEventsAll({ limit, workloadId, action, since, until });
+    const csvCell = (value) => {
+      let text = value == null ? "" : String(value);
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const header = ["id", "at", "workload_id", "action", "actor", "reason"];
+    const lines = [header.join(",")];
+    for (const ev of events) {
+      lines.push([
+        ev.id,
+        ev.at == null ? "" : new Date(Number(ev.at)).toISOString(),
+        ev.workload_id,
+        ev.action,
+        ev.actor,
+        ev.reason,
+      ].map(csvCell).join(","));
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      csv: `\ufeff${lines.join("\r\n")}\r\n`,
+      filename: `wanxing-audit-${t}.csv`,
+      total,
+      shown: events.length,
+      limit,
+      filters: { workload_id: workloadId, action, since, until, limit },
     };
   }
 
@@ -4104,6 +4285,7 @@ export function createWorkloadPlane({
     revokeKey,
     rotateKey,
     setWorkloadLimits,
+    setWorkloadSlaTarget,
     listMaintenances,
     scheduleMaintenance,
     cancelMaintenance,
@@ -4123,8 +4305,10 @@ export function createWorkloadPlane({
     acquireLease,
     heartbeatLease,
     releaseLease,
+    reclaimLease,
     listLeases,
     listAuditEvents,
+    exportAuditEvents,
     listTenantAuditEvents,
     alertSignals,
     listInvocations,

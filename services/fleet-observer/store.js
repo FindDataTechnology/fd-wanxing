@@ -1375,6 +1375,13 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadGet(id);
     },
 
+    runtimeWorkloadSetSlaTarget(id, slaTarget, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare("UPDATE runtime_workloads SET sla_target = ?, updated_at = ? WHERE id = ?")
+        .run(slaTarget == null ? null : Number(slaTarget), ts, id);
+      return this.runtimeWorkloadGet(id);
+    },
+
     runtimeWorkloadSetListing(id, listing, nowMs) {
       const ts = Number(nowMs);
       db.prepare(`UPDATE runtime_workloads SET
@@ -2047,6 +2054,14 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeLeaseGet(leaseId);
     },
 
+    runtimeLeaseReclaim(leaseId, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare(`UPDATE runtime_leases
+        SET status = 'reclaimed', reclaimed_at = ?, released_at = COALESCE(released_at, ?)
+        WHERE lease_id = ? AND status = 'active'`).run(ts, ts, leaseId);
+      return this.runtimeLeaseGet(leaseId);
+    },
+
     runtimeLeaseSweepExpired(nowMs) {
       const ts = Number(nowMs);
       const res = db.prepare(`UPDATE runtime_leases
@@ -2101,12 +2116,12 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeLeaseCounts(nowMs) {
       const rows = db.prepare("SELECT status, COUNT(*) AS n FROM runtime_leases GROUP BY status").all();
-      const out = { active: 0, released: 0, expired: 0 };
+      const out = { active: 0, released: 0, expired: 0, reclaimed: 0 };
       for (const r of rows) out[r.status] = Number(r.n) || 0;
       const leaked = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE status = 'active' AND expires_at <= ?")
         .get(Number(nowMs));
       out.leaked_active = Number(leaked?.n) || 0;
-      out.total = out.active + out.released + out.expired;
+      out.total = out.active + out.released + out.expired + out.reclaimed;
       return out;
     },
 
