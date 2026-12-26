@@ -496,7 +496,7 @@ export function createWorkloadPlane({
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
         tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
-        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error", "secret_rotated_at", "max_attempts", "retry_base_secs"],
+        alert_webhook: ["id", "label", "url", "events", "workload_ids", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error", "secret_rotated_at", "max_attempts", "retry_base_secs"],
         alert_delivery: [
           "id", "webhook_id", "event", "alert_key", "level", "status", "state", "http_status", "error",
           "attempted_at", "duration_ms", "payload", "job_id", "attempt_number", "max_attempts",
@@ -532,7 +532,7 @@ export function createWorkloadPlane({
         },
         management: {
           update_endpoint: "PATCH /api/fleet/v1/alert-webhooks/:id",
-          update_fields: ["label", "url", "events", "cooldown_secs", "max_attempts", "retry_base_secs", "enabled"],
+          update_fields: ["label", "url", "events", "workload_ids", "cooldown_secs", "max_attempts", "retry_base_secs", "enabled"],
           rotate_secret_endpoint: "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
           rotate_secret_semantics: "generates a new whsec_ secret, records secret_rotated_at, returns it once; old secret is invalid immediately for retries, replays and tests",
           disabled_semantics: "fresh alerts skip disabled webhooks; due retries of a disabled webhook stay scheduled instead of dead-lettering and resume after re-enable; removed webhooks dead-letter pending retries",
@@ -544,17 +544,31 @@ export function createWorkloadPlane({
           max_duration_secs: 604800,
           matching: "active silence (uncancelled, expires_at > now) skips matching alerts at dispatch time; event omitted = all events; target omitted = all targets, otherwise exact match against alert_key, any alert_key colon segment, or alert payload id/tenant/scope; test deliveries bypass silences; expired/cancelled rows are kept",
         },
+        workload_filter: {
+          field: "workload_ids",
+          max_items: 50,
+          id_rule: "^[a-z0-9][a-z0-9._-]{1,63}$",
+          semantics: "optional sorted unique array of workload ids; omitted/null/[] on create or PATCH clears the filter (= all workloads); when non-empty, fresh alerts are delivered only when the alert carries a workload id in the list (workload_health, sla_breach and workload-scoped budget alerts); tenant-budget and managed-infra alerts carry no workload id and are filtered out (counted as workload_filtered in the dispatch summary); test sends, retries and replays ignore the filter",
+        },
+        maintenance_silence: {
+          events: ["workload_health", "sla_breach"],
+          semantics: "while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health and sla_breach alert events are suppressed without consuming cooldown, delivery or audit; the dispatch summary reports the skipped count as maintenance_silenced; other workloads, manual silences, tests, retries and replays are unaffected",
+        },
+        dispatch_summary: "{generated_at, evaluated, attempted, delivered, failed, skipped, silenced, maintenance_silenced, workload_filtered, retried, retry_delivered, retry_failed, dead_lettered}; evaluated = fresh signals after maintenance + manual silence filtering; silenced = manual alert silences; maintenance_silenced = workload quality signals dropped by active maintenance windows; workload_filtered = per-webhook fresh skips caused by workload_ids",
       },
       rollout: {
         read_endpoint: "GET /api/fleet/v1/workloads/:id/rollout",
         start_endpoint: "POST /api/fleet/v1/workloads/:id/rollout",
+        weight_endpoint: "POST /api/fleet/v1/workloads/:id/rollout/weight",
+        console_weight_endpoint: "POST /api/wanxing/v1/console/workloads/:id/rollout/weight",
         promote_endpoint: "POST /api/fleet/v1/workloads/:id/rollout/promote",
         abort_endpoint: "POST /api/fleet/v1/workloads/:id/rollout/abort",
         weight_percent: [1, 99],
+        weight_adjust: "POST /rollout/weight accepts only weight_percent (required integer 1..99) and optional single-line reason (<=500 chars); applies to the active rollout immediately (no new rollout row, no restart of timers or health); same weight returns 200 changed=false without audit; a change is audited as rollout_weight_changed with actor console (via console gate) or service; 400 INVALID_ROLLOUT with details on bad input, 409 ROLLOUT_NOT_ACTIVE when no rollout is active, 409 WORKLOAD_RETIRED for retired workloads",
         routing: "unpinned entry calls without x-wanxing-version are split by deterministic sha256(workload_id:tenant:holder) bucket < weight_percent to candidate; responses carry X-Wanxing-Version and X-Wanxing-Rollout",
         auto_abort: "candidate health unhealthy/unreachable on probe, or candidate-only 24h SLA below workload sla_target with at least one accepted call; audited actor=system",
         auto_promote: "optional policy at start: auto_promote_after_secs 30..86400 and auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and after abort checks pass, promotes only when candidate health is healthy, candidate 24h calls >= required (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audited rollout_promoted",
-        audit_actions: ["rollout_started", "rollout_promoted", "rollout_aborted"],
+        audit_actions: ["rollout_started", "rollout_weight_changed", "rollout_promoted", "rollout_aborted"],
       },
       caller_keys: {
         expiry: "optional expires_at is an epoch-ms timestamp in the future at issue; expired keys are rejected 401 CALLER_KEY_EXPIRED, reported expired=true and no longer block version retirement or pinned-version guards",
@@ -1203,6 +1217,63 @@ export function createWorkloadPlane({
       ok: true, status: 201, changed: true,
       rollout: rolloutView(fresh, rollout, t),
       workload: viewOf(fresh, { events: true }),
+    };
+  }
+
+  // Runtime plane v16: online weight adjust for an active canary rollout. The
+  // routing read uses active.weight_percent directly, so the new split takes
+  // effect on the next unpinned entry call; timers/health/candidate stay put.
+  function adjustRolloutWeight(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot adjust a rollout") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ROLLOUT", "rollout weight body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (!["weight_percent", "reason"].includes(k)) errors.push(`unsupported field "${k}"`);
+    }
+    const weightRaw = input.weight_percent;
+    const weight = typeof weightRaw === "boolean" || weightRaw === null || weightRaw === "" || weightRaw === undefined ? NaN : Number(weightRaw);
+    if (!Number.isInteger(weight) || weight < ROLLOUT_WEIGHT_MIN || weight > ROLLOUT_WEIGHT_MAX) {
+      errors.push(`weight_percent must be an integer ${ROLLOUT_WEIGHT_MIN}..${ROLLOUT_WEIGHT_MAX}`);
+    }
+    let reason = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string" || input.reason.length > 500 || /[\u0000-\u001f]/.test(input.reason)) {
+        errors.push("reason must be a single-line string (<=500)");
+      } else {
+        reason = input.reason.trim();
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ROLLOUT", "rollout weight request rejected", { details: errors }) };
+    }
+    const active = store.runtimeWorkloadRolloutActive(workloadId);
+    if (!active) return { ok: false, status: 409, error: errorBody("ROLLOUT_NOT_ACTIVE", "workload has no active rollout to adjust") };
+    const t = now();
+    const prevWeight = Number(active.weight_percent);
+    if (prevWeight === weight) {
+      return {
+        ok: true, status: 200, changed: false,
+        rollout: rolloutView(row, active, t),
+        workload: viewOf(row, { events: true }),
+      };
+    }
+    const actorStr = String(actor || "service").slice(0, 200);
+    const updated = store.runtimeWorkloadRolloutSetWeight(active.id, { weightPercent: weight });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "rollout_weight_changed", actor: actorStr,
+      reason: `changed rollout ${active.id} weight ${prevWeight}% -> ${weight}% (candidate ${active.candidate_version}, stable ${active.stable_version})${reason ? ` — ${reason}` : ""}`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      rollout: rolloutView(row, updated || { ...active, weight_percent: weight }, t),
+      workload: viewOf(row, { events: true }),
     };
   }
 
@@ -3978,16 +4049,22 @@ export function createWorkloadPlane({
     const t = now();
     const workloads = store.runtimeWorkloadList()
       .filter((r) => r.status === "online")
-      .map((r) => ({
-        id: r.id,
-        display_name: r.display_name,
-        owner: r.owner,
-        tenant: r.tenant,
-        status: r.status,
-        health: { status: r.health_status, reason: r.health_reason ?? null, probed_at: r.health_probed_at ?? null },
-        sla_target: r.sla_target,
-        sla_window: slaWindowOf(r, t, 24),
-      }));
+      .map((r) => {
+        const maintenance = store.runtimeWorkloadMaintenanceActive(r.id, t);
+        return {
+          id: r.id,
+          display_name: r.display_name,
+          owner: r.owner,
+          tenant: r.tenant,
+          status: r.status,
+          health: { status: r.health_status, reason: r.health_reason ?? null, probed_at: r.health_probed_at ?? null },
+          sla_target: r.sla_target,
+          sla_window: slaWindowOf(r, t, 24),
+          maintenance_active: Boolean(maintenance),
+          maintenance_id: maintenance?.id ?? null,
+          maintenance_ends_at: maintenance ? Number(maintenance.ends_at) : null,
+        };
+      });
     return { generated_at: t, workloads };
   }
 
@@ -4018,6 +4095,7 @@ export function createWorkloadPlane({
     retireVersion,
     listRollout,
     startRollout,
+    adjustRolloutWeight,
     promoteRollout,
     abortRollout,
     evaluateRollout,

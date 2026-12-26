@@ -70,7 +70,7 @@
     "audit": "GET /api/fleet/v1/audit?limit=&workload_id=&action=&since=&until=",
     "tenant_audit": "GET /api/fleet/v1/tenant-audit?limit=&tenant=&action=&since=&until=",
     "alert_webhooks_list": "GET /api/fleet/v1/alert-webhooks",
-    "alert_webhook_create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"], cooldown_secs?}",
+    "alert_webhook_create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"], workload_ids?: [workload id...], cooldown_secs?, max_attempts?, retry_base_secs?}",
     "alert_webhook_test": "POST /api/fleet/v1/alert-webhooks/:id/test",
     "alert_webhook_remove": "DELETE /api/fleet/v1/alert-webhooks/:id",
     "alert_webhooks_dispatch": "POST /api/fleet/v1/alert-webhooks/dispatch",
@@ -109,10 +109,12 @@
     "console_workload_maintenance_cancel": "POST /api/wanxing/v1/console/workloads/:id/maintenance/:maintenanceId/cancel (console gate)",
     "key_rotate": "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate {revoke_old?, expires_at?, rate_limit_per_minute?, grace_period_secs?}",
     "console_key_rotate": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate (console gate)",
-    "alert_webhook_update": "PATCH /api/fleet/v1/alert-webhooks/:id {label?, url?, events?, cooldown_secs?, max_attempts?, retry_base_secs?, enabled?}",
+    "alert_webhook_update": "PATCH /api/fleet/v1/alert-webhooks/:id {label?, url?, events?, workload_ids? (array or null/[] to clear), cooldown_secs?, max_attempts?, retry_base_secs?, enabled?}",
     "console_alert_webhook_update": "POST /api/wanxing/v1/console/alert-webhooks/:id/update (console gate; forwards PATCH)",
     "alert_webhook_rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
-    "console_alert_webhook_rotate_secret": "POST /api/wanxing/v1/console/alert-webhooks/:id/rotate-secret (console gate)"
+    "console_alert_webhook_rotate_secret": "POST /api/wanxing/v1/console/alert-webhooks/:id/rotate-secret (console gate)",
+    "rollout_weight": "POST /api/fleet/v1/workloads/:id/rollout/weight {weight_percent 1..99, reason?}",
+    "console_rollout_weight": "POST /api/wanxing/v1/console/workloads/:id/rollout/weight (console gate)"
   },
   "declaration": {
     "required": [
@@ -677,12 +679,13 @@
     },
     "alert_webhooks": {
       "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on all webhook/delivery routes; the 60s dispatch timer skips)",
-      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"], cooldown_secs?, max_attempts?, retry_base_secs?}; default events = budget + managed_infra (all newer events are opt-in), cooldown_secs 0..86400 default 300, max_attempts 1..10 default 4, retry_base_secs 1..3600 default 60; returns 201 with secret ONCE; list/detail never include secret",
+      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"], workload_ids?: [workload id...], cooldown_secs?, max_attempts?, retry_base_secs?}; default events = budget + managed_infra (all newer events are opt-in), workload_ids optional 0..50 unique sorted ids matching ^[a-z0-9][a-z0-9._-]{1,63}$ (omitted/null = all workloads), cooldown_secs 0..86400 default 300, max_attempts 1..10 default 4, retry_base_secs 1..3600 default 60; returns 201 with secret ONCE; list/detail never include secret",
       "webhook_view_fields": [
         "id",
         "label",
         "url",
         "events",
+        "workload_ids",
         "cooldown_secs",
         "enabled",
         "created_at",
@@ -701,7 +704,7 @@
       "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of exact raw body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery (= job id), x-wanxing-attempt; 2xx = delivered, else failed; failed attempts retry with exponential backoff using the webhook's retry_base_secs (base default 60s, x2 per attempt, capped 1h) up to the webhook's max_attempts (default 4), then become dead_letter; every attempt lands in runtime_alert_deliveries with attempt_number/max_attempts/retry_state/next_attempt_at/dead_lettered_at",
       "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|managed_sla_breach|managed_cost_threshold|test, alert_key, level, generated_at, alert, replayed_from?}; replayed_from is present only on manual replay",
       "test": "POST /api/fleet/v1/alert-webhooks/:id/test sends event=test immediately (bypasses cooldown, still recorded as a delivery) and returns {webhook_id, delivery}",
-      "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped, silenced}; silenced = alert signals skipped by active alert silences, evaluated = signals after silence filtering",
+      "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped, silenced, maintenance_silenced, workload_filtered, retried, retry_delivered, retry_failed, dead_lettered}; silenced = alert signals skipped by active alert silences, maintenance_silenced = workload quality signals dropped by active maintenance windows, workload_filtered = per-webhook skips by workload_ids, evaluated = signals after maintenance + silence filtering",
       "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}",
       "silences": {
         "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE)",
@@ -738,10 +741,22 @@
         "base_backoff_ms": 60000,
         "backoff": "exponential base * 2^(attempt-1) capped 3600000ms",
         "per_webhook": {
-          "fields": ["max_attempts", "retry_base_secs"],
-          "max_attempts_range": [1, 10],
-          "retry_base_secs_range": [1, 3600],
-          "defaults": {"max_attempts": 4, "retry_base_secs": 60},
+          "fields": [
+            "max_attempts",
+            "retry_base_secs"
+          ],
+          "max_attempts_range": [
+            1,
+            10
+          ],
+          "retry_base_secs_range": [
+            1,
+            3600
+          ],
+          "defaults": {
+            "max_attempts": 4,
+            "retry_base_secs": 60
+          },
           "semantics": "each webhook carries its own retry policy; backoff = min(3600000ms, retry_base_secs*1000 * 2^(attempt-1)); editing max_attempts updates scheduled retries for the webhook immediately; replays use the webhook's current max_attempts"
         },
         "states": [
@@ -758,7 +773,9 @@
       },
       "update": "PATCH /api/fleet/v1/alert-webhooks/:id with at least one of label/url/events/cooldown_secs(0..86400 integer)/max_attempts(1..10 integer)/retry_base_secs(1..3600 integer)/enabled(boolean); unknown fields rejected -> 400 INVALID_ALERT_WEBHOOK with details; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; no-op edits do not overwrite updated_at/updated_by; response webhook view + changed; signing secret is never returned or cleared by an edit; changing max_attempts immediately updates max_attempts on the webhook's scheduled delivery rows",
       "rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret generates a new whsec_ secret, sets secret_rotated_at=now, returns the webhook view with secret ONCE; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; old secret is invalid immediately for tests, retries and replays; list views expose secret_rotated_at but never the secret",
-      "disabled_retries": "fresh alerts filter enabled webhooks; due retries of a disabled webhook stay scheduled (dispatch summary.skipped increments, not dead_lettered) and resume after re-enable; removed webhooks dead-letter pending retries as webhook_removed; replay endpoints treat disabled webhooks as not found (404)"
+      "disabled_retries": "fresh alerts filter enabled webhooks; due retries of a disabled webhook stay scheduled (dispatch summary.skipped increments, not dead_lettered) and resume after re-enable; removed webhooks dead-letter pending retries as webhook_removed; replay endpoints treat disabled webhooks as not found (404)",
+      "workload_filter": "optional workload_ids scopes fresh deliveries: when non-empty only alerts whose payload scope is workload|workload_health|sla_breach and alert.id is in the list are delivered; tenant-level budget and managed-infra alerts carry no workload id and are filtered out (dispatch summary workload_filtered counts these); test sends, retries, replays and dead-letter replays ignore the filter; PATCH workload_ids replaces the list, null/[]/\"\" clears it, no-op PATCH returns changed=false",
+      "maintenance_silence": "v16: while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health and sla_breach alert signals are auto-silenced before cooldown/delivery (no delivery rows, no cooldown consumed) and counted in dispatch summary maintenance_silenced; manual alert silences still apply to the remaining alerts; tests/retries/replays are unaffected"
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
     "tenant_audit": {
@@ -782,7 +799,9 @@
       "abort": "POST /api/fleet/v1/workloads/:id/rollout/abort {reason?} -> {workload_id, changed, rollout, workload}",
       "console_start": "POST /api/wanxing/v1/console/workloads/:id/rollout",
       "console_promote": "POST /api/wanxing/v1/console/workloads/:id/rollout/promote",
-      "console_abort": "POST /api/wanxing/v1/console/workloads/:id/rollout/abort"
+      "console_abort": "POST /api/wanxing/v1/console/workloads/:id/rollout/abort",
+      "weight": "POST /api/fleet/v1/workloads/:id/rollout/weight {weight_percent 1..99, reason?} -> {workload_id, changed, rollout, workload}",
+      "console_weight": "POST /api/wanxing/v1/console/workloads/:id/rollout/weight"
     },
     "fields": [
       "id",
@@ -819,6 +838,7 @@
       "guards": "while a rollout is active: publish version -> 409 ROLLOUT_ACTIVE; activate another version -> 409 ROLLOUT_ACTIVE; retire candidate -> 409 VERSION_IN_ROLLOUT",
       "audit_actions": [
         "rollout_started",
+        "rollout_weight_changed",
         "rollout_promoted",
         "rollout_aborted"
       ],
@@ -829,20 +849,38 @@
         "ROLLOUT_SAME_VERSION",
         "VERSION_IN_ROLLOUT"
       ],
-      "auto_promote": "optional policy auto_promote_after_secs 30..86400 + auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and only when abort checks pass, promotes only if candidate health=healthy, candidate-only 24h calls >= min_calls (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audit action rollout_promoted with auto (source) reason; no target/no calls never promoted on SLA by inference"
+      "auto_promote": "optional policy auto_promote_after_secs 30..86400 + auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and only when abort checks pass, promotes only if candidate health=healthy, candidate-only 24h calls >= min_calls (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audit action rollout_promoted with auto (source) reason; no target/no calls never promoted on SLA by inference",
+      "weight_adjust": "POST /rollout/weight accepts only weight_percent (required integer 1..99) and optional single-line reason (<=500); applies to the active rollout immediately on the next unpinned entry call without restarting timers/health or creating a new rollout row; same weight -> 200 changed=false with no audit; a change writes audit action rollout_weight_changed (actor console via console gate, else service); no active rollout -> 409 ROLLOUT_NOT_ACTIVE; retired workload -> 409 WORKLOAD_RETIRED; invalid input -> 400 INVALID_ROLLOUT with details"
     }
   },
   "workload_maintenance": {
     "list_endpoint": "GET /api/fleet/v1/workloads/:id/maintenance",
     "schedule_endpoint": "POST /api/fleet/v1/workloads/:id/maintenance",
     "cancel_endpoint": "POST /api/fleet/v1/workloads/:id/maintenance/:maintenanceId/cancel",
-    "fields": ["starts_at", "duration_secs", "ends_at", "reason"],
+    "fields": [
+      "starts_at",
+      "duration_secs",
+      "ends_at",
+      "reason"
+    ],
     "min_duration_secs": 60,
     "max_duration_secs": 604800,
-    "states": ["upcoming", "active", "ended", "cancelled"],
+    "states": [
+      "upcoming",
+      "active",
+      "ended",
+      "cancelled"
+    ],
     "semantics": "starts_at defaults to now (optional epoch-ms, not in the past); provide exactly one of duration_secs (60..604800) or ends_at (epoch-ms, duration within 60..604800s); un-cancelled overlapping windows are rejected 409 MAINTENANCE_OVERLAP; while active (starts_at <= now < ends_at) stable entry and POST /leases return 503 WORKLOAD_MAINTENANCE + Retry-After without creating a lease, invocation or charge (entry refusals still record a rejected trace); the window expires automatically at ends_at with no scheduler; upcoming/active windows can be cancelled (idempotent; ended/cancelled rows are kept for audit); actor console maps to the console identity",
     "response": "GET returns {generated_at, workload_id, active_maintenance, summary:{total,upcoming,active,ended,cancelled}, maintenances}; schedule returns 201 {workload_id, maintenance, active_maintenance, workload}; cancel returns 200 {workload_id, changed, cancelled, maintenance, active_maintenance}; workload view includes maintenance:{active, upcoming}",
-    "error_codes": ["INVALID_MAINTENANCE", "MAINTENANCE_OVERLAP", "MAINTENANCE_NOT_FOUND", "WORKLOAD_MAINTENANCE", "WORKLOAD_RETIRED", "WORKLOAD_NOT_FOUND"]
+    "error_codes": [
+      "INVALID_MAINTENANCE",
+      "MAINTENANCE_OVERLAP",
+      "MAINTENANCE_NOT_FOUND",
+      "WORKLOAD_MAINTENANCE",
+      "WORKLOAD_RETIRED",
+      "WORKLOAD_NOT_FOUND"
+    ]
   },
   "workload_limits": {
     "endpoint": "PUT /api/fleet/v1/workloads/:id/limits",

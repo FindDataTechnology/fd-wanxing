@@ -314,6 +314,8 @@ ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS secret_rota
 -- v15 per-webhook retry policy (defaults match the v12 4 attempts / 60s base).
 ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS max_attempts BIGINT NOT NULL DEFAULT 4;
 ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS retry_base_secs BIGINT NOT NULL DEFAULT 60;
+-- v16 optional workload scope filter (JSON array of workload ids; empty/null = all workloads).
+ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS workload_ids_json TEXT;
 
 CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
   id TEXT PRIMARY KEY,

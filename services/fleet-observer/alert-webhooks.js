@@ -50,6 +50,12 @@ export const ALERT_DELIVERY_STATES = ["delivered", "retrying", "dead_letter", "s
 export const ALERT_SILENCE_DEFAULT_DURATION_SECS = 3600;
 export const ALERT_SILENCE_MIN_DURATION_SECS = 60;
 export const ALERT_SILENCE_MAX_DURATION_SECS = 604800;
+// Runtime plane v16: optional per-webhook workload scope filter. Empty list =
+// all workloads (v15 behavior). IDs follow the workload id grammar.
+export const ALERT_WEBHOOK_WORKLOAD_FILTER_MAX = 50;
+const WORKLOAD_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+// Alert scopes that carry a concrete workload id in alert.id.
+const WORKLOAD_SCOPED_ALERT_SCOPES = ["workload", "workload_health", "sla_breach"];
 
 const LABEL_MAX = 100;
 const URL_MAX = 1000;
@@ -59,6 +65,24 @@ const SIGNATURE_HEADER = "x-wanxing-signature";
 
 function errorBody(code, message, extra = {}) {
   return { error: { code, message, ...extra } };
+}
+
+function parseWorkloadFilter(raw, label, errors) {
+  if (raw === undefined || raw === null || raw === "") return [];
+  if (!Array.isArray(raw)) {
+    errors.push(`${label} must be an array of workload ids (or null/[] to clear)`);
+    return [];
+  }
+  if (raw.length > ALERT_WEBHOOK_WORKLOAD_FILTER_MAX) {
+    errors.push(`${label} accepts at most ${ALERT_WEBHOOK_WORKLOAD_FILTER_MAX} workload ids`);
+    return [];
+  }
+  const bad = raw.filter((x) => typeof x !== "string" || !WORKLOAD_ID_RE.test(x));
+  if (bad.length) {
+    errors.push(`${label} entries must match ^[a-z0-9][a-z0-9._-]{1,63}$`);
+    return [];
+  }
+  return [...new Set(raw)].sort();
 }
 
 function isHttpUrl(value) {
@@ -126,8 +150,9 @@ export function validateWebhookInput(input) {
       retryBaseSecs = n;
     }
   }
+  const workloadIds = parseWorkloadFilter(input.workload_ids, "workload_ids", errors);
   if (errors.length) return { ok: false, errors };
-  return { ok: true, value: { label, url, events, cooldown_secs: cooldownSecs, max_attempts: maxAttempts, retry_base_secs: retryBaseSecs } };
+  return { ok: true, value: { label, url, events, workload_ids: workloadIds, cooldown_secs: cooldownSecs, max_attempts: maxAttempts, retry_base_secs: retryBaseSecs } };
 }
 
 /** Validate a webhook edit body (v14). Unknown fields are rejected. */
@@ -136,7 +161,7 @@ export function validateWebhookPatch(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return { ok: false, errors: ["webhook update body must be an object"] };
   }
-  const allowed = ["label", "url", "events", "cooldown_secs", "enabled", "max_attempts", "retry_base_secs"];
+  const allowed = ["label", "url", "events", "workload_ids", "cooldown_secs", "enabled", "max_attempts", "retry_base_secs"];
   const keys = Object.keys(input);
   if (!keys.length) errors.push(`at least one of ${allowed.join(", ")} is required`);
   for (const k of keys) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
@@ -160,6 +185,9 @@ export function validateWebhookPatch(input) {
       if (bad.length) errors.push(`unsupported events: ${bad.join(", ")} (allowed: ${ALERT_WEBHOOK_EVENTS.join(", ")})`);
       else value.events = [...new Set(input.events)].sort((a, b) => ALERT_WEBHOOK_EVENTS.indexOf(a) - ALERT_WEBHOOK_EVENTS.indexOf(b));
     }
+  }
+  if (input.workload_ids !== undefined) {
+    value.workload_ids = parseWorkloadFilter(input.workload_ids, "workload_ids", errors);
   }
   if (input.cooldown_secs !== undefined) {
     const raw = input.cooldown_secs;
@@ -251,6 +279,7 @@ function webhookView(row) {
     label: row.label,
     url: row.url,
     events: [...row.events],
+    workload_ids: [...(row.workload_ids ?? [])],
     cooldown_secs: row.cooldown_secs,
     enabled: row.enabled,
     created_at: row.created_at,
@@ -339,6 +368,7 @@ export function createAlertNotifier({
       url: parsed.value.url,
       secret: `whsec_${randomBytes(24).toString("hex")}`,
       events: parsed.value.events,
+      workload_ids: parsed.value.workload_ids,
       cooldown_secs: parsed.value.cooldown_secs,
       max_attempts: parsed.value.max_attempts,
       retry_base_secs: parsed.value.retry_base_secs,
@@ -372,6 +402,7 @@ export function createAlertNotifier({
       label: v.label ?? existing.label,
       url: v.url ?? existing.url,
       events: v.events ?? existing.events,
+      workload_ids: v.workload_ids ?? existing.workload_ids ?? [],
       cooldown_secs: v.cooldown_secs ?? existing.cooldown_secs,
       max_attempts: v.max_attempts ?? Number(existing.max_attempts ?? ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS),
       retry_base_secs: v.retry_base_secs ?? Number(existing.retry_base_secs ?? ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS),
@@ -382,12 +413,14 @@ export function createAlertNotifier({
       || Number(next.max_attempts) !== Number(existing.max_attempts ?? ALERT_WEBHOOK_DEFAULT_MAX_ATTEMPTS)
       || Number(next.retry_base_secs) !== Number(existing.retry_base_secs ?? ALERT_WEBHOOK_DEFAULT_RETRY_BASE_SECS)
       || Boolean(next.enabled) !== Boolean(existing.enabled)
-      || JSON.stringify(next.events) !== JSON.stringify(existing.events);
+      || JSON.stringify(next.events) !== JSON.stringify(existing.events)
+      || JSON.stringify(next.workload_ids) !== JSON.stringify(existing.workload_ids ?? []);
     if (!changed) return { ok: true, status: 200, changed: false, webhook: webhookView(existing) };
     const updated = store.runtimeAlertWebhookUpdate(key, {
       label: next.label,
       url: next.url,
       events: next.events,
+      workloadIds: next.workload_ids,
       cooldownSecs: next.cooldown_secs,
       maxAttempts: next.max_attempts,
       retryBaseSecs: next.retry_base_secs,
@@ -529,6 +562,7 @@ export function createAlertNotifier({
 
   function collectSignalAlerts() {
     const out = [];
+    let maintenanceSilenced = 0;
     const budgets = budgetAlerts()?.alerts ?? [];
     for (const a of budgets) {
       if (a.level !== "warning" && a.level !== "exceeded") continue;
@@ -586,9 +620,10 @@ export function createAlertNotifier({
     const workloadRows = workloads()?.workloads ?? [];
     for (const w of workloadRows) {
       if (w.status !== "online") continue;
+      const wAlerts = [];
       const hs = w.health?.status;
       if (WORKLOAD_HEALTH_ALERT_STATUSES.includes(hs)) {
-        out.push({
+        wAlerts.push({
           event: "workload_health",
           alert_key: `workload_health:${w.id}:${hs}`,
           level: "warning",
@@ -601,7 +636,7 @@ export function createAlertNotifier({
       const sw = w.sla_window;
       const target = w.sla_target;
       if (typeof target === "number" && Number.isFinite(target) && sw && Number(sw.calls) > 0 && sw.availability != null && sw.availability < target) {
-        out.push({
+        wAlerts.push({
           event: "sla_breach",
           alert_key: `sla_breach:${w.id}:${sw.window_hours}h`,
           level: "warning",
@@ -613,8 +648,17 @@ export function createAlertNotifier({
           },
         });
       }
+      // v16: an active maintenance window auto-silences this workload's
+      // workload_health / sla_breach alerts. They are dropped before cooldown
+      // and delivery (no row, no audit) and counted in maintenance_silenced;
+      // other workloads and manual silences are untouched.
+      if (w.maintenance_active) {
+        maintenanceSilenced += wAlerts.length;
+        continue;
+      }
+      out.push(...wAlerts);
     }
-    return out;
+    return { alerts: out, maintenance_silenced: maintenanceSilenced };
   }
 
   function collectAlerts() {
@@ -622,11 +666,29 @@ export function createAlertNotifier({
   }
 
   function collectAlertsWithSilences(t) {
-    const raw = collectSignalAlerts();
+    const { alerts: raw, maintenance_silenced: maintenanceSilenced = 0 } = collectSignalAlerts();
     const silences = activeSilences(t);
-    if (!silences.length) return { alerts: raw, silenced: 0 };
+    if (!silences.length) return { alerts: raw, silenced: 0, maintenance_silenced: maintenanceSilenced };
     const alerts = raw.filter((a) => !silences.some((s) => silenceMatches(s, a)));
-    return { alerts, silenced: raw.length - alerts.length };
+    return { alerts, silenced: raw.length - alerts.length, maintenance_silenced: maintenanceSilenced };
+  }
+
+  // v16: per-webhook workload scope. Empty/absent list = all workloads (v15
+  // behavior). Only alerts carrying a workload id (scope workload,
+  // workload_health, sla_breach) can match; tenant-budget and managed-infra
+  // alerts carry no workload id and are filtered out when the list is set.
+  function alertWorkloadId(a) {
+    const payload = a?.alert && typeof a.alert === "object" ? a.alert : null;
+    if (!payload) return null;
+    if (!WORKLOAD_SCOPED_ALERT_SCOPES.includes(payload.scope)) return null;
+    return payload.id == null || payload.id === "" ? null : String(payload.id);
+  }
+
+  function hookAllowsWorkload(hook, a) {
+    const filter = Array.isArray(hook?.workload_ids) ? hook.workload_ids : [];
+    if (filter.length === 0) return true;
+    const wid = alertWorkloadId(a);
+    return wid != null && filter.includes(wid);
   }
 
   async function attemptSend(hook, {
@@ -731,6 +793,7 @@ export function createAlertNotifier({
     const hookById = new Map(allHooks.map((h) => [h.id, h]));
     const summary = {
       generated_at: t, evaluated: 0, attempted: 0, delivered: 0, failed: 0, skipped: 0, silenced: 0,
+      maintenance_silenced: 0, workload_filtered: 0,
       retried: 0, retry_delivered: 0, retry_failed: 0, dead_lettered: 0,
     };
 
@@ -776,13 +839,18 @@ export function createAlertNotifier({
     }
 
     // 2) Fresh alert scan with cooldown + silences.
-    const { alerts, silenced } = collectAlertsWithSilences(t);
+    const { alerts, silenced, maintenance_silenced: maintenanceSilenced = 0 } = collectAlertsWithSilences(t);
     summary.evaluated = alerts.length;
     summary.silenced = silenced;
+    summary.maintenance_silenced = maintenanceSilenced;
     if (!hooks.length) return summary;
     for (const hook of hooks) {
       for (const a of alerts) {
         if (!hook.events.includes(a.event)) continue;
+        if (!hookAllowsWorkload(hook, a)) {
+          summary.workload_filtered += 1;
+          continue;
+        }
         const last = store.runtimeAlertLastAttemptAt(hook.id, a.alert_key);
         if (last != null && t - last < hook.cooldown_secs * 1000) {
           summary.skipped += 1;

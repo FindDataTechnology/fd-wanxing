@@ -188,6 +188,15 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           workload: { id: "wx-demo", active_version: "v2" },
         }), { status: 201, headers: { "Content-Type": "application/json" } });
       }
+      // v16: online rollout weight adjust forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/weight" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          rollout: { id: "wxro_1", workload_id: "wx-demo", stable_version: "v2", candidate_version: "v1", weight_percent: body.weight_percent, status: "active", active: true, reason: body.reason || null },
+          workload: { id: "wx-demo", active_version: "v2", events: [{ action: "rollout_weight_changed", actor: init.headers?.["x-wanxing-actor"] || "service", reason: body.reason || "" }] },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/promote" && init.method === "POST") {
         const body = JSON.parse(init.body || "{}");
         return new Response(JSON.stringify({
@@ -287,7 +296,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         return new Response(JSON.stringify({
           id: "wxwh_1", label: body.label ?? "oncall", url: body.url ?? "https://hooks.example.test/wx",
           events: body.events ?? ["budget", "managed_infra"], cooldown_secs: body.cooldown_secs ?? 300,
-          max_attempts: body.max_attempts ?? 4, retry_base_secs: body.retry_base_secs ?? 60,
+          workload_ids: body.workload_ids ?? [], max_attempts: body.max_attempts ?? 4, retry_base_secs: body.retry_base_secs ?? 60,
           enabled: body.enabled ?? true, updated_by: init.headers?.["x-wanxing-actor"] || "service",
           secret_rotated_at: null, changed: true,
         }), { headers: { "Content-Type": "application/json" } });
@@ -488,7 +497,7 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         const body = JSON.parse(init.body || "{}");
         return new Response(JSON.stringify({
           id: "wxwh_2", label: body.label, url: body.url, events: body.events || ["budget", "managed_infra"],
-          cooldown_secs: body.cooldown_secs ?? 300, enabled: true, created_by: init.headers?.["x-wanxing-actor"] || "service",
+          workload_ids: body.workload_ids ?? [], cooldown_secs: body.cooldown_secs ?? 300, enabled: true, created_by: init.headers?.["x-wanxing-actor"] || "service",
           secret: "whsec_test_secret_once",
         }), { status: 201, headers: { "Content-Type": "application/json" } });
       }
@@ -2277,6 +2286,86 @@ test("runtime plane v15: console gate forwards workload maintenance schedule/can
       label: "oncall-2", url: "https://hooks.example.test/new", events: ["budget"],
       cooldown_secs: 30, max_attempts: 6, retry_base_secs: 15, enabled: true,
     });
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v16: rollout weight adjust + webhook workload filter console forwarding ──
+test("runtime plane v16: console gate forwards rollout weight adjust and webhook workload_ids with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const [method, p] of [
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/rollout/weight"],
+      ["POST", "/api/wanxing/v1/console/alert-webhooks/wxwh_1/update"],
+      ["POST", "/api/wanxing/v1/console/alert-webhooks"],
+    ]) {
+      assert.equal((await fetch(`${base}${p}`, { method })).status, 401, `${method} ${p} requires console gate`);
+    }
+
+    const weight = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/rollout/weight`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ weight_percent: 45, reason: "ramp up" }),
+    });
+    assert.equal(weight.status, 200, await weight.clone().text());
+    const wj = await weight.json();
+    assert.equal(wj.changed, true);
+    assert.equal(wj.rollout.weight_percent, 45);
+    assert.equal(wj.rollout.id, "wxro_1");
+    assert.equal(wj.workload.events[0].action, "rollout_weight_changed");
+    const wc = obsCalls.at(-1);
+    assert.equal(wc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/rollout/weight");
+    assert.equal(wc.method, "POST");
+    assert.equal(wc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(wc.body), { weight_percent: 45, reason: "ramp up" });
+
+    const createWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "oncall", url: "https://hooks.example.test/wx", events: ["workload_health"], workload_ids: ["wx-demo"], cooldown_secs: 60 }),
+    });
+    assert.equal(createWh.status, 201, await createWh.clone().text());
+    const cwj = await createWh.json();
+    assert.deepEqual(cwj.workload_ids, ["wx-demo"]);
+    const cwc = obsCalls.at(-1);
+    assert.equal(cwc.url, "https://obs.internal/api/fleet/v1/alert-webhooks");
+    assert.equal(cwc.method, "POST");
+    assert.equal(cwc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(cwc.body), { label: "oncall", url: "https://hooks.example.test/wx", events: ["workload_health"], workload_ids: ["wx-demo"], cooldown_secs: 60 });
+
+    const updWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/update`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "oncall-2", url: "https://hooks.example.test/new", events: ["workload_health", "sla_breach"], workload_ids: ["wx-demo"], cooldown_secs: 30, max_attempts: 6, retry_base_secs: 15, enabled: true }),
+    });
+    assert.equal(updWh.status, 200, await updWh.clone().text());
+    const uwj = await updWh.json();
+    assert.deepEqual(uwj.workload_ids, ["wx-demo"]);
+    assert.equal(uwj.updated_by, "console");
+    const uc = obsCalls.at(-1);
+    assert.equal(uc.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1");
+    assert.equal(uc.method, "PATCH");
+    assert.equal(uc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(uc.body), {
+      label: "oncall-2", url: "https://hooks.example.test/new", events: ["workload_health", "sla_breach"],
+      workload_ids: ["wx-demo"], cooldown_secs: 30, max_attempts: 6, retry_base_secs: 15, enabled: true,
+    });
+
+    const clearWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/update`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: JSON.stringify({ workload_ids: null }),
+    });
+    assert.equal(clearWh.status, 200);
+    const clearObs = obsCalls.at(-1);
+    assert.equal(clearObs.method, "PATCH");
+    assert.deepEqual(JSON.parse(clearObs.body), { workload_ids: null });
+    const clearJson = await clearWh.json();
+    assert.deepEqual(clearJson.workload_ids, []);
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

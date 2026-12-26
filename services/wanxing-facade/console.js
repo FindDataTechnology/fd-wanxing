@@ -413,6 +413,8 @@ export function registerConsoleRoutes(app, {
     // console gate; observer stays single validator/auditor/routing authority.
     app.post("/api/wanxing/v1/console/workloads/:id/rollout", express.json({ limit: "8kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout`));
+    app.post("/api/wanxing/v1/console/workloads/:id/rollout/weight", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout/weight`));
     app.post("/api/wanxing/v1/console/workloads/:id/rollout/promote", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout/promote`));
     app.post("/api/wanxing/v1/console/workloads/:id/rollout/abort", express.json({ limit: "4kb" }),

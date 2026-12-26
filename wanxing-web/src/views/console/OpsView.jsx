@@ -18,6 +18,18 @@ const ALERT_EVENT_FIELDS = [
   ["managed_sla_breach", "被管 SLA 阈值"],
   ["managed_cost_threshold", "被管成本阈值"],
 ];
+const WORKLOAD_FILTER_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
+
+// Runtime plane v16: parse a comma/whitespace separated workload id list for
+// alert webhook scoping. Empty input = no filter (all workloads).
+const parseWorkloadFilterInput = (raw) => {
+  const parts = String(raw ?? "").split(/[\s,，;；]+/).map((x) => x.trim()).filter(Boolean);
+  const ids = [...new Set(parts)].sort();
+  if (ids.length > 50) throw new Error("工作负载过滤最多 50 个 workload id");
+  const bad = ids.filter((id) => !WORKLOAD_FILTER_ID_RE.test(id));
+  if (bad.length) throw new Error(`工作负载 id 不合法：${bad.join(", ")}（需匹配 ^[a-z0-9][a-z0-9._-]{1,63}$）`);
+  return ids;
+};
 
 // Runner lifecycle vocabulary (unify-wanxing-surface-language D4). Deliberately
 // its OWN words, not the agent status badges: this row answers "who is running
@@ -114,7 +126,9 @@ export function OpsView() {
   const [workloadMetaBusy, setWorkloadMetaBusy] = useState(null); // `${id}:${op}`
   const [workloadMetaErr, setWorkloadMetaErr] = useState("");
   const [versionDrafts, setVersionDrafts] = useState({}); // id -> {version, entry_url}
-  const [rolloutDrafts, setRolloutDrafts] = useState({}); // id -> {candidate_version, weight_percent, reason}
+  const [rolloutDrafts, setRolloutDrafts] = useState({}); // id -> {candidate_version, weight_percent, reason, auto_promote_after_secs, auto_promote_min_calls}
+  // Runtime plane v16: inline weight adjust for an active rollout.
+  const [rolloutWeightDrafts, setRolloutWeightDrafts] = useState({}); // id -> {weight_percent, reason}
   const [keyDrafts, setKeyDrafts] = useState({}); // id -> {label, pinned_version, tenant}
   const [issuedWorkloadKey, setIssuedWorkloadKey] = useState(null); // {workload_id,label,key,pinned_version}
   // Runtime plane v5: settlement records + billing disputes per workload.
@@ -163,11 +177,11 @@ export function OpsView() {
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
-  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret,rotated} shown once
   // Runtime plane v14: inline edit for alert webhook config (label/url/events/cooldown).
   const [alertEditId, setAlertEditId] = useState(null);
-  const [alertEditDraft, setAlertEditDraft] = useState({ label: "", url: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60", events: {} });
+  const [alertEditDraft, setAlertEditDraft] = useState({ label: "", url: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60", workload_ids: "", events: {} });
   // Runtime plane v11: alert silences (maintenance windows).
   const [alertSilences, setAlertSilences] = useState([]);
   const [alertSilenceDraft, setAlertSilenceDraft] = useState({ event: "", target: "", reason: "", duration_secs: "3600" });
@@ -655,6 +669,8 @@ export function OpsView() {
       const events = Object.keys(d.events ?? {}).filter((k) => d.events[k]);
       if (events.length === 0) throw new Error("至少选择一个告警事件");
       const body = { label, url, events };
+      const wids = parseWorkloadFilterInput(d.workload_ids);
+      if (wids.length) body.workload_ids = wids;
       if (String(d.cooldown_secs ?? "").trim()) {
         const cd = Number(d.cooldown_secs);
         if (!Number.isInteger(cd) || cd < 0 || cd > 86400) throw new Error("冷却秒数必须是 0–86400 的整数");
@@ -680,7 +696,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
       }
       setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
-      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
       setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
       await loadAlertWebhooks();
     } catch (err) {
@@ -819,6 +835,7 @@ export function OpsView() {
       cooldown_secs: String(w.cooldown_secs ?? 300),
       max_attempts: String(w.max_attempts ?? 4),
       retry_base_secs: String(w.retry_base_secs ?? 60),
+      workload_ids: (w.workload_ids ?? []).join(", "),
       events,
     });
     setAlertEditId(w.id);
@@ -843,10 +860,11 @@ export function OpsView() {
       if (!Number.isInteger(ma) || ma < 1 || ma > 10) throw new Error("重试次数必须是 1–10 的整数");
       const rb = Number(d.retry_base_secs);
       if (!Number.isInteger(rb) || rb < 1 || rb > 3600) throw new Error("重试基础间隔秒数必须是 1–3600 的整数");
+      const wids = parseWorkloadFilterInput(d.workload_ids);
       const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/update`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label, url, events, cooldown_secs: cd, max_attempts: ma, retry_base_secs: rb }),
+        body: JSON.stringify({ label, url, events, workload_ids: wids, cooldown_secs: cd, max_attempts: ma, retry_base_secs: rb }),
       });
       const res = await r.json().catch(() => null);
       if (!r.ok) {
@@ -1479,6 +1497,37 @@ export function OpsView() {
       });
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  // Runtime plane v16: online weight adjust for an active rollout.
+  const adjustWorkloadRolloutWeight = async (e, id) => {
+    if (e?.preventDefault) e.preventDefault();
+    setWorkloadMetaBusy(`${id}:rollout-weight`);
+    setWorkloadMetaErr("");
+    try {
+      const draft = rolloutWeightDrafts[id] || { weight_percent: "", reason: "" };
+      const weight = Number(String(draft.weight_percent ?? "").trim());
+      if (!Number.isInteger(weight) || weight < 1 || weight > 99) throw new Error("灰度权重必须是 1–99 的整数");
+      const body = { weight_percent: weight };
+      if (String(draft.reason || "").trim()) body.reason = String(draft.reason).trim();
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/rollout/weight`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setRolloutWeightDrafts((prev) => ({ ...prev, [id]: { weight_percent: "", reason: "" } }));
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -3127,6 +3176,34 @@ export function OpsView() {
                                     {activeRollout.candidate_sla_window?.target != null ? " + 候选 24h SLA 不低于目标" : ""} → 自动提升（actor=system）· 到期 {fmtWhen(activeRollout.auto_promote.due_at)}
                                   </div>
                                 )}
+                                <form onSubmit={(e) => adjustWorkloadRolloutWeight(e, w.id)} className="flex flex-wrap gap-1 items-end" data-testid={`workload-rollout-weight-form-${w.id}`}>
+                                  <label className="text-xs space-y-1 w-20">
+                                    <span className="block text-slate-500">新权重 %（1–99）</span>
+                                    <input
+                                      data-testid={`workload-rollout-weight-adjust-${w.id}`}
+                                      className={wInputCls}
+                                      value={rolloutWeightDrafts[w.id]?.weight_percent ?? ""}
+                                      placeholder={String(activeRollout.weight_percent ?? "")}
+                                      onChange={(e) => setRolloutWeightDrafts((prev) => ({ ...prev, [w.id]: { ...(prev[w.id] || { reason: "" }), weight_percent: e.target.value } }))}
+                                    />
+                                  </label>
+                                  <label className="text-xs space-y-1 flex-1 min-w-28">
+                                    <span className="block text-slate-500">调整原因（可空）</span>
+                                    <input
+                                      data-testid={`workload-rollout-weight-reason-${w.id}`}
+                                      className={wInputCls}
+                                      value={rolloutWeightDrafts[w.id]?.reason ?? ""}
+                                      onChange={(e) => setRolloutWeightDrafts((prev) => ({ ...prev, [w.id]: { ...(prev[w.id] || { weight_percent: "" }), reason: e.target.value } }))}
+                                    />
+                                  </label>
+                                  <button
+                                    type="submit"
+                                    data-testid={`workload-rollout-weight-save-${w.id}`}
+                                    disabled={Boolean(workloadMetaBusy)}
+                                    className="px-1.5 py-0.5 rounded border border-sky-300 dark:border-sky-800 text-sky-700 dark:text-sky-300 text-xs disabled:opacity-50"
+                                  >{workloadMetaBusy === `${w.id}:rollout-weight` ? "调整中…" : "调整权重"}</button>
+                                  <span className="text-slate-400">即时生效，不重启计时/健康；写 <span className="font-mono">rollout_weight_changed</span> 审计（同权重不写）</span>
+                                </form>
                                 <div className="flex flex-wrap gap-1">
                                   <button
                                     type="button"
@@ -3676,6 +3753,16 @@ export function OpsView() {
               onChange={(e) => setAlertDraft((d) => ({ ...d, retry_base_secs: e.target.value }))}
             />
           </label>
+          <label className="text-xs space-y-1">
+            <span className="block text-slate-500">工作负载过滤（可空=全部，逗号分隔）</span>
+            <input
+              data-testid="alert-webhook-workloads"
+              className={wInputCls}
+              value={alertDraft.workload_ids}
+              placeholder="例如 facet-runtime, fd-mcp-gateway"
+              onChange={(e) => setAlertDraft((d) => ({ ...d, workload_ids: e.target.value }))}
+            />
+          </label>
           <label className="flex items-center gap-1 text-xs pb-1">
             <input
               type="checkbox"
@@ -3737,6 +3824,9 @@ export function OpsView() {
             className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
           >{alertBusy === "create" ? "创建中…" : "创建 Webhook"}</button>
         </form>
+        <div className="text-xs text-slate-400" data-testid="alert-maintenance-silence-hint">
+          维护窗口内的工作负载会自动静默其「健康退化 / SLA 违约」告警（不消耗冷却、不落投递，dispatch 记 maintenance_silenced）；其他工作负载、测试发送、重试与重放不受影响。
+        </div>
         {alertErr && <div data-testid="alert-webhook-error" className="text-xs text-rose-600 dark:text-rose-400">操作失败：{alertErr}</div>}
         {alertMsg && <div data-testid="alert-webhook-msg" className="text-xs text-slate-600 dark:text-slate-300">{alertMsg}</div>}
         {issuedWebhookSecret && (
@@ -3761,6 +3851,9 @@ export function OpsView() {
                 <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev === "managed_sla_breach" ? "被管SLA阈值" : ev === "managed_cost_threshold" ? "被管成本阈值" : ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
                 <span className="text-slate-400" data-testid={`alert-webhook-retry-policy-${w.id}`}>重试 {w.max_attempts ?? 4} 次 · 间隔 {w.retry_base_secs ?? 60}s</span>
+                <span className="text-slate-400" data-testid={`alert-webhook-workloads-summary-${w.id}`}>
+                  {(w.workload_ids ?? []).length ? `限定负载 ${w.workload_ids.length} 个：${w.workload_ids.join(", ")}` : "负载范围：全部"}
+                </span>
                 <span className={`px-1.5 rounded ${w.last_status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300" : w.last_status === "failed" ? "bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300" : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"}`}>
                   {w.last_status === "delivered" ? "最近送达" : w.last_status === "failed" ? "最近失败" : "尚未投递"}
                 </span>
@@ -3860,6 +3953,16 @@ export function OpsView() {
                           className={wInputCls}
                           value={alertEditDraft.retry_base_secs}
                           onChange={(e) => setAlertEditDraft((d) => ({ ...d, retry_base_secs: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1 flex-1 min-w-56">
+                        <span className="block text-slate-500">工作负载过滤（可空=全部，逗号分隔）</span>
+                        <input
+                          data-testid={`alert-webhook-edit-workloads-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.workload_ids}
+                          placeholder="清空=全部工作负载"
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, workload_ids: e.target.value }))}
                         />
                       </label>
                     </div>

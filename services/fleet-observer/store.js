@@ -184,9 +184,15 @@ export function wakeClassOf(payload) {
 function mapAlertWebhookRow(r) {
   let events = [];
   try { events = JSON.parse(r.events_json || "[]"); } catch { events = []; }
+  let workloadIds = [];
+  try {
+    const parsed = JSON.parse(r.workload_ids_json || "[]");
+    if (Array.isArray(parsed)) workloadIds = parsed.filter((x) => typeof x === "string");
+  } catch { workloadIds = []; }
   return {
     id: r.id, label: r.label, url: r.url, secret: r.secret,
     events: Array.isArray(events) ? events : [],
+    workload_ids: workloadIds,
     cooldown_secs: Number(r.cooldown_secs), enabled: Number(r.enabled) !== 0,
     created_at: Number(r.created_at), created_by: r.created_by ?? "",
     updated_at: Number(r.updated_at), updated_by: r.updated_by ?? "",
@@ -633,12 +639,14 @@ export function createEventStore({ file, pgUri } = {}) {
     last_error TEXT,
     secret_rotated_at INTEGER,
     max_attempts INTEGER NOT NULL DEFAULT 4,
-    retry_base_secs INTEGER NOT NULL DEFAULT 60
+    retry_base_secs INTEGER NOT NULL DEFAULT 60,
+    workload_ids_json TEXT
   )`);
   for (const [col, ddl] of [
     ["secret_rotated_at", "INTEGER"],
     ["max_attempts", "INTEGER NOT NULL DEFAULT 4"],
     ["retry_base_secs", "INTEGER NOT NULL DEFAULT 60"],
+    ["workload_ids_json", "TEXT"],
   ]) {
     if (!db.prepare("PRAGMA table_info(runtime_alert_webhooks)").all().some((c) => c.name === col)) {
       db.exec(`ALTER TABLE runtime_alert_webhooks ADD COLUMN ${col} ${ddl}`);
@@ -1501,6 +1509,12 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadRolloutGet(id);
     },
 
+    runtimeWorkloadRolloutSetWeight(id, { weightPercent }) {
+      db.prepare("UPDATE runtime_workload_rollouts SET weight_percent = ? WHERE id = ? AND status = 'active'")
+        .run(Number(weightPercent), id);
+      return this.runtimeWorkloadRolloutGet(id);
+    },
+
     runtimeWorkloadRolloutSetCandidateHealth(id, { status, reason = null, probedAt }) {
       db.prepare(`UPDATE runtime_workload_rollouts SET
         candidate_health_status = ?, candidate_health_reason = ?, candidate_health_probed_at = ?
@@ -1675,14 +1689,15 @@ export function createEventStore({ file, pgUri } = {}) {
     // ── Runtime plane v9: alert webhooks + delivery log ─────────────────────
     runtimeAlertWebhookAdd(row) {
       db.prepare(`INSERT INTO runtime_alert_webhooks
-        (id, label, url, secret, events_json, cooldown_secs, enabled, created_at, created_by, updated_at, updated_by, last_attempt_at, last_status, last_error, max_attempts, retry_base_secs)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        (id, label, url, secret, events_json, cooldown_secs, enabled, created_at, created_by, updated_at, updated_by, last_attempt_at, last_status, last_error, max_attempts, retry_base_secs, workload_ids_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         row.id, row.label, row.url, row.secret, JSON.stringify(row.events ?? []),
         Number(row.cooldown_secs ?? 300), row.enabled === false ? 0 : 1,
         Number(row.created_at), String(row.created_by ?? "").slice(0, 200),
         Number(row.updated_at), String(row.updated_by ?? "").slice(0, 200),
         row.last_attempt_at ?? null, row.last_status ?? null, row.last_error ?? null,
         Number(row.max_attempts ?? 4), Number(row.retry_base_secs ?? 60),
+        JSON.stringify(Array.isArray(row.workload_ids) ? row.workload_ids : []),
       );
       return this.runtimeAlertWebhookGet(row.id);
     },
@@ -1719,9 +1734,11 @@ export function createEventStore({ file, pgUri } = {}) {
         : cur.secret_rotated_at;
       const nextMaxAttempts = row.maxAttempts === undefined ? cur.max_attempts : Number(row.maxAttempts);
       const nextRetryBaseSecs = row.retryBaseSecs === undefined ? cur.retry_base_secs : Number(row.retryBaseSecs);
+      const nextWorkloadIds = row.workloadIds === undefined ? (cur.workload_ids ?? []) : row.workloadIds;
       db.prepare(`UPDATE runtime_alert_webhooks SET
         label = ?, url = ?, secret = ?, events_json = ?, cooldown_secs = ?, enabled = ?,
-        updated_at = ?, updated_by = ?, secret_rotated_at = ?, max_attempts = ?, retry_base_secs = ? WHERE id = ?`).run(
+        updated_at = ?, updated_by = ?, secret_rotated_at = ?, max_attempts = ?, retry_base_secs = ?,
+        workload_ids_json = ? WHERE id = ?`).run(
         row.label ?? cur.label,
         row.url ?? cur.url,
         secret,
@@ -1733,6 +1750,7 @@ export function createEventStore({ file, pgUri } = {}) {
         secretRotatedAt,
         nextMaxAttempts,
         nextRetryBaseSecs,
+        JSON.stringify(Array.isArray(nextWorkloadIds) ? nextWorkloadIds : []),
         id,
       );
       // v15: policy changes apply to in-flight retries immediately — keep

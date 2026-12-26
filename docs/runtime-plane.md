@@ -355,6 +355,27 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 投递退避改为按 webhook 计算：`next_attempt_at = now + min(3600000, retry_base_secs*1000 * 2^(attempt-1))`；达到该 webhook 的 `max_attempts` 进入 `dead_letter`。修改 `max_attempts` 时立刻同步该 webhook 下 `retry_state='scheduled'` 的在途投递行（新上限对下一次重试立即生效）；重放（单条与批量）生成的新 job 使用 webhook 当前 `max_attempts`。
 - 控制台 `OpsView` Webhook 创建/编辑表单新增 `alert-webhook-max-attempts / alert-webhook-retry-base` 与 `alert-webhook-edit-max-attempts-* / -retry-base-*`，行内显示 `alert-webhook-retry-policy-*`「重试 N 次 · 间隔 Ms」。
 
+### 2.15 灰度权重在线调整、告警 Webhook 工作负载过滤、维护窗口自动静默运行质量告警（v16）
+
+**灰度权重在线调整（能力 `workloads`）**
+
+- 新端点 `POST /api/fleet/v1/workloads/:id/rollout/weight`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/rollout/weight`，归属 console 身份）。请求体仅允许 `weight_percent`（必填、整数 1..99）与可选 `reason`（单行 ≤500 字符）；未知字段/非法值 → `400 INVALID_ROLLOUT` + `details`；未知 workload → `404 WORKLOAD_NOT_FOUND`；已退役 → `409 WORKLOAD_RETIRED`；无活动灰度 → `409 ROLLOUT_NOT_ACTIVE`。
+- 语义：直接更新当前活动灰度行的 `weight_percent`，不新建灰度记录、不重置计时/健康读数/自动晋级到期时间；路由按 `active.weight_percent` 实时分桶，下一次未锁定入口调用立即生效。权重与当前相同返回 `200 {workload_id, changed:false, rollout, workload}` 不写审计；发生变化写审计 `rollout_weight_changed`（reason 记录 `旧权重% -> 新权重%`、candidate/stable 与可选原因），返回 `200 {workload_id, changed:true, rollout, workload}`。契约 `rollout.weight_endpoint / weight_adjust` 与 `audit_actions` 同步。
+- 控制台 `OpsView` 活动灰度块新增在线调整表单（`workload-rollout-weight-form-*`、`workload-rollout-weight-adjust-*`、`-reason-*`、`-save-*`），并提示即时生效与审计动作名。
+
+**告警 Webhook 工作负载过滤（能力 `alert_webhooks`）**
+
+- `runtime_alert_webhooks` 新增列 `workload_ids_json TEXT`（PG 幂等 `ADD COLUMN IF NOT EXISTS` + SQLite 表结构/PRAGMA 迁移）；旧行为缺省 `[]` = 全部工作负载。webhook 视图与契约 `alert_webhook` 新增 `workload_ids`（排序去重数组）。
+- 创建与 `PATCH /api/fleet/v1/alert-webhooks/:id` 接受可选 `workload_ids`：0..50 个、每项匹配 `^[a-z0-9][a-z0-9._-]{1,63}$`、自动去重排序；`null` / 空串 / `[]` 表示清空过滤；非数组/超限/非法 id → `400 INVALID_ALERT_WEBHOOK` + `details`。PATCH `workload_ids` 参与 changed 判定（同值无变化不写 `updated_at/updated_by`）。
+- 投递过滤：`workload_ids` 非空时，新鲜告警仅当携带工作负载 id 且命中列表才投递——工作负载 id 取 `alert.scope ∈ {workload, workload_health, sla_breach}` 时的 `alert.id`；租户级预算告警（scope=tenant）与被管基础设施退化/阈值（scope=managed_*）无工作负载 id，被过滤掉且计入 dispatch 摘要 `workload_filtered`。`test` 通知、到期重试、单条重放与批量重放不受过滤影响（直接按 webhook 投递）。
+- 控制台 `OpsView` 创建/编辑表单新增逗号分隔输入 `alert-webhook-workloads` / `alert-webhook-edit-workloads-*`，行内显示 `alert-webhook-workloads-summary-*`（「限定负载 N 个：…」或「负载范围：全部」）。
+
+**维护窗口自动静默运行质量告警（能力 `alert_webhooks` + `admission_budgets`）**
+
+- `workloadPlane.alertSignals()` 的每个 online 工作负载投影新增 `maintenance_active / maintenance_id / maintenance_ends_at`（按当前时间与活动维护窗口派生）；告警收集器遇到 `maintenance_active=true` 时跳过该工作负载的 `workload_health` 与 `sla_breach` 信号并计数：不投递、不消耗冷却、不落投递行；其他工作负载、手动 alert silences 叠加不变；`test`/到期重试/重放不受影响。
+- `collectAlertsWithSilences` 返回 `maintenance_silenced`；dispatch 摘要新增 `maintenance_silenced`（被维护窗口自动静默的告警数）与 `workload_filtered`（被 Webhook 负载过滤跳过的次数）；`evaluated`/`silenced` 语义保持为「维护窗口与手动静默过滤后的信号数 / 手动静默计数」。
+- 契约 alerts 段新增 `maintenance_silence` 与 `workload_filter` 说明；`OpsView` 告警面板新增提示 `alert-maintenance-silence-hint`。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -383,7 +404,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`；v13 增 `expires_at / rate_limit_per_minute`；v14 增 `rotated_from`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9；v14 增 `secret_rotated_at`；v15 增 `max_attempts / retry_base_secs`）、`runtime_workload_maintenances`（v15，计划维护窗口）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布；v13 增 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`）、`runtime_leases`（v14 增索引 `(workload_id, created_at)`）、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v14 容量上限列（`max_concurrent_leases / max_calls_per_minute`）、v15 维护窗口表与 Webhook 重试策略列、v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`；v13 增 `expires_at / rate_limit_per_minute`；v14 增 `rotated_from`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9；v14 增 `secret_rotated_at`；v15 增 `max_attempts / retry_base_secs`；v16 增 `workload_ids_json`）、`runtime_workload_maintenances`（v15，计划维护窗口）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布；v13 增 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`）、`runtime_leases`（v14 增索引 `(workload_id, created_at)`）、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v14 容量上限列（`max_concurrent_leases / max_calls_per_minute`）、v15 维护窗口表与 Webhook 重试策略列、v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -424,3 +445,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-workload-maintenance-window` | 工作负载可安排立即或未来的维护窗口（60s..7d）；窗口内稳定入口与显式租约 503 WORKLOAD_MAINTENANCE + Retry-After，不建租约/不写调用/不计费，入口拒绝记 rejected 轨迹；重叠窗口 409；可取消且幂等；到点自动恢复无需定时任务；控制台可安排/取消/查看状态 | 本文件 §2.14；`scripts/test-runtime-v15.mjs`；`test-wanxing-console.mjs`；`OpsView` 维护窗口；生产实测见 change tasks |
 | `us-wx-caller-key-rotation-grace` | 调用方凭据轮换可带 grace_period_secs（1..86400）：旧 key 不吊销，有效期收紧为 min(原有效期, now+宽限)，宽限期内新旧 key 同时可用，到期后旧 key 401 CALLER_KEY_EXPIRED（非吊销）；与 revoke_old=true 或已过期源 key 冲突 400；默认轮换行为不变；控制台可填宽限并显示到期时间 | 本文件 §2.14；`scripts/test-runtime-v15.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据轮换宽限；生产实测见 change tasks |
 | `us-wx-alert-webhook-retry-policy` | 每个告警 Webhook 可配 max_attempts（1..10，默认 4）与 retry_base_secs（1..3600，默认 60）；退避按 webhook 基数指数增长、到上限进死信；修改 max_attempts 立即同步在途 scheduled 重试；重放使用当前策略；控制台可配可改并显示策略 | 本文件 §2.14；`scripts/test-runtime-v15.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 重试策略；生产实测见 change tasks |
+| `us-wx-rollout-weight-adjust` | 活动灰度可在线调整权重（1..99）：即时影响下一次未锁定入口分桶，不重启计时/健康；同权重 changed=false 不写审计；变化写 rollout_weight_changed；非法 400 INVALID_ROLLOUT、无活动灰度 409、已退役 409；控制台可填可调 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` 灰度权重调整；生产实测见 change tasks |
+| `us-wx-alert-webhook-workload-filter` | 告警 Webhook 可配 workload_ids（0..50 个合法 id、去重排序、空=全部）；非空时仅投递命中工作负载的告警，租户预算/被管基础设施告警被过滤并计 workload_filtered；测试/重试/重放不受影响；PATCH 可改可清；控制台可配并显示摘要 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 工作负载过滤；生产实测见 change tasks |
+| `us-wx-maintenance-alert-silence` | 维护窗口内的工作负载自动静默其 fresh workload_health/sla_breach 告警：不投递、不耗冷却、不落投递，summary 计 maintenance_silenced；窗口结束后恢复；其他工作负载/手动静默/测试/重试/重放不受影响；契约与 OpsView 提示可见 | 本文件 §2.15；`scripts/test-runtime-v16.mjs`；`test-wanxing-console.mjs`；`OpsView` 告警面板维护静默提示；生产实测见 change tasks |

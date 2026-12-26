@@ -1736,6 +1736,17 @@ export function createObserver({
     });
   });
 
+  // v16: adjust the weight of the active rollout online (no restart, immediate routing effect).
+  app.post("/api/fleet/v1/workloads/:id/rollout/weight", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.adjustRolloutWeight(req.params.id, req.body, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: req.params.id, changed: result.changed,
+      rollout: result.rollout, workload: result.workload,
+    });
+  });
+
   app.post("/api/fleet/v1/workloads/:id/rollout/promote", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const reason = req.body && typeof req.body.reason === "string" ? req.body.reason : null;

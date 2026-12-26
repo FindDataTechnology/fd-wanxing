@@ -1518,3 +1518,34 @@ test("runtime plane v15: OpsView exposes workload maintenance window controls, k
     assert.ok(src.includes(needle), `OpsView.jsx should contain v15 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v16: rollout weight adjust + webhook workload filter + maintenance silence hint ──
+test("runtime plane v16: OpsView exposes rollout weight adjust form, webhook workload_ids inputs/summary and maintenance auto-silence hint", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-rollout-weight-form-",
+    "workload-rollout-weight-adjust-",
+    "workload-rollout-weight-reason-",
+    "workload-rollout-weight-save-",
+    "adjustWorkloadRolloutWeight",
+    "/rollout/weight",
+    "rollout_weight_changed",
+    "调整权重",
+    "即时生效",
+    "alert-webhook-workloads",
+    "alert-webhook-edit-workloads-",
+    "alert-webhook-workloads-summary-",
+    "parseWorkloadFilterInput",
+    "WORKLOAD_FILTER_ID_RE",
+    "workload_ids",
+    "工作负载过滤",
+    "限定负载",
+    "负载范围：全部",
+    "alert-maintenance-silence-hint",
+    "maintenance_silenced",
+    "维护窗口内的工作负载会自动静默",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v16 marker: ${needle}`);
+  }
+});
