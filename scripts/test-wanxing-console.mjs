@@ -2013,6 +2013,6 @@ test("runtime plane v13: console gate forwards alert webhook dead-letter batch r
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));
     packsSrv.closeAllConnections?.();
-    await new Promise((res) => srv.close(res));
+    await new Promise((res) => packsSrv.close(res));
   }
 });
