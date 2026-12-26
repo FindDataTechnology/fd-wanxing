@@ -1063,19 +1063,184 @@ export function createAlertNotifier({
     };
   }
 
-  function deliveries({ limit = 50, webhookId = null } = {}) {
-    const n = Math.max(1, Math.min(Number(limit) || 50, 500));
-    const wid = webhookId ? String(webhookId).trim() : null;
-    const t = now();
-    const rows = store.runtimeAlertDeliveries({ limit: n, webhookId: wid }).map((r) => deliveryView(r, t));
+  // Runtime plane v21: alert delivery observability. Lists accept explicit
+  // webhook/event/state/time filters, stats aggregate a bounded trailing
+  // window, and export writes the same filtered rows as spreadsheet-safe CSV.
+  function alertDeliveryParseTime(value) {
+    if (value === undefined || value === null || value === "") return null;
+    const s = String(value).trim();
+    const n = Number(s);
+    if (Number.isFinite(n)) return Math.trunc(n);
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+
+  function alertDeliveryCsvCell(value) {
+    let text = value == null ? "" : String(value);
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function parseAlertDeliveryFilters(query = {}) {
+    const errors = [];
+    const webhookRaw = query.webhook_id ?? query.webhookId;
+    const webhookId = webhookRaw == null || String(webhookRaw).trim() === "" ? null : String(webhookRaw).trim();
+    if (webhookId && webhookId.length > 100) errors.push("webhook_id must be <=100 characters");
+    const eventRaw = query.event;
+    const event = eventRaw == null || String(eventRaw).trim() === "" ? null : String(eventRaw).trim();
+    if (event && !ALERT_WEBHOOK_EVENTS.includes(event) && event !== "test") {
+      errors.push(`event must be one of ${[...ALERT_WEBHOOK_EVENTS, "test"].join(", ")}`);
+    }
+    const stateRaw = query.state;
+    const state = stateRaw == null || String(stateRaw).trim() === "" ? null : String(stateRaw).trim();
+    if (state && !ALERT_DELIVERY_STATES.includes(state)) {
+      errors.push(`state must be one of ${ALERT_DELIVERY_STATES.join(", ")}`);
+    }
+    const since = alertDeliveryParseTime(query.since);
+    const until = alertDeliveryParseTime(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      errors.push("since/until must be epoch milliseconds or an ISO-8601 timestamp");
+    } else if (since != null && until != null && since > until) {
+      errors.push("since must be <= until");
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", errors[0], { details: errors }) };
+    }
+    return { ok: true, value: { webhookId, event, state, since, until } };
+  }
+
+  function deliveryStateSummary(rows) {
     const summary = { total: rows.length, delivered: 0, retrying: 0, dead_letter: 0, superseded: 0 };
     for (const d of rows) summary[d.state] = (summary[d.state] ?? 0) + 1;
-    return { generated_at: t, summary, deliveries: rows };
+    return summary;
+  }
+
+  function deliveryRate(delivered, total) {
+    return total > 0 ? Number((delivered / total).toFixed(4)) : 0;
+  }
+
+  function deliveries(query = {}) {
+    const rawLimit = query.limit;
+    const n = Math.max(1, Math.min(Number(rawLimit) || 50, 500));
+    const parsed = parseAlertDeliveryFilters(query);
+    if (!parsed.ok) return parsed;
+    const { webhookId, event, state, since, until } = parsed.value;
+    const t = now();
+    // State is derived in deliveryView (status + retry_state), so a state
+    // filter scans matching rows then slices; other queries stay limit-pushed.
+    const matched = store.runtimeAlertDeliveriesQuery({
+      webhookId, event, since, until, limit: state ? null : n,
+    }).map((r) => deliveryView(r, t));
+    const filtered = state ? matched.filter((d) => d.state === state) : matched;
+    const rows = filtered.slice(0, n);
+    const summary = deliveryStateSummary(rows);
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        summary,
+        filters: { webhook_id: webhookId, event, state, since, until, limit: n },
+        deliveries: rows,
+      },
+    };
+  }
+
+  function deliveryStats(query = {}) {
+    const rawHours = query.window_hours === undefined || query.window_hours === "" ? "24" : String(query.window_hours).trim();
+    if (!/^\d+$/.test(rawHours)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer between 1 and 720") };
+    }
+    const windowHours = Number(rawHours);
+    if (windowHours < 1 || windowHours > 720) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer between 1 and 720") };
+    }
+    const parsed = parseAlertDeliveryFilters({ webhook_id: query.webhook_id });
+    if (!parsed.ok) return parsed;
+    const webhookId = parsed.value.webhookId;
+    const t = now();
+    const since = t - windowHours * 3_600_000;
+    const rows = store.runtimeAlertDeliveriesQuery({ webhookId, since, until: t }).map((r) => deliveryView(r, t));
+    const summary = deliveryStateSummary(rows);
+    summary.delivery_rate = deliveryRate(summary.delivered, summary.total);
+
+    const group = (keyOf, decorate) => {
+      const map = new Map();
+      for (const d of rows) {
+        const key = keyOf(d);
+        if (!map.has(key)) {
+          map.set(key, { ...decorate(key, d), total: 0, delivered: 0, retrying: 0, dead_letter: 0, superseded: 0 });
+        }
+        const g = map.get(key);
+        g.total += 1;
+        g[d.state] = (g[d.state] ?? 0) + 1;
+      }
+      for (const g of map.values()) g.delivery_rate = deliveryRate(g.delivered, g.total);
+      return map;
+    };
+
+    const eventMap = group((d) => d.event, (key) => ({ event: key }));
+    const byEvent = [...eventMap.values()].sort((a, b) => b.total - a.total || a.event.localeCompare(b.event));
+    const webhookLabels = new Map(store.runtimeAlertWebhookList().map((w) => [w.id, w.label]));
+    const webhookMap = group((d) => d.webhook_id, (key) => ({ webhook_id: key, label: webhookLabels.get(key) ?? null }));
+    const byWebhook = [...webhookMap.values()].sort((a, b) => b.total - a.total || a.webhook_id.localeCompare(b.webhook_id));
+
+    return {
+      ok: true, status: 200,
+      body: {
+        contract: "wanxing-runtime.v1",
+        generated_at: t,
+        window_hours: windowHours,
+        window: { since, until: t },
+        filters: { webhook_id: webhookId },
+        summary,
+        by_event_total: byEvent.length,
+        by_event: byEvent.slice(0, 20),
+        by_webhook_total: byWebhook.length,
+        by_webhook: byWebhook.slice(0, 20),
+      },
+    };
+  }
+
+  function exportDeliveriesCsv(query = {}) {
+    const parsed = parseAlertDeliveryFilters(query);
+    if (!parsed.ok) return parsed;
+    const { webhookId, event, state, since, until } = parsed.value;
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 1000;
+    const t = now();
+    const all = store.runtimeAlertDeliveriesQuery({ webhookId, event, since, until }).map((r) => deliveryView(r, t));
+    const filtered = state ? all.filter((d) => d.state === state) : all;
+    const rows = filtered.slice(0, limit);
+    const iso = (ms) => (ms == null ? "" : new Date(Number(ms)).toISOString());
+    const header = [
+      "id", "webhook_id", "event", "alert_key", "level", "state", "status",
+      "http_status", "error", "attempted_at", "duration_ms", "attempt_number",
+      "max_attempts", "retry_state", "next_attempt_at", "dead_lettered_at",
+      "replay_of", "job_id",
+    ];
+    const lines = [header.join(",")];
+    for (const d of rows) {
+      lines.push([
+        d.id, d.webhook_id, d.event, d.alert_key, d.level, d.state, d.status,
+        d.http_status, d.error, iso(d.attempted_at), d.duration_ms, d.attempt_number,
+        d.max_attempts, d.retry_state, iso(d.next_attempt_at), iso(d.dead_lettered_at),
+        d.replay_of, d.job_id,
+      ].map(alertDeliveryCsvCell).join(","));
+    }
+    return {
+      ok: true, status: 200,
+      csv: `\ufeff${lines.join("\r\n")}\r\n`,
+      filename: `wanxing-alert-deliveries-${t}.csv`,
+      total: filtered.length,
+      shown: rows.length,
+      limit,
+      filters: { webhook_id: webhookId, event, state, since, until, limit },
+    };
   }
 
   return {
     listWebhooks, createWebhook, updateWebhook, rotateWebhookSecret, removeWebhook, dispatchAll, sendTest,
-    replayDelivery, replayDeadLetters, deliveries,
+    replayDelivery, replayDeadLetters, deliveries, deliveryStats, exportDeliveriesCsv,
     collectAlerts, listSilences, createSilence, cancelSilence,
   };
 }

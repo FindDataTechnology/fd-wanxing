@@ -1704,3 +1704,40 @@ test("runtime plane v20: OpsView exposes stale lease summary, expiring key warni
     assert.ok(src.includes(needle), `OpsView.jsx should contain v20 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v21: alert delivery filters + health stats + CSV export ──
+test("runtime plane v21: OpsView exposes alert delivery filters, 24h health stats summary and CSV export control", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "alert-delivery-observability",
+    "alert-delivery-filter-event",
+    "alert-delivery-filter-state",
+    "alert-delivery-filter-webhook",
+    "alert-delivery-refresh",
+    "alert-delivery-export",
+    "alert-delivery-export-error",
+    "alert-delivery-stats-summary",
+    "alert-delivery-stats-events",
+    "alert-delivery-stats-webhooks",
+    "alert-deliveries-empty",
+    "alertDeliveryStats",
+    "alertDeliveryFilter",
+    "alertDeliveryExportBusy",
+    "alertDeliveryExportErr",
+    "fetchAlertDeliveries",
+    "reloadAlertDeliveries",
+    "applyAlertDeliveryFilter",
+    "exportAlertDeliveriesCsv",
+    "/api/fleet/v1/alert-deliveries/stats",
+    "/api/wanxing/v1/console/alert-deliveries/export",
+    "window_hours: \"24\"",
+    "delivery_rate",
+    "by_event",
+    "by_webhook",
+    "导出投递 CSV",
+    "投递观测",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v21 marker: ${needle}`);
+  }
+});

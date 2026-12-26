@@ -1441,7 +1441,31 @@ export function createObserver({
 
   app.get("/api/fleet/v1/alert-deliveries", capGate("alert_webhooks"), (req, res) => {
     if (!requireToken(req, res)) return;
-    res.json(alertNotifier.deliveries({ limit: req.query?.limit, webhookId: req.query?.webhook_id }));
+    const result = alertNotifier.deliveries(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  // Runtime plane v21: delivery health aggregation over a trailing window.
+  app.get("/api/fleet/v1/alert-deliveries/stats", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.deliveryStats(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  // Runtime plane v21: filtered CSV export with BOM, RFC4180 quoting,
+  // spreadsheet formula protection, and total/shown/limit headers.
+  app.get("/api/fleet/v1/alert-deliveries/export", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.exportDeliveriesCsv(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.set("X-Wanxing-Alert-Deliveries-Total", String(result.total));
+    res.set("X-Wanxing-Alert-Deliveries-Shown", String(result.shown));
+    res.set("X-Wanxing-Alert-Deliveries-Limit", String(result.limit));
+    res.send(result.csv);
   });
 
   // v12: manual replay of a dead-letter/failed delivery (delivered or still

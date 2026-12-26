@@ -179,6 +179,11 @@ export function OpsView() {
   const [tenantQuotaMsg, setTenantQuotaMsg] = useState("");
   const [alertWebhooks, setAlertWebhooks] = useState([]);
   const [alertDeliveries, setAlertDeliveries] = useState([]);
+  // Runtime plane v21: alert delivery health summary, filters and CSV export.
+  const [alertDeliveryStats, setAlertDeliveryStats] = useState(null);
+  const [alertDeliveryFilter, setAlertDeliveryFilter] = useState({ event: "", state: "", webhook_id: "" });
+  const [alertDeliveryExportBusy, setAlertDeliveryExportBusy] = useState(false);
+  const [alertDeliveryExportErr, setAlertDeliveryExportErr] = useState("");
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
@@ -680,26 +685,94 @@ export function OpsView() {
   // Runtime plane v9: alert webhooks + delivery log, global audit feed, tenant
   // quota editing and managed-infra removal. Every write goes through the
   // console gate; the observer stays the single validator.
+  // Runtime plane v21: alert delivery list + 24h health statistics, sharing the
+  // same webhook/event/state filters. Stats only consumes webhook_id.
+  const alertDeliverySearch = (f) => {
+    const q = new URLSearchParams();
+    if (f?.webhook_id) q.set("webhook_id", f.webhook_id);
+    if (f?.event) q.set("event", f.event);
+    if (f?.state) q.set("state", f.state);
+    return q.toString();
+  };
+  const fetchAlertDeliveries = async (f = alertDeliveryFilter) => {
+    const listQ = alertDeliverySearch(f);
+    const statsQ = new URLSearchParams({ window_hours: "24" });
+    if (f?.webhook_id) statsQ.set("webhook_id", f.webhook_id);
+    const [dr, str] = await Promise.all([
+      authFetch(`/api/fleet/v1/alert-deliveries?limit=20${listQ ? `&${listQ}` : ""}`),
+      authFetch(`/api/fleet/v1/alert-deliveries/stats?${statsQ.toString()}`),
+    ]);
+    const out = {};
+    if (dr.ok) {
+      const d = await dr.json().catch(() => null);
+      if (d) out.deliveries = Array.isArray(d.deliveries) ? d.deliveries : [];
+    }
+    if (str.ok) {
+      const d = await str.json().catch(() => null);
+      if (d) out.stats = d;
+    }
+    return out;
+  };
+  const reloadAlertDeliveries = async (nextFilter = alertDeliveryFilter) => {
+    try {
+      const read = await fetchAlertDeliveries(nextFilter);
+      if (read.deliveries) setAlertDeliveries(read.deliveries);
+      if (read.stats) setAlertDeliveryStats(read.stats);
+    } catch { /* quiet: keep last readout */ }
+  };
+  const applyAlertDeliveryFilter = async (patch) => {
+    const next = { ...alertDeliveryFilter, ...patch };
+    setAlertDeliveryFilter(next);
+    await reloadAlertDeliveries(next);
+  };
   const loadAlertWebhooks = async () => {
     try {
-      const [wr, dr, sr] = await Promise.all([
+      const [wr, sr, deliveryRead] = await Promise.all([
         authFetch("/api/fleet/v1/alert-webhooks"),
-        authFetch("/api/fleet/v1/alert-deliveries?limit=20"),
         authFetch("/api/fleet/v1/alert-silences"),
+        fetchAlertDeliveries(alertDeliveryFilter),
       ]);
       if (wr.ok) {
         const d = await wr.json().catch(() => null);
         if (d) setAlertWebhooks(Array.isArray(d.webhooks) ? d.webhooks : []);
       }
-      if (dr.ok) {
-        const d = await dr.json().catch(() => null);
-        if (d) setAlertDeliveries(Array.isArray(d.deliveries) ? d.deliveries : []);
-      }
+      if (deliveryRead.deliveries) setAlertDeliveries(deliveryRead.deliveries);
+      if (deliveryRead.stats) setAlertDeliveryStats(deliveryRead.stats);
       if (sr.ok) {
         const d = await sr.json().catch(() => null);
         if (d) setAlertSilences(Array.isArray(d.silences) ? d.silences : []);
       }
     } catch { /* quiet: keep last readout */ }
+  };
+  const exportAlertDeliveriesCsv = async () => {
+    setAlertDeliveryExportBusy(true);
+    setAlertDeliveryExportErr("");
+    try {
+      const q = alertDeliverySearch(alertDeliveryFilter);
+      const r = await authFetch(`/api/wanxing/v1/console/alert-deliveries/export?limit=5000${q ? `&${q}` : ""}`);
+      if (!r.ok) {
+        const d = await r.json().catch(() => null);
+        throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      }
+      const blob = await r.blob();
+      const cd = r.headers?.get?.("content-disposition") || "";
+      const match = /filename="?([^";]+)"?/.exec(cd);
+      const filename = match ? match[1] : "wanxing-alert-deliveries.csv";
+      if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      setAlertDeliveryExportErr(String(err?.message || err));
+    } finally {
+      setAlertDeliveryExportBusy(false);
+    }
   };
 
   const loadAuditEvents = async () => {
@@ -4697,6 +4770,80 @@ export function OpsView() {
               </div>
             ))}
           </div>
+        )}
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2 space-y-2" data-testid="alert-delivery-observability">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-slate-500">投递观测（24h 健康统计与筛选）</span>
+              <select
+                data-testid="alert-delivery-filter-event"
+                className={wInputCls}
+                value={alertDeliveryFilter.event}
+                onChange={(e) => applyAlertDeliveryFilter({ event: e.target.value })}
+              >
+                <option value="">全部事件</option>
+                {ALERT_EVENT_FIELDS.map(([ev, label]) => <option key={ev} value={ev}>{label}</option>)}
+                <option value="test">测试通知</option>
+              </select>
+              <select
+                data-testid="alert-delivery-filter-state"
+                className={wInputCls}
+                value={alertDeliveryFilter.state}
+                onChange={(e) => applyAlertDeliveryFilter({ state: e.target.value })}
+              >
+                <option value="">全部状态</option>
+                <option value="delivered">送达</option>
+                <option value="retrying">重试中</option>
+                <option value="dead_letter">死信</option>
+                <option value="superseded">历史尝试</option>
+              </select>
+              <select
+                data-testid="alert-delivery-filter-webhook"
+                className={wInputCls}
+                value={alertDeliveryFilter.webhook_id}
+                onChange={(e) => applyAlertDeliveryFilter({ webhook_id: e.target.value })}
+              >
+                <option value="">全部 Webhook</option>
+                {alertWebhooks.map((w) => <option key={w.id} value={w.id}>{w.label}</option>)}
+              </select>
+              <button
+                type="button"
+                data-testid="alert-delivery-refresh"
+                onClick={() => loadAlertWebhooks()}
+                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+              >刷新投递</button>
+              <button
+                type="button"
+                data-testid="alert-delivery-export"
+                disabled={alertDeliveryExportBusy}
+                onClick={() => exportAlertDeliveriesCsv()}
+                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+              >{alertDeliveryExportBusy ? "导出中…" : "导出投递 CSV"}</button>
+            </div>
+            {alertDeliveryExportErr && (
+              <div data-testid="alert-delivery-export-error" className="text-xs text-rose-600 dark:text-rose-400">导出失败：{alertDeliveryExportErr}</div>
+            )}
+            {alertDeliveryStats && (
+              <div data-testid="alert-delivery-stats-summary" className="text-xs text-slate-600 dark:text-slate-300">
+                {alertDeliveryStats.window_hours ?? 24}h 投递 {alertDeliveryStats.summary?.total ?? 0} · 送达 {alertDeliveryStats.summary?.delivered ?? 0}
+                （{((Number(alertDeliveryStats.summary?.delivery_rate ?? 0)) * 100).toFixed(2)}%） · 重试中 {alertDeliveryStats.summary?.retrying ?? 0}
+                {" "}· 死信 {alertDeliveryStats.summary?.dead_letter ?? 0} · 历史尝试 {alertDeliveryStats.summary?.superseded ?? 0}
+                {alertDeliveryStats.summary?.total ? ` · 共 ${alertDeliveryStats.summary.total} 条` : ""}
+              </div>
+            )}
+            {alertDeliveryStats?.by_event?.length > 0 && (
+              <div data-testid="alert-delivery-stats-events" className="text-[11px] text-slate-500">
+                按事件：{alertDeliveryStats.by_event.slice(0, 4).map((e) => `${ALERT_EVENT_LABEL[e.event] || (e.event === "test" ? "测试通知" : e.event)} ${e.total}（送达 ${e.delivered}）`).join(" · ")}
+              </div>
+            )}
+            {alertDeliveryStats?.by_webhook?.length > 0 && (
+              <div data-testid="alert-delivery-stats-webhooks" className="text-[11px] text-slate-500">
+                按 Webhook：{alertDeliveryStats.by_webhook.slice(0, 3).map((w) => `${w.label || w.webhook_id} ${w.total}（送达 ${w.delivered}）`).join(" · ")}
+              </div>
+            )}
+            <div className="text-[11px] text-slate-400">GET /api/fleet/v1/alert-deliveries?event=&amp;state=&amp;webhook_id= · 统计 /alert-deliveries/stats?window_hours=24 · 导出经控制台 gate</div>
+          </div>
+        {alertDeliveries.length === 0 && (
+          <div data-testid="alert-deliveries-empty" className="text-xs text-slate-400">暂无匹配投递记录（含测试；可清除筛选或点击刷新）。</div>
         )}
         {alertDeliveries.length > 0 && (
           <div className="space-y-1" data-testid="alert-deliveries-list">

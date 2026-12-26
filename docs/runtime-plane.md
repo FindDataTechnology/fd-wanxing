@@ -460,6 +460,24 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 维护窗口自动静默范围同步扩展为 `workload_health / sla_breach / caller_error_rate / lease_stale / caller_key_expiring`，仍计入 `maintenance_silenced` 且不消耗冷却/不落投递；`alertSignals` 的 workload 视图新增 `caller_error_breaches / caller_error_window_* / caller_error_min_calls / caller_error_threshold / expiring_keys / stale_leases`。契约 `alerts` 段与 `contracts/wanxing-runtime.v1.json` 的 `alert_webhooks` 同步。
 - `OpsView` 告警 Webhook 创建/编辑表单新增三个事件勾选（`alert-webhook-event-caller-error-rate`、`alert-webhook-event-lease-stale`、`alert-webhook-event-caller-key-expiring`），告警静默事件下拉同步新增三项；列表/静默行展示中文事件名。
 
+### 2.20 告警投递筛选、健康统计与 CSV 导出（v21）
+
+**告警投递列表筛选（能力 `alert_webhooks`）**
+
+- `GET /api/fleet/v1/alert-deliveries?limit=&webhook_id=&event=&state=&since=&until=`（控制台经既有 `GET /api/fleet/v1/alert-deliveries` 代理同参转发）：原 `webhook_id`/`limit` 保持兼容；新增 `event`（告警事件或 `test`）、`state`（`delivered|retrying|dead_letter|superseded`）、`since`/`until`（epoch 毫秒或 ISO-8601，`since <= until`）。`webhook_id` 最长 100 字符；非法过滤统一 `400 INVALID_QUERY`（`error.details` 列明细）。
+- 排序仍按 `attempted_at desc, id desc`；`state` 依据 `deliveryView` 派生状态过滤后再按 `limit` 截断（默认 50、上限 500）。响应 `{generated_at, summary:{total,delivered,retrying,dead_letter,superseded}, filters:{webhook_id,event,state,since,until,limit}, deliveries}`，`summary` 统计返回行。
+
+**告警投递健康统计（能力 `alert_webhooks`）**
+
+- 新端点 `GET /api/fleet/v1/alert-deliveries/stats?window_hours=1..720&webhook_id=`，同时经控制台 `GET /api/wanxing/v1/console/alert-deliveries/stats` 与 `GET /api/fleet/v1/alert-deliveries/stats` 同参代理。`window_hours` 默认 24，须为 1..720 的整数；非法或 `webhook_id` 超长 → `400 INVALID_QUERY`。
+- 窗口为 `[now - window_hours, now]` 闭区间；按 `deliveryView` 派生状态统计 `summary:{total,delivered,retrying,dead_letter,superseded,delivery_rate}`（`delivery_rate = round4(delivered/total)`，total=0 时为 0）；`by_event` 按事件分组（含总数/状态数/delivery_rate，按 total desc → event asc 取前 20，`by_event_total` 为截断前组数）；`by_webhook` 按 Webhook 分组（附 `label`，已删除 Webhook 为 null；排序 total desc → webhook_id asc 取前 20，`by_webhook_total` 同理）；响应含 `contract / generated_at / window_hours / window / filters / summary / by_event_total / by_event / by_webhook_total / by_webhook`。
+
+**告警投递 CSV 导出（能力 `alert_webhooks`）**
+
+- 新端点 `GET /api/fleet/v1/alert-deliveries/export?webhook_id=&event=&state=&since=&until=&limit=`，控制台经 `GET /api/wanxing/v1/console/alert-deliveries/export` 代理；过滤与校验复用列表规则（非法 400 `INVALID_QUERY` JSON）。`limit` 默认 1000、上限 5000，条件不合法/为 0 时回落默认值；`total` 为截断前匹配总数、`shown` 为导出行数。
+- 固定 18 列：`id, webhook_id, event, alert_key, level, state, status, http_status, error, attempted_at, duration_ms, attempt_number, max_attempts, retry_state, next_attempt_at, dead_lettered_at, replay_of, job_id`；时间为 ISO-8601 或空。UTF-8 BOM + RFC 4180 引号 + 公式注入防护；响应头 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-alert-deliveries-<ms>.csv"`、`X-Wanxing-Alert-Deliveries-Total/Shown/Limit`；控制台代理保留文件名、计数头与 BOM 字节。
+- 契约 `contracts/wanxing-runtime.v1.json` 的 `endpoints` 与 `audit_and_alert_webhooks.alert_webhooks` 新增 `delivery_stats / delivery_export` 并更新 `deliveries`；`OpsView` 告警面板新增 24h 投递健康摘要（`alert-delivery-stats-*`）、事件/状态/Webhook 筛选（`alert-delivery-filter-*`）与「导出投递 CSV」按钮（`alert-delivery-export-*`）。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -548,3 +566,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-caller-key-expiring` | 凭据到期预警：`GET /workloads/:id/keys/expiring?within_hours=1..720`（默认 168）只读列出 168h 内到期的有效凭据（无 secret，含 hours_remaining，按 expires_at 排序），非法 400 INVALID_QUERY、未知 404；online workload 触发 `caller_key_expiring` Webhook；控制台凭据区与 OpsView 展示到期摘要 | 本文件 §2.19；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` `workload-keys-expiring-*`；生产实测见 change tasks |
 | `us-wx-lease-stale-detection` | 租约心跳停滞检测：`GET /leases/stale?threshold_secs=10..3600&workload_id=`（默认 90）只读返回 active 未到期但未心跳超过阈值的租约与 summary；`lease_stale` Webhook 对 online workload 90s 阈值告警；控制台代理同参转发；OpsView 活跃租约面板展示 `runtime-leases-stale` 摘要 | 本文件 §2.19/§3；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` `runtime-leases-stale`；生产实测见 change tasks |
 | `us-wx-caller-error-rate-alert` | 调用方错误率告警：Webhook 新事件 `caller_error_rate`，online workload 最近 1h 内认证调用方（workload-key/platform）调用数 ≥5 且 `(failed+rejected)/total >= 0.5` 时告警，payload 含调用方/凭据、错误率与主错码；支持 workload_ids 过滤、维护窗口自动静默与 OpsView 事件勾选/静默下拉 | 本文件 §2.19；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 事件表单；生产实测见 change tasks |
+| `us-wx-alert-delivery-filter` | 告警投递列表支持 webhook_id/event/state/since/until 过滤：event 含 test，state 为派生状态并在截断 limit 前过滤，since/until 支持 epoch 毫秒或 ISO-8601，非法 400 INVALID_QUERY；返回 filters 与状态汇总；OpsView 提供事件/状态/Webhook 筛选与刷新 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-filter-*`；生产实测见 change tasks |
+| `us-wx-alert-delivery-stats` | 告警投递健康统计：`GET /alert-deliveries/stats?window_hours=1..720&webhook_id=`（默认 24，非法 400）返回 window/summary 含 delivery_rate、by_event 与 by_webhook 前 20（附 label）及截断前组数；控制台两条只读代理均可访问；OpsView 展示 24h 摘要 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-stats-*`；生产实测见 change tasks |
+| `us-wx-alert-delivery-csv-export` | 告警投递可按 webhook_id/event/state/时间窗导出 CSV（默认 1000、上限 5000）：固定 18 列、ISO-8601、UTF-8 BOM、RFC 4180 转义、公式注入防护、文件名与三计数响应头；非法过滤 400 INVALID_QUERY；控制台代理保留头与 BOM，OpsView 可导出 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-export-*`；生产实测见 change tasks |

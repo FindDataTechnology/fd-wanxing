@@ -546,6 +546,28 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/tenant-audit", fleetForward((req) => `/api/fleet/v1/tenant-audit${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
     app.get("/api/fleet/v1/alert-silences", fleetForward((req) => `/api/fleet/v1/alert-silences${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/fleet/v1/alert-deliveries/stats", fleetForward((req) => `/api/fleet/v1/alert-deliveries/stats${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/wanxing/v1/console/alert-deliveries/stats", fleetForward((req) => `/api/fleet/v1/alert-deliveries/stats${new URL(req.originalUrl, "http://local").search}`));
+    // Runtime plane v21: alert delivery CSV export through the console gate;
+    // keep BOM bytes and total/shown/limit headers intact.
+    app.get("/api/wanxing/v1/console/alert-deliveries/export", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/alert-deliveries/export${new URL(req.originalUrl, "http://local").search}`);
+      } catch (e) {
+        const status = Number.isInteger(e?.status) ? e.status : 502;
+        return res.status(status === 503 ? 503 : 502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.status(r.status);
+      res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
+      for (const h of ["content-disposition", "x-wanxing-alert-deliveries-total", "x-wanxing-alert-deliveries-shown", "x-wanxing-alert-deliveries-limit"]) {
+        const v = r.headers.get(h);
+        if (v) res.set(h, v);
+      }
+      return res.send(body);
+    });
     app.get("/api/fleet/v1/alert-deliveries", fleetForward((req) => `/api/fleet/v1/alert-deliveries${new URL(req.originalUrl, "http://local").search}`));
     app.post("/api/wanxing/v1/console/tenants/:tenant/quota", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`, "PUT"));

@@ -1817,6 +1817,39 @@ export function createEventStore({ file, pgUri } = {}) {
       return rows.map(mapAlertDeliveryRow);
     },
 
+    // Runtime plane v21: shared filtered read for delivery list/export/stats.
+    // No new columns: event/webhook/time are pushed into SQL; derived state
+    // filtering happens in the notifier so deliveryView stays the one rule.
+    runtimeAlertDeliveriesQuery({ webhookId = null, event = null, since = null, until = null, limit = null } = {}) {
+      const where = [];
+      const params = [];
+      if (webhookId) {
+        where.push("webhook_id = ?");
+        params.push(webhookId);
+      }
+      if (event) {
+        where.push("event = ?");
+        params.push(event);
+      }
+      if (since != null) {
+        where.push("attempted_at >= ?");
+        params.push(Number(since));
+      }
+      if (until != null) {
+        where.push("attempted_at <= ?");
+        params.push(Number(until));
+      }
+      let sql = "SELECT * FROM runtime_alert_deliveries";
+      if (where.length) sql += ` WHERE ${where.join(" AND ")}`;
+      sql += " ORDER BY attempted_at DESC, id DESC";
+      const n = limit == null ? null : Math.max(1, Math.floor(Number(limit)));
+      if (Number.isFinite(n) && n != null) {
+        sql += " LIMIT ?";
+        params.push(n);
+      }
+      return db.prepare(sql).all(...params).map(mapAlertDeliveryRow);
+    },
+
     // Runtime plane v13: unreplayed dead letters for a webhook, oldest first.
     // Legacy failed rows (retry_state='done' and status!='delivered') count as
     // dead letters just like deliveryView does; retrying/superseded rows and

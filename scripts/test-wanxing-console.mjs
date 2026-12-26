@@ -648,10 +648,36 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           delivery: { id: "wxad_2", job_id: "wxad_2", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", state: "delivered", attempt_number: 1, max_attempts: 4, replay_of: "wxad_1", http_status: 200, error: null, attempted_at: 2, payload: { id: "wxad_2", replayed_from: "wxad_1" } },
         }), { headers: { "Content-Type": "application/json" } });
       }
+      // v21: alert delivery observability stats + CSV export forwarding.
+      if (url.startsWith("https://obs.internal/api/fleet/v1/alert-deliveries/stats")) {
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1",
+          generated_at: 100,
+          window_hours: 24,
+          window: { since: 100 - 86_400_000, until: 100 },
+          filters: { webhook_id: null },
+          summary: { total: 1, delivered: 1, retrying: 0, dead_letter: 0, superseded: 0, delivery_rate: 1 },
+          by_event_total: 1,
+          by_event: [{ event: "test", total: 1, delivered: 1, retrying: 0, dead_letter: 0, superseded: 0, delivery_rate: 1 }],
+          by_webhook_total: 1,
+          by_webhook: [{ webhook_id: "wxwh_1", label: "oncall", total: 1, delivered: 1, retrying: 0, dead_letter: 0, superseded: 0, delivery_rate: 1 }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/alert-deliveries/export")) {
+        return new Response("\ufeffid,webhook_id,event,alert_key,level,state,status,http_status,error,attempted_at,duration_ms,attempt_number,max_attempts,retry_state,next_attempt_at,dead_lettered_at,replay_of,job_id\r\nwxad_1,wxwh_1,test,test:wxwh_1,info,delivered,delivered,200,,2027-01-01T00:00:00.000Z,5,1,4,delivered,,,,wxad_1\r\n", {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="wanxing-alert-deliveries-1000.csv"',
+            "X-Wanxing-Alert-Deliveries-Total": "1",
+            "X-Wanxing-Alert-Deliveries-Shown": "1",
+            "X-Wanxing-Alert-Deliveries-Limit": "5000",
+          },
+        });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/alert-deliveries")) {
         return new Response(JSON.stringify({
           generated_at: 1,
-          summary: { total: 1, delivered: 1, retrying: 0, dead_letter: 0 },
+          summary: { total: 1, delivered: 1, retrying: 0, dead_letter: 0, superseded: 0 },
           deliveries: [{ id: "wxad_1", webhook_id: "wxwh_1", event: "test", alert_key: "test:wxwh_1", level: "info", status: "delivered", state: "delivered", attempt_number: 1, max_attempts: 4, http_status: 200, error: null, attempted_at: 1, duration_ms: 5 }],
         }), { headers: { "Content-Type": "application/json" } });
       }
@@ -2735,6 +2761,72 @@ test("runtime plane v20: console gate forwards expiring caller keys and stale le
       assert.equal(c.url, "https://obs.internal/api/fleet/v1/leases/stale?threshold_secs=120&workload_id=wx-demo");
       assert.equal(c.method, "GET");
     }
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v21: alert delivery filters/stats/CSV export forwarding ──
+test("runtime plane v21: console gate forwards alert delivery filters, stats and CSV export with query preservation and BOM", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const p of [
+      "/api/wanxing/v1/console/alert-deliveries/stats?window_hours=24&webhook_id=wxwh_1",
+      "/api/fleet/v1/alert-deliveries/stats?window_hours=24&webhook_id=wxwh_1",
+      "/api/wanxing/v1/console/alert-deliveries/export?event=test&state=delivered&limit=5000",
+      "/api/fleet/v1/alert-deliveries?event=test&state=dead_letter&since=1&until=2&limit=1",
+    ]) {
+      assert.equal((await fetch(`${base}${p}`)).status, 401, `GET ${p} requires console gate`);
+    }
+
+    for (const p of [
+      "/api/wanxing/v1/console/alert-deliveries/stats?window_hours=24&webhook_id=wxwh_1",
+      "/api/fleet/v1/alert-deliveries/stats?window_hours=24&webhook_id=wxwh_1",
+    ]) {
+      const r = await fetch(`${base}${p}`, { headers: H });
+      assert.equal(r.status, 200, await r.clone().text());
+      const j = await r.json();
+      assert.equal(j.contract, "wanxing-runtime.v1");
+      assert.equal(j.window_hours, 24);
+      assert.equal(j.summary.delivery_rate, 1);
+      assert.equal(j.by_event[0].event, "test");
+      assert.equal(j.by_webhook[0].webhook_id, "wxwh_1");
+      const c = obsCalls.at(-1);
+      assert.equal(c.url, "https://obs.internal/api/fleet/v1/alert-deliveries/stats?window_hours=24&webhook_id=wxwh_1");
+      assert.equal(c.method, "GET");
+    }
+
+    const filtered = await fetch(`${base}/api/fleet/v1/alert-deliveries?event=test&state=dead_letter&since=1&until=2&limit=1`, { headers: H });
+    assert.equal(filtered.status, 200, await filtered.clone().text());
+    const fj = await filtered.json();
+    assert.equal(fj.summary.superseded, 0);
+    assert.equal(fj.deliveries[0].state, "delivered");
+    const fc = obsCalls.at(-1);
+    assert.equal(fc.url, "https://obs.internal/api/fleet/v1/alert-deliveries?event=test&state=dead_letter&since=1&until=2&limit=1");
+    assert.equal(fc.method, "GET");
+
+    const exp = await fetch(`${base}/api/wanxing/v1/console/alert-deliveries/export?event=test&state=delivered&limit=5000`, { headers: H });
+    assert.equal(exp.status, 200);
+    assert.match(exp.headers.get("content-type") || "", /^text\/csv;\s*charset=utf-8/i);
+    assert.equal(exp.headers.get("content-disposition"), 'attachment; filename="wanxing-alert-deliveries-1000.csv"');
+    assert.equal(exp.headers.get("x-wanxing-alert-deliveries-total"), "1");
+    assert.equal(exp.headers.get("x-wanxing-alert-deliveries-shown"), "1");
+    assert.equal(exp.headers.get("x-wanxing-alert-deliveries-limit"), "5000");
+    const buf = Buffer.from(await exp.arrayBuffer());
+    assert.deepEqual([...buf.subarray(0, 3)], [0xef, 0xbb, 0xbf], "BOM preserved through console forward");
+    const csvText = buf.subarray(3).toString("utf8");
+    assert.ok(csvText.startsWith("id,webhook_id,event,alert_key,level,state,status,http_status,error,attempted_at,duration_ms,attempt_number,max_attempts,retry_state,next_attempt_at,dead_lettered_at,replay_of,job_id\r\n"));
+    assert.match(csvText, /wxad_1,wxwh_1,test,test:wxwh_1,info,delivered,delivered,200,,2027-01-01T00:00:00\.000Z,5,1,4,delivered,,,,wxad_1/);
+    const ec = obsCalls.at(-1);
+    assert.equal(ec.url, "https://obs.internal/api/fleet/v1/alert-deliveries/export?event=test&state=delivered&limit=5000");
+    assert.equal(ec.method, "GET");
+
+    // Error status must pass through without leaking stale CSV headers.
+    const unauthExport = await fetch(`${base}/api/wanxing/v1/console/alert-deliveries/export`, { headers: { authorization: "Bearer wrong" } });
+    assert.equal(unauthExport.status, 401);
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

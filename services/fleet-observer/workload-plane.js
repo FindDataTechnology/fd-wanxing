@@ -22,7 +22,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
-import { ALERT_WEBHOOK_EVENTS, ALERT_WEBHOOK_DEFAULT_EVENTS, WORKLOAD_HEALTH_ALERT_STATUSES } from "./alert-webhooks.js";
+import { ALERT_WEBHOOK_EVENTS, ALERT_WEBHOOK_DEFAULT_EVENTS, ALERT_DELIVERY_STATES, WORKLOAD_HEALTH_ALERT_STATUSES } from "./alert-webhooks.js";
 
 export const RUNTIME_CONTRACT = "wanxing-runtime.v1";
 
@@ -595,6 +595,24 @@ export function createWorkloadPlane({
           semantics: "per online workload, every active (not revoked, not expired) caller key with expires_at in (now, now+168h] produces a warning; alert_key is caller_key_expiring:<workload_id>:<key_id>:<expires_at>; payload carries scope=caller_key_expiring, key_id, label, key_tenant, expires_at, hours_remaining, alert_window_hours; secrets are never included",
         },
         dispatch_summary: "{generated_at, evaluated, attempted, delivered, failed, skipped, silenced, maintenance_silenced, workload_filtered, retried, retry_delivered, retry_failed, dead_lettered}; evaluated = fresh signals after maintenance + manual silence filtering; silenced = manual alert silences; maintenance_silenced = workload quality signals dropped by active maintenance windows; workload_filtered = per-webhook fresh skips caused by workload_ids",
+        delivery_observability: {
+          list_endpoint: "GET /api/fleet/v1/alert-deliveries",
+          stats_endpoint: "GET /api/fleet/v1/alert-deliveries/stats",
+          console_stats_endpoint: "GET /api/wanxing/v1/console/alert-deliveries/stats",
+          export_endpoint: "GET /api/fleet/v1/alert-deliveries/export",
+          console_export_endpoint: "GET /api/wanxing/v1/console/alert-deliveries/export",
+          filters: { webhook_id_max: 100, events: [...ALERT_WEBHOOK_EVENTS, "test"], states: [...ALERT_DELIVERY_STATES], time: "epoch milliseconds or ISO-8601; since <= until" },
+          limit_default: 50,
+          limit_max: 500,
+          stats_window_hours_range: [1, 720],
+          stats_window_hours_default: 24,
+          stats_top_limit: 20,
+          export_limit_default: 1000,
+          export_limit_max: 5000,
+          export_columns: ["id", "webhook_id", "event", "alert_key", "level", "state", "status", "http_status", "error", "attempted_at", "duration_ms", "attempt_number", "max_attempts", "retry_state", "next_attempt_at", "dead_lettered_at", "replay_of", "job_id"],
+          export_headers: ["X-Wanxing-Alert-Deliveries-Total", "X-Wanxing-Alert-Deliveries-Shown", "X-Wanxing-Alert-Deliveries-Limit"],
+          semantics: "delivery list filters by webhook_id/event/state/since/until (state is derived by deliveryView and applied before limit); stats aggregates [now-window_hours, now] with summary.delivery_rate=(delivered/total) rounded to 4 decimals (0 when empty), by_event and by_webhook sorted total desc then key asc top 20 with pre-truncation totals, removed webhooks label null; export reuses list filters/validation with UTF-8 BOM, RFC4180 quoting, spreadsheet formula protection and ISO-8601 timestamps; invalid filters/window => 400 INVALID_QUERY",
+        },
       },
       rollout: {
         read_endpoint: "GET /api/fleet/v1/workloads/:id/rollout",
