@@ -671,7 +671,10 @@ export function createAlertNotifier({
       return { ok: false, status: 404, error: errorBody("ALERT_WEBHOOK_NOT_FOUND", `alert webhook no longer exists: ${row.webhook_id}`) };
     }
     let original = null;
-    try { original = JSON.parse(raw.payload_json || "null"); } catch { original = null; }
+    if (raw.payload && typeof raw.payload === "object") original = raw.payload;
+    else {
+      try { original = JSON.parse(raw.payload_json || "null"); } catch { original = null; }
+    }
     const originalJob = row.job_id || row.id;
     const t = now();
     const newJobId = `wxad_${ulid()}`;

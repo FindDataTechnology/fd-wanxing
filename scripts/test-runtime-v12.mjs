@@ -307,12 +307,17 @@ test("v12 alert delivery retry: exponential backoff, dead letter, manual replay"
     assert.equal(rdel.payload.id, rdel.id);
     assert.equal(rdel.payload.replayed_from, job1.id);
     assert.equal(rdel.payload.event, "test");
+    assert.equal(rdel.payload.alert.scope, "test");
+    assert.equal(rdel.payload.alert.id, hook.id);
     assert.equal(target.requests.length, reqBefore + 1);
     const replayReq = target.requests.at(-1);
     assert.equal(replayReq.headers["x-wanxing-delivery"], rdel.id);
     assert.equal(replayReq.headers["x-wanxing-attempt"], "1");
     assert.equal(replayReq.headers["x-wanxing-signature"], signAlertPayload(hook.secret, replayReq.raw));
-    assert.equal(JSON.parse(replayReq.raw).replayed_from, job1.id);
+    const replayRaw = JSON.parse(replayReq.raw);
+    assert.equal(replayRaw.replayed_from, job1.id);
+    assert.equal(replayRaw.alert.id, hook.id);
+    assert.equal(replayRaw.alert.scope, "test");
 
     const replayUnknown = await call(h.base, "POST", "/api/fleet/v1/alert-deliveries/wxad_missing/replay", {});
     assert.equal(replayUnknown.status, 404);
