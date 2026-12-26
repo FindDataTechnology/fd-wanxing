@@ -1677,3 +1677,30 @@ test("runtime plane v19: OpsView exposes bulk caller-key revoke form, active-lea
     assert.ok(src.includes(needle), `OpsView.jsx should contain v19 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v20: stale lease detection + expiring keys + new alert events ──
+test("runtime plane v20: OpsView exposes stale lease summary, expiring key warnings and caller-error/stale/expiring alert webhook controls", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "runtime-leases-stale",
+    "leaseStale",
+    "/leases/stale",
+    "心跳停滞",
+    "workload-keys-expiring-",
+    "/keys/expiring?within_hours=168",
+    "凭据即将到期",
+    "alert-webhook-event-caller-error-rate",
+    "alert-webhook-event-lease-stale",
+    "alert-webhook-event-caller-key-expiring",
+    "caller_error_rate",
+    "lease_stale",
+    "caller_key_expiring",
+    "调用方错误率",
+    "租约心跳停滞",
+    "ALERT_EVENT_LABEL",
+    "expiringKeys",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v20 marker: ${needle}`);
+  }
+});

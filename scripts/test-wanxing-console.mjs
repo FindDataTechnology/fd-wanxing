@@ -99,6 +99,23 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           changed: true, previous_expires_at: 1000,
         }), { headers: { "Content-Type": "application/json" } });
       }
+      // v20: caller-key expiring warning forwarding.
+      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/expiring")) {
+        return new Response(JSON.stringify({
+          generated_at: 1000, workload_id: "wx-demo", within_hours: 168,
+          window: { since: 1000, until: 1000 + 168 * 3600000 },
+          count: 1,
+          keys: [{ key_id: "wkey_1", workload_id: "wx-demo", label: "soon", key_prefix: "wxk_a", active: true, expires_at: 1000 + 7200000, hours_remaining: 2 }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      // v20: stale lease detection forwarding.
+      if (url.startsWith("https://obs.internal/api/fleet/v1/leases/stale")) {
+        return new Response(JSON.stringify({
+          generated_at: 1000, threshold_secs: 120, filters: { workload_id: "wx-demo" },
+          summary: { active_total: 2, stale: 1, threshold_secs: 120 },
+          leases: [{ lease_id: "ls_stale", workload_id: "wx-demo", tenant: "tenant-a", holder: "zombie", status: "active", heartbeat_at: 1, expires_at: 500000, heartbeat_age_ms: 999000, expires_in_ms: 499000, stale: true }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       // v19: invocation caller/error stats forwarding.
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/stats")) {
         return new Response(JSON.stringify({
@@ -2667,6 +2684,56 @@ test("runtime plane v19: console gate forwards bulk key revoke, lease extend and
       const sc = obsCalls.at(-1);
       assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a");
       assert.equal(sc.method, "GET");
+    }
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v20: expiring keys + stale leases forwarding ──
+test("runtime plane v20: console gate forwards expiring caller keys and stale lease detection with query preservation", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const p of [
+      "/api/wanxing/v1/console/workloads/wx-demo/keys/expiring?within_hours=48",
+      "/api/fleet/v1/workloads/wx-demo/keys/expiring?within_hours=48",
+      "/api/wanxing/v1/console/leases/stale?threshold_secs=120&workload_id=wx-demo",
+      "/api/fleet/v1/leases/stale?threshold_secs=120&workload_id=wx-demo",
+    ]) {
+      assert.equal((await fetch(`${base}${p}`)).status, 401, `GET ${p} requires console gate`);
+    }
+    for (const p of [
+      "/api/wanxing/v1/console/workloads/wx-demo/keys/expiring?within_hours=48",
+      "/api/fleet/v1/workloads/wx-demo/keys/expiring?within_hours=48",
+    ]) {
+      const r = await fetch(`${base}${p}`, { headers: H });
+      assert.equal(r.status, 200, await r.clone().text());
+      const j = await r.json();
+      assert.equal(j.within_hours, 168);
+      assert.equal(j.count, 1);
+      assert.equal(j.keys[0].key_id, "wkey_1");
+      assert.equal(j.keys[0].hours_remaining, 2);
+      const c = obsCalls.at(-1);
+      assert.equal(c.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/expiring?within_hours=48");
+      assert.equal(c.method, "GET");
+    }
+    for (const p of [
+      "/api/wanxing/v1/console/leases/stale?threshold_secs=120&workload_id=wx-demo",
+      "/api/fleet/v1/leases/stale?threshold_secs=120&workload_id=wx-demo",
+    ]) {
+      const r = await fetch(`${base}${p}`, { headers: H });
+      assert.equal(r.status, 200, await r.clone().text());
+      const j = await r.json();
+      assert.equal(j.threshold_secs, 120);
+      assert.equal(j.summary.stale, 1);
+      assert.equal(j.leases[0].lease_id, "ls_stale");
+      assert.equal(j.leases[0].stale, true);
+      const c = obsCalls.at(-1);
+      assert.equal(c.url, "https://obs.internal/api/fleet/v1/leases/stale?threshold_secs=120&workload_id=wx-demo");
+      assert.equal(c.method, "GET");
     }
   } finally {
     srv.closeAllConnections?.();

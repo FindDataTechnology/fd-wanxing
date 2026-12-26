@@ -77,6 +77,21 @@ export const MAINTENANCE_MIN_DURATION_SECS = 60;
 export const MAINTENANCE_MAX_DURATION_SECS = 604800;
 export const KEY_ROTATE_GRACE_MIN_SECS = 1;
 export const KEY_ROTATE_GRACE_MAX_SECS = 86400;
+// Runtime plane v20: preventive ops insights. Read-only/derived — no schema
+// change. Alert thresholds are fixed and documented in the runtime contract so
+// the alert payload can always be reproduced from the raw workload state.
+export const CALLER_ERROR_ALERT_WINDOW_HOURS = 1;
+export const CALLER_ERROR_ALERT_MIN_CALLS = 5;
+export const CALLER_ERROR_ALERT_THRESHOLD = 0.5;
+export const CALLER_ERROR_ALERT_KINDS = ["workload-key", "platform"];
+export const CALLER_ERROR_ALERT_LIMIT = 20;
+export const KEY_EXPIRING_DEFAULT_HOURS = 168;
+export const KEY_EXPIRING_MIN_HOURS = 1;
+export const KEY_EXPIRING_MAX_HOURS = 720;
+export const CALLER_KEY_EXPIRING_ALERT_HOURS = 168;
+export const LEASE_STALE_DEFAULT_SECS = 90;
+export const LEASE_STALE_MIN_SECS = 10;
+export const LEASE_STALE_MAX_SECS = 3600;
 const BUDGET_EPSILON = 1e-9;
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -554,11 +569,30 @@ export function createWorkloadPlane({
           field: "workload_ids",
           max_items: 50,
           id_rule: "^[a-z0-9][a-z0-9._-]{1,63}$",
-          semantics: "optional sorted unique array of workload ids; omitted/null/[] on create or PATCH clears the filter (= all workloads); when non-empty, fresh alerts are delivered only when the alert carries a workload id in the list (workload_health, sla_breach and workload-scoped budget alerts); tenant-budget and managed-infra alerts carry no workload id and are filtered out (counted as workload_filtered in the dispatch summary); test sends, retries and replays ignore the filter",
+          semantics: "optional sorted unique array of workload ids; omitted/null/[] on create or PATCH clears the filter (= all workloads); when non-empty, fresh alerts are delivered only when the alert carries a workload id in the list (workload_health, sla_breach, caller_error_rate, lease_stale, caller_key_expiring and workload-scoped budget alerts); tenant-budget and managed-infra alerts carry no workload id and are filtered out (counted as workload_filtered in the dispatch summary); test sends, retries and replays ignore the filter",
         },
         maintenance_silence: {
-          events: ["workload_health", "sla_breach"],
-          semantics: "while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health and sla_breach alert events are suppressed without consuming cooldown, delivery or audit; the dispatch summary reports the skipped count as maintenance_silenced; other workloads, manual silences, tests, retries and replays are unaffected",
+          events: ["workload_health", "sla_breach", "caller_error_rate", "lease_stale", "caller_key_expiring"],
+          semantics: "while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health, sla_breach, caller_error_rate, lease_stale and caller_key_expiring alert events are suppressed without consuming cooldown, delivery or audit; the dispatch summary reports the skipped count as maintenance_silenced; other workloads, manual silences, tests, retries and replays are unaffected",
+        },
+        caller_error_rate: {
+          event: "caller_error_rate",
+          window_hours: CALLER_ERROR_ALERT_WINDOW_HOURS,
+          min_calls: CALLER_ERROR_ALERT_MIN_CALLS,
+          threshold: CALLER_ERROR_ALERT_THRESHOLD,
+          caller_kinds: [...CALLER_ERROR_ALERT_KINDS],
+          limit: CALLER_ERROR_ALERT_LIMIT,
+          semantics: "per online workload, caller groups (caller+caller_kind+key_id) with caller_kind in workload-key|platform, total >= 5 invocations in the trailing 1h, and (failed+rejected)/total >= 0.5 produce a warning; alert_key is caller_error_rate:<workload_id>:<caller_kind>:<key_id|caller>; payload carries scope=caller_error_rate, caller/caller_kind/key_id, total/ok/failed/pending/rejected, error_rate, top_error_code/top_error_count, window_hours/window_start/window_end, min_calls/threshold; anonymous and invalid-key rejections are excluded",
+        },
+        lease_stale: {
+          event: "lease_stale",
+          threshold_secs: LEASE_STALE_DEFAULT_SECS,
+          semantics: "per online workload, every active lease with heartbeat_age_ms > 90000 while expires_at > now produces a warning; alert_key is lease_stale:<workload_id>:<lease_id>; payload carries scope=lease_stale, lease_id, holder, lease_tenant, heartbeat_at, heartbeat_age_ms, expires_at, expires_in_ms, threshold_secs",
+        },
+        caller_key_expiring: {
+          event: "caller_key_expiring",
+          alert_window_hours: CALLER_KEY_EXPIRING_ALERT_HOURS,
+          semantics: "per online workload, every active (not revoked, not expired) caller key with expires_at in (now, now+168h] produces a warning; alert_key is caller_key_expiring:<workload_id>:<key_id>:<expires_at>; payload carries scope=caller_key_expiring, key_id, label, key_tenant, expires_at, hours_remaining, alert_window_hours; secrets are never included",
         },
         dispatch_summary: "{generated_at, evaluated, attempted, delivered, failed, skipped, silenced, maintenance_silenced, workload_filtered, retried, retry_delivered, retry_failed, dead_lettered}; evaluated = fresh signals after maintenance + manual silence filtering; silenced = manual alert silences; maintenance_silenced = workload quality signals dropped by active maintenance windows; workload_filtered = per-webhook fresh skips caused by workload_ids",
       },
@@ -589,6 +623,12 @@ export function createWorkloadPlane({
         console_bulk_revoke_endpoint: "POST /api/wanxing/v1/console/workloads/:id/keys/revoke-all",
         bulk_revoke_fields: ["reason", "keep_key_id"],
         bulk_revoke_semantics: "revokes every active (not revoked, not expired) key of one workload except optional keep_key_id; body accepts only optional single-line reason <=200 and optional keep_key_id (key id or null); bad input 400 INVALID_KEY_REQUEST + details; unknown workload 404 WORKLOAD_NOT_FOUND, retired workload 409 WORKLOAD_RETIRED; keep_key_id of another workload/unknown 404 KEY_NOT_FOUND, inactive keep key 409 KEY_NOT_ACTIVE; each revoked key gets revoked_at and its own key_revoked workload audit event tagged [bulk] (actor console via console gate, else service); response {workload_id, changed, revoked_count, key_ids, keys, kept_key_id}; zero active keys returns changed=false without audit",
+        expiring_endpoint: "GET /api/fleet/v1/workloads/:id/keys/expiring",
+        console_expiring_endpoint: "GET /api/wanxing/v1/console/workloads/:id/keys/expiring",
+        expiring_within_hours_range: [KEY_EXPIRING_MIN_HOURS, KEY_EXPIRING_MAX_HOURS],
+        expiring_within_hours_default: KEY_EXPIRING_DEFAULT_HOURS,
+        expiring_alert_hours: CALLER_KEY_EXPIRING_ALERT_HOURS,
+        expiring_semantics: "lists active (not revoked, not expired) caller keys whose expires_at is in (now, now + within_hours*3600s]; within_hours is an integer 1..720, default 168, malformed or out of range -> 400 INVALID_QUERY; unknown workload 404 WORKLOAD_NOT_FOUND; response {generated_at, workload_id, within_hours, window:{since,until}, count, keys} sorted by expires_at asc then key_id asc, each key including hours_remaining rounded to 2 decimals; caller_key_expiring webhook alerts fire for online workloads when a key enters the default 168h window",
       },
       workload_limits: {
         endpoint: "PUT /api/fleet/v1/workloads/:id/limits",
@@ -625,6 +665,12 @@ export function createWorkloadPlane({
         console_extend_endpoint: "POST /api/wanxing/v1/console/leases/:id/extend",
         extend_ttl_range_ms: [ttlMin, ttlMax],
         extend_semantics: "administratively extends an active lease without shortening it: ttl_ms is required integer within the lease TTL range and reason optional single-line <=200; body accepts only these fields, bad input 400 INVALID_LEASE_EXTEND + details, unknown lease 404 LEASE_NOT_FOUND, non-active lease 409 LEASE_NOT_ACTIVE; new expires_at = max(current expires_at, now + ttl_ms); unchanged returns 200 changed=false without audit; a change writes a lease_extended workload audit event (lease, holder, tenant, old/new expires_at, note; actor console via console gate, else service) and returns {lease, changed, previous_expires_at}",
+        stale_endpoint: "GET /api/fleet/v1/leases/stale",
+        console_stale_endpoint: "GET /api/wanxing/v1/console/leases/stale",
+        stale_threshold_range_secs: [LEASE_STALE_MIN_SECS, LEASE_STALE_MAX_SECS],
+        stale_default_threshold_secs: LEASE_STALE_DEFAULT_SECS,
+        stale_alert_threshold_secs: LEASE_STALE_DEFAULT_SECS,
+        stale_semantics: "read-only stale lease detector; sweeps expired leases first, then returns active leases whose heartbeat_at is older than threshold_secs (integer 10..3600, default 90) while expires_at is still in the future; optional workload_id filter; unknown threshold -> 400 INVALID_QUERY; response {generated_at, threshold_secs, filters:{workload_id}, summary:{active_total, stale, threshold_secs}, leases:[lease + heartbeat_age_ms, expires_in_ms, stale:true]} sorted by heartbeat_at asc then lease_id asc; lease_stale webhook alerts fire for online workloads with the default 90s threshold",
       },
       audit_export: {
         endpoint: "GET /api/fleet/v1/audit/export",
@@ -1726,6 +1772,40 @@ export function createWorkloadPlane({
     return {
       ok: true, status: 200,
       body: { workload_id: workloadId, keys: store.runtimeWorkloadKeysList(workloadId).map(keyView) },
+    };
+  }
+
+  // Runtime plane v20: active caller credentials approaching expiry. Read-only
+  // projection over keyView (never returns secrets), sorted by expires_at asc.
+  function listExpiringKeys(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    let withinHours = KEY_EXPIRING_DEFAULT_HOURS;
+    const raw = query?.within_hours;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+      const v = String(raw).trim();
+      if (!/^\d+$/.test(v) || Number(v) < KEY_EXPIRING_MIN_HOURS || Number(v) > KEY_EXPIRING_MAX_HOURS) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `within_hours must be an integer ${KEY_EXPIRING_MIN_HOURS}..${KEY_EXPIRING_MAX_HOURS}`) };
+      }
+      withinHours = Number(v);
+    }
+    const t = now();
+    const until = t + withinHours * 3600_000;
+    const keys = store.runtimeWorkloadKeysList(workloadId)
+      .map(keyView)
+      .filter((k) => k.active && k.expires_at != null && k.expires_at > t && k.expires_at <= until)
+      .map((k) => ({ ...k, hours_remaining: Math.round(((k.expires_at - t) / 3600_000) * 100) / 100 }))
+      .sort((a, b) => a.expires_at - b.expires_at || String(a.key_id).localeCompare(String(b.key_id)));
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        workload_id: workloadId,
+        within_hours: withinHours,
+        window: { since: t, until },
+        count: keys.length,
+        keys,
+      },
     };
   }
 
@@ -3770,6 +3850,53 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v20: stale-heartbeat detector. An active lease whose holder
+  // has stopped heartbeating (heartbeat_at older than threshold_secs) although
+  // the lease itself has not expired yet is suspicious (zombie holder or an
+  // admin-extended lease). Read-only: never mutates or reclaims; operators can
+  // then reclaim/extend explicitly via existing endpoints.
+  function listStaleLeases(query = {}) {
+    let thresholdSecs = LEASE_STALE_DEFAULT_SECS;
+    const raw = query?.threshold_secs;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+      const v = String(raw).trim();
+      if (!/^\d+$/.test(v) || Number(v) < LEASE_STALE_MIN_SECS || Number(v) > LEASE_STALE_MAX_SECS) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `threshold_secs must be an integer ${LEASE_STALE_MIN_SECS}..${LEASE_STALE_MAX_SECS}`) };
+      }
+      thresholdSecs = Number(v);
+    }
+    const workloadId = query?.workload_id != null && String(query.workload_id).trim() !== ""
+      ? String(query.workload_id).trim() : null;
+    const t = now();
+    store.runtimeLeaseSweepExpired(t);
+    const active = store.runtimeLeaseList({ status: "active", workloadId, limit: 1000 });
+    const cutoff = thresholdSecs * 1000;
+    const stale = [];
+    for (const l of active) {
+      const hb = l.heartbeat_at == null ? l.created_at : Number(l.heartbeat_at);
+      const age = Math.max(0, t - Number(hb));
+      if (age <= cutoff) continue;
+      stale.push({
+        ...l,
+        heartbeat_age_ms: age,
+        expires_in_ms: Math.max(0, Number(l.expires_at) - t),
+        stale: true,
+      });
+    }
+    stale.sort((a, b) => Number(a.heartbeat_at) - Number(b.heartbeat_at) || String(a.lease_id).localeCompare(String(b.lease_id)));
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        contract: RUNTIME_CONTRACT,
+        threshold_secs: thresholdSecs,
+        filters: { workload_id: workloadId },
+        summary: { active_total: active.length, stale: stale.length, threshold_secs: thresholdSecs },
+        leases: stale,
+      },
+    };
+  }
+
   // Invocation trace: every entry call recorded with who / when / status /
   // latency / priced cost. Unknown pricing stays null (never $0, never guessed).
   // Runtime plane v9: one audit read across every workload's lifecycle events
@@ -4673,10 +4800,59 @@ export function createWorkloadPlane({
   // board reads (no inferred health, no fabricated availability when calls=0).
   function alertSignals() {
     const t = now();
+    // v20: precompute active leases once so a stalled heartbeat is visible per
+    // online workload without N+1 lease queries.
+    const activeLeases = store.runtimeLeaseList({ status: "active", limit: 1000 });
+    const staleByWorkload = new Map();
+    for (const l of activeLeases) {
+      const hb = l.heartbeat_at == null ? l.created_at : Number(l.heartbeat_at);
+      const age = Math.max(0, t - Number(hb));
+      if (age <= LEASE_STALE_DEFAULT_SECS * 1000) continue;
+      const arr = staleByWorkload.get(l.workload_id) ?? [];
+      arr.push({
+        lease_id: l.lease_id, holder: l.holder ?? "", tenant: l.tenant ?? "",
+        heartbeat_at: Number(hb), heartbeat_age_ms: age,
+        expires_at: Number(l.expires_at), expires_in_ms: Math.max(0, Number(l.expires_at) - t),
+        threshold_secs: LEASE_STALE_DEFAULT_SECS,
+      });
+      staleByWorkload.set(l.workload_id, arr);
+    }
+    const callerSince = t - CALLER_ERROR_ALERT_WINDOW_HOURS * 3600_000;
+    const expiringUntil = t + CALLER_KEY_EXPIRING_ALERT_HOURS * 3600_000;
     const workloads = store.runtimeWorkloadList()
       .filter((r) => r.status === "online")
       .map((r) => {
         const maintenance = store.runtimeWorkloadMaintenanceActive(r.id, t);
+        // v20: caller error-rate breaches over the trailing 1h window.
+        const callerErrorBreaches = store.runtimeInvocationCallerStats(r.id, { since: callerSince, until: t })
+          .filter((c) => CALLER_ERROR_ALERT_KINDS.includes(c.caller_kind) && c.total >= CALLER_ERROR_ALERT_MIN_CALLS)
+          .map((c) => {
+            const errors = c.failed + c.rejected;
+            return {
+              caller: c.caller, caller_kind: c.caller_kind, key_id: c.key_id,
+              total: c.total, ok: c.ok, failed: c.failed, pending: c.pending, rejected: c.rejected,
+              error_rate: c.total > 0 ? Math.round((errors / c.total) * 10000) / 10000 : 0,
+              top_error_code: c.top_error_code, top_error_count: c.top_error_count,
+              last_call_at: c.last_call_at,
+            };
+          })
+          .filter((c) => c.error_rate >= CALLER_ERROR_ALERT_THRESHOLD)
+          .sort((a, b) => b.total - a.total
+            || String(a.caller ?? "").localeCompare(String(b.caller ?? ""))
+            || String(a.key_id ?? "").localeCompare(String(b.key_id ?? "")))
+          .slice(0, CALLER_ERROR_ALERT_LIMIT);
+        // v20: active keys approaching expiry within the default 168h window.
+        const expiringKeys = store.runtimeWorkloadKeysList(r.id)
+          .map(keyView)
+          .filter((k) => k.active && k.expires_at != null && k.expires_at > t && k.expires_at <= expiringUntil)
+          .map((k) => ({
+            key_id: k.key_id, label: k.label, tenant: k.tenant, expires_at: k.expires_at,
+            hours_remaining: Math.round(((k.expires_at - t) / 3600_000) * 100) / 100,
+            alert_window_hours: CALLER_KEY_EXPIRING_ALERT_HOURS,
+          }))
+          .sort((a, b) => a.expires_at - b.expires_at || String(a.key_id).localeCompare(String(b.key_id)));
+        const staleLeases = (staleByWorkload.get(r.id) ?? [])
+          .sort((a, b) => a.heartbeat_at - b.heartbeat_at || String(a.lease_id).localeCompare(String(b.lease_id)));
         return {
           id: r.id,
           display_name: r.display_name,
@@ -4686,6 +4862,14 @@ export function createWorkloadPlane({
           health: { status: r.health_status, reason: r.health_reason ?? null, probed_at: r.health_probed_at ?? null },
           sla_target: r.sla_target,
           sla_window: slaWindowOf(r, t, 24),
+          caller_error_breaches: callerErrorBreaches,
+          caller_error_window_hours: CALLER_ERROR_ALERT_WINDOW_HOURS,
+          caller_error_window_start: callerSince,
+          caller_error_window_end: t,
+          caller_error_min_calls: CALLER_ERROR_ALERT_MIN_CALLS,
+          caller_error_threshold: CALLER_ERROR_ALERT_THRESHOLD,
+          expiring_keys: expiringKeys,
+          stale_leases: staleLeases,
           maintenance_active: Boolean(maintenance),
           maintenance_id: maintenance?.id ?? null,
           maintenance_ends_at: maintenance ? Number(maintenance.ends_at) : null,
@@ -4726,6 +4910,7 @@ export function createWorkloadPlane({
     abortRollout,
     evaluateRollout,
     listKeys,
+    listExpiringKeys,
     createKey,
     revokeKey,
     bulkRevokeKeys,
@@ -4756,6 +4941,7 @@ export function createWorkloadPlane({
     bulkReclaimLeases,
     extendLease,
     listLeases,
+    listStaleLeases,
     listAuditEvents,
     exportAuditEvents,
     listTenantAuditEvents,

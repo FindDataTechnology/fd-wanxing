@@ -132,7 +132,11 @@
     "lease_reclaim": "POST /api/fleet/v1/leases/:id/reclaim {reason? <=200 single-line}",
     "console_lease_reclaim": "POST /api/wanxing/v1/console/leases/:id/reclaim (console gate)",
     "audit_export": "GET /api/fleet/v1/audit/export?workload_id=&action=&since=&until=&limit= (default 1000, max 5000)",
-    "console_audit_export": "GET /api/wanxing/v1/console/audit/export (console gate; text/csv attachment)"
+    "console_audit_export": "GET /api/wanxing/v1/console/audit/export (console gate; text/csv attachment)",
+    "keys_expiring": "GET /api/fleet/v1/workloads/:id/keys/expiring?within_hours=1..720 (default 168)",
+    "console_keys_expiring": "GET /api/wanxing/v1/console/workloads/:id/keys/expiring?within_hours=1..720 (default 168)",
+    "leases_stale": "GET /api/fleet/v1/leases/stale?threshold_secs=10..3600&workload_id= (default 90)",
+    "console_leases_stale": "GET /api/wanxing/v1/console/leases/stale?threshold_secs=10..3600&workload_id= (default 90)"
   },
   "declaration": {
     "required": [
@@ -498,6 +502,12 @@
         "body": "optional {reason?: single-line <=200, keep_key_id?: non-empty key id <=100 | null}; unknown fields -> 400 INVALID_KEY_REQUEST with details",
         "semantics": "revokes every active (not revoked, not expired) caller key of one workload except keep_key_id; active keys are processed oldest first and each gets its own key_revoked audit event tagged [bulk] with actor console (via console gate) or service; already revoked/expired keys are untouched; response 200 {workload_id, changed, revoked_count, key_ids, keys, kept_key_id}; no active key left -> 200 changed=false without audit",
         "errors": "unknown workload -> 404 WORKLOAD_NOT_FOUND; retired workload -> 409 WORKLOAD_RETIRED; keep_key_id unknown or of another workload -> 404 KEY_NOT_FOUND; keep_key_id revoked or expired -> 409 KEY_NOT_ACTIVE with key_id/workload_id/status; malformed body -> 400 INVALID_KEY_REQUEST"
+      },
+      "expiring": {
+        "endpoint": "GET /api/fleet/v1/workloads/:id/keys/expiring",
+        "console_endpoint": "GET /api/wanxing/v1/console/workloads/:id/keys/expiring",
+        "query": "within_hours integer 1..720, default 168; malformed/out of range -> 400 INVALID_QUERY; unknown workload -> 404 WORKLOAD_NOT_FOUND",
+        "semantics": "lists active (not revoked, not expired) caller keys with expires_at in (now, now + within_hours*3600s]; response {generated_at, workload_id, within_hours, window:{since,until}, count, keys}; keys are key views (no secret) plus hours_remaining rounded to 2 decimals, sorted expires_at asc then key_id asc; retired workloads are readable; online workloads also emit caller_key_expiring webhook alerts for keys inside the default 168h window"
       }
     },
     "caller_kinds": [
@@ -719,7 +729,7 @@
     },
     "alert_webhooks": {
       "capability": "alert_webhooks (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on all webhook/delivery routes; the 60s dispatch timer skips)",
-      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"], workload_ids?: [workload id...], cooldown_secs?, max_attempts?, retry_base_secs?}; default events = budget + managed_infra (all newer events are opt-in), workload_ids optional 0..50 unique sorted ids matching ^[a-z0-9][a-z0-9._-]{1,63}$ (omitted/null = all workloads), cooldown_secs 0..86400 default 300, max_attempts 1..10 default 4, retry_base_secs 1..3600 default 60; returns 201 with secret ONCE; list/detail never include secret",
+      "create": "POST /api/fleet/v1/alert-webhooks {label, url, events?: [\"budget\"|\"managed_infra\"|\"workload_health\"|\"sla_breach\"|\"managed_sla_breach\"|\"managed_cost_threshold\"|\"caller_error_rate\"|\"lease_stale\"|\"caller_key_expiring\"], workload_ids?: [workload id...], cooldown_secs?, max_attempts?, retry_base_secs?}; default events = budget + managed_infra (all newer events are opt-in), workload_ids optional 0..50 unique sorted ids matching ^[a-z0-9][a-z0-9._-]{1,63}$ (omitted/null = all workloads), cooldown_secs 0..86400 default 300, max_attempts 1..10 default 4, retry_base_secs 1..3600 default 60; returns 201 with secret ONCE; list/detail never include secret",
       "webhook_view_fields": [
         "id",
         "label",
@@ -739,10 +749,10 @@
         "max_attempts",
         "retry_base_secs"
       ],
-      "sources": "budget alerts (warning|exceeded), managed-infra degradations (status unhealthy|unreachable), v10 workload quality signals for online workloads (workload_health, sla_breach), and v12 managed-infra thresholds: managed_sla_breach / managed_cost_threshold only when thresholds are declared AND the matching sla/cost reading state=ok and contains a valid availability (0..1) / cost_usd (>=0, period matching if present); undeclared thresholds or no_data/invalid readings never alert; paused/retired workloads and no-call windows never alert",
-      "alert_key": "budget:<scope>:<id>:<level>, managed_infra:<id>:<status>, managed_sla_breach:<id>, managed_cost_threshold:<id>:<period>, workload_health:<id>:<health_status> or sla_breach:<id>:<window_hours>h; cooldown is per (webhook, alert_key) so an escalation has a new key and is delivered immediately",
+      "sources": "budget alerts (warning|exceeded), managed-infra degradations (status unhealthy|unreachable), v10 workload quality signals for online workloads (workload_health, sla_breach), v12 managed-infra thresholds (managed_sla_breach / managed_cost_threshold), and v20 preventive ops signals: caller_error_rate (per caller group with caller_kind workload-key|platform, >=5 invocations and >=50% failed+rejected in trailing 1h), lease_stale (active lease heartbeat older than 90s while not yet expired), caller_key_expiring (active caller key expiring within 168h); only online workloads alert workloads alert; paused/retired workloads and no-call windows never alert; invalid-key/anonymous rejections are excluded from caller_error_rate",
+      "alert_key": "budget:<scope>:<id>:<level>, managed_infra:<id>:<status>, managed_sla_breach:<id>, managed_cost_threshold:<id>:<period>, workload_health:<id>:<health_status>, sla_breach:<id>:<window_hours>h, caller_error_rate:<workload_id>:<caller_kind>:<key_id|caller>, lease_stale:<workload_id>:<lease_id>, caller_key_expiring:<workload_id>:<key_id>:<expires_at>; cooldown is per (webhook, alert_key) so an escalation has a new key and is delivered immediately",
       "delivery": "POST JSON with headers x-wanxing-signature: sha256=<hex hmac-sha256 of exact raw body>, x-wanxing-timestamp, x-wanxing-event, x-wanxing-delivery (= job id), x-wanxing-attempt; 2xx = delivered, else failed; failed attempts retry with exponential backoff using the webhook's retry_base_secs (base default 60s, x2 per attempt, capped 1h) up to the webhook's max_attempts (default 4), then become dead_letter; every attempt lands in runtime_alert_deliveries with attempt_number/max_attempts/retry_state/next_attempt_at/dead_lettered_at",
-      "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|managed_sla_breach|managed_cost_threshold|test, alert_key, level, generated_at, alert, replayed_from?}; replayed_from is present only on manual replay",
+      "payload": "{contract, id, event: budget|managed_infra|workload_health|sla_breach|managed_sla_breach|managed_cost_threshold|caller_error_rate|lease_stale|caller_key_expiring|test, alert_key, level, generated_at, alert, replayed_from?}; replayed_from is present only on manual replay",
       "test": "POST /api/fleet/v1/alert-webhooks/:id/test sends event=test immediately (bypasses cooldown, still recorded as a delivery) and returns {webhook_id, delivery}",
       "dispatch": "automatic every 60s by observer (and once shortly after boot); POST /api/fleet/v1/alert-webhooks/dispatch returns {generated_at, evaluated, attempted, delivered, failed, skipped, silenced, maintenance_silenced, workload_filtered, retried, retry_delivered, retry_failed, dead_lettered}; silenced = alert signals skipped by active alert silences, maintenance_silenced = workload quality signals dropped by active maintenance windows, workload_filtered = per-webhook skips by workload_ids, evaluated = signals after maintenance + silence filtering",
       "deliveries": "GET /api/fleet/v1/alert-deliveries?limit=&webhook_id= returns {generated_at, deliveries:[{id, webhook_id, event, alert_key, level, status: delivered|failed, http_status, error, attempted_at, duration_ms, payload}]}",
@@ -814,8 +824,30 @@
       "update": "PATCH /api/fleet/v1/alert-webhooks/:id with at least one of label/url/events/cooldown_secs(0..86400 integer)/max_attempts(1..10 integer)/retry_base_secs(1..3600 integer)/enabled(boolean); unknown fields rejected -> 400 INVALID_ALERT_WEBHOOK with details; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; no-op edits do not overwrite updated_at/updated_by; response webhook view + changed; signing secret is never returned or cleared by an edit; changing max_attempts immediately updates max_attempts on the webhook's scheduled delivery rows",
       "rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret generates a new whsec_ secret, sets secret_rotated_at=now, returns the webhook view with secret ONCE; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; old secret is invalid immediately for tests, retries and replays; list views expose secret_rotated_at but never the secret",
       "disabled_retries": "fresh alerts filter enabled webhooks; due retries of a disabled webhook stay scheduled (dispatch summary.skipped increments, not dead_lettered) and resume after re-enable; removed webhooks dead-letter pending retries as webhook_removed; replay endpoints treat disabled webhooks as not found (404)",
-      "workload_filter": "optional workload_ids scopes fresh deliveries: when non-empty only alerts whose payload scope is workload|workload_health|sla_breach and alert.id is in the list are delivered; tenant-level budget and managed-infra alerts carry no workload id and are filtered out (dispatch summary workload_filtered counts these); test sends, retries, replays and dead-letter replays ignore the filter; PATCH workload_ids replaces the list, null/[]/\"\" clears it, no-op PATCH returns changed=false",
-      "maintenance_silence": "v16: while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health and sla_breach alert signals are auto-silenced before cooldown/delivery (no delivery rows, no cooldown consumed) and counted in dispatch summary maintenance_silenced; manual alert silences still apply to the remaining alerts; tests/retries/replays are unaffected"
+      "workload_filter": "optional workload_ids scopes fresh deliveries: when non-empty only alerts whose payload scope is workload|workload_health|sla_breach|caller_error_rate|lease_stale|caller_key_expiring and alert.id is in the list are delivered; tenant-level budget and managed-infra alerts carry no workload id and are filtered out (dispatch summary workload_filtered counts these); test sends, retries, replays and dead-letter replays ignore the filter; PATCH workload_ids replaces the list, null/[]/'' clears it, no-op PATCH returns changed=false",
+      "maintenance_silence": "v16/v20: while a workload has an active maintenance window (starts_at <= now < ends_at), its fresh workload_health, sla_breach, caller_error_rate, lease_stale and caller_key_expiring alert signals are auto-silenced before cooldown/delivery (no delivery rows, no cooldown consumed) and counted in dispatch summary maintenance_silenced; manual alert silences still apply to the remaining alerts; tests/retries/replays are unaffected",
+      "caller_error_rate": {
+        "event": "caller_error_rate",
+        "window_hours": 1,
+        "min_calls": 5,
+        "threshold": 0.5,
+        "caller_kinds": [
+          "workload-key",
+          "platform"
+        ],
+        "limit": 20,
+        "semantics": "per online workload, caller groups (caller+caller_kind+key_id) with total>=5 invocations in the trailing 1h and (failed+rejected)/total>=0.5 produce a warning; anonymous/invalid-key groups are excluded; payload carries scope=caller_error_rate, caller/caller_kind/key_id, total/ok/failed/pending/rejected, error_rate, top_error_code/top_error_count, window_hours/window_start/window_end, min_calls/threshold"
+      },
+      "lease_stale": {
+        "event": "lease_stale",
+        "threshold_secs": 90,
+        "semantics": "per online workload, every active lease with heartbeat_age_ms > 90000 while expires_at > now produces a warning; payload carries scope=lease_stale, lease_id, holder, lease_tenant, heartbeat_at, heartbeat_age_ms, expires_at, expires_in_ms, threshold_secs"
+      },
+      "caller_key_expiring": {
+        "event": "caller_key_expiring",
+        "alert_window_hours": 168,
+        "semantics": "per online workload, every active caller key with expires_at in (now, now+168h] produces a warning; alert_key includes key_id and expires_at; payload carries scope=caller_key_expiring, key_id, label, key_tenant, expires_at, hours_remaining, alert_window_hours; no secrets"
+      }
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
     "tenant_audit": {
@@ -965,7 +997,16 @@
       1000,
       300000
     ],
-    "extend_semantics": "administratively extends an active lease without shortening: body requires ttl_ms (integer 1000..300000) and accepts only optional single-line reason <=200; bad input -> 400 INVALID_LEASE_EXTEND + details, unknown lease -> 404 LEASE_NOT_FOUND, non-active lease -> 409 LEASE_NOT_ACTIVE; new expires_at = max(current expires_at, now + ttl_ms); unchanged -> 200 changed=false without audit; a change writes a lease_extended workload audit event (lease, holder, tenant, old/new expires_at, note; actor console via console gate or service) and returns {lease, changed, previous_expires_at}"
+    "extend_semantics": "administratively extends an active lease without shortening: body requires ttl_ms (integer 1000..300000) and accepts only optional single-line reason <=200; bad input -> 400 INVALID_LEASE_EXTEND + details, unknown lease -> 404 LEASE_NOT_FOUND, non-active lease -> 409 LEASE_NOT_ACTIVE; new expires_at = max(current expires_at, now + ttl_ms); unchanged -> 200 changed=false without audit; a change writes a lease_extended workload audit event (lease, holder, tenant, old/new expires_at, note; actor console via console gate or service) and returns {lease, changed, previous_expires_at}",
+    "stale_endpoint": "GET /api/fleet/v1/leases/stale",
+    "console_stale_endpoint": "GET /api/wanxing/v1/console/leases/stale",
+    "stale_threshold_range_secs": [
+      10,
+      3600
+    ],
+    "stale_default_threshold_secs": 90,
+    "stale_alert_threshold_secs": 90,
+    "stale_semantics": "read-only stale-heartbeat detector; sweeps expired leases first, then returns active leases whose heartbeat_at is older than threshold_secs (integer 10..3600, default 90) while expires_at is still in the future; optional workload_id filter; malformed threshold -> 400 INVALID_QUERY; response {generated_at, threshold_secs, filters:{workload_id}, summary:{active_total, stale, threshold_secs}, leases:[lease + heartbeat_age_ms, expires_in_ms, stale:true]} sorted by heartbeat_at asc then lease_id asc; online workloads emit lease_stale webhook alerts at the default 90s threshold"
   },
   "audit_export": {
     "endpoint": "GET /api/fleet/v1/audit/export",

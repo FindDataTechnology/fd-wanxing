@@ -22,7 +22,13 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { ulid } from "./ulid.js";
 
-export const ALERT_WEBHOOK_EVENTS = ["budget", "managed_infra", "workload_health", "sla_breach", "managed_sla_breach", "managed_cost_threshold"];
+export const ALERT_WEBHOOK_EVENTS = [
+  "budget", "managed_infra", "workload_health", "sla_breach",
+  "managed_sla_breach", "managed_cost_threshold",
+  // Runtime plane v20: caller reliability, stale lease heartbeats, and
+  // caller credentials approaching expiry.
+  "caller_error_rate", "lease_stale", "caller_key_expiring",
+];
 // Backward compatible default: existing callers that omit `events` keep the two
 // v9 sources; the v10/v12 quality/threshold signals are opt-in.
 export const ALERT_WEBHOOK_DEFAULT_EVENTS = ["budget", "managed_infra"];
@@ -55,7 +61,7 @@ export const ALERT_SILENCE_MAX_DURATION_SECS = 604800;
 export const ALERT_WEBHOOK_WORKLOAD_FILTER_MAX = 50;
 const WORKLOAD_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 // Alert scopes that carry a concrete workload id in alert.id.
-const WORKLOAD_SCOPED_ALERT_SCOPES = ["workload", "workload_health", "sla_breach"];
+const WORKLOAD_SCOPED_ALERT_SCOPES = ["workload", "workload_health", "sla_breach", "caller_error_rate", "lease_stale", "caller_key_expiring"];
 
 const LABEL_MAX = 100;
 const URL_MAX = 1000;
@@ -648,10 +654,62 @@ export function createAlertNotifier({
           },
         });
       }
-      // v16: an active maintenance window auto-silences this workload's
-      // workload_health / sla_breach alerts. They are dropped before cooldown
-      // and delivery (no row, no audit) and counted in maintenance_silenced;
-      // other workloads and manual silences are untouched.
+      // v20: one alert per caller group whose 1h invocation error rate
+      // breaches the fixed threshold (>=5 accepted/attempted invocations,
+      // >=50% failed+rejected, authenticated caller kinds only).
+      for (const b of (w.caller_error_breaches ?? [])) {
+        const ckey = `${b.caller_kind || "caller"}:${b.key_id || b.caller || "unknown"}`;
+        wAlerts.push({
+          event: "caller_error_rate",
+          alert_key: `caller_error_rate:${w.id}:${ckey}`,
+          level: "warning",
+          alert: {
+            scope: "caller_error_rate", id: w.id, display_name: w.display_name, owner: w.owner, tenant: w.tenant,
+            caller: b.caller, caller_kind: b.caller_kind, key_id: b.key_id,
+            total: b.total, ok: b.ok, failed: b.failed, pending: b.pending, rejected: b.rejected,
+            error_rate: b.error_rate, top_error_code: b.top_error_code, top_error_count: b.top_error_count,
+            window_hours: w.caller_error_window_hours, window_start: w.caller_error_window_start, window_end: w.caller_error_window_end,
+            min_calls: w.caller_error_min_calls, threshold: w.caller_error_threshold,
+          },
+        });
+      }
+      // v20: active leases whose heartbeat is older than the default stale
+      // threshold (90s) while the lease itself has not yet expired.
+      for (const sl of (w.stale_leases ?? [])) {
+        wAlerts.push({
+          event: "lease_stale",
+          alert_key: `lease_stale:${w.id}:${sl.lease_id}`,
+          level: "warning",
+          alert: {
+            scope: "lease_stale", id: w.id, display_name: w.display_name, owner: w.owner, tenant: w.tenant,
+            lease_id: sl.lease_id, holder: sl.holder, lease_tenant: sl.tenant,
+            heartbeat_at: sl.heartbeat_at, heartbeat_age_ms: sl.heartbeat_age_ms,
+            expires_at: sl.expires_at, expires_in_ms: sl.expires_in_ms,
+            threshold_secs: sl.threshold_secs,
+          },
+        });
+      }
+      // v20: active caller credentials expiring within the default warning
+      // window (168h). alert_key includes expires_at so re-issuing a key with
+      // a new expiry is a distinct alert rather than suppressed by cooldown.
+      for (const k of (w.expiring_keys ?? [])) {
+        wAlerts.push({
+          event: "caller_key_expiring",
+          alert_key: `caller_key_expiring:${w.id}:${k.key_id}:${k.expires_at}`,
+          level: "warning",
+          alert: {
+            scope: "caller_key_expiring", id: w.id, display_name: w.display_name, owner: w.owner, tenant: w.tenant,
+            key_id: k.key_id, label: k.label, key_tenant: k.tenant,
+            expires_at: k.expires_at, hours_remaining: k.hours_remaining,
+            alert_window_hours: k.alert_window_hours,
+          },
+        });
+      }
+      // v16/v20: an active maintenance window auto-silences this workload's
+      // fresh quality/ops alerts (workload_health, sla_breach, caller_error_rate,
+      // lease_stale, caller_key_expiring). They are dropped before cooldown and
+      // delivery (no row, no audit) and counted in maintenance_silenced; other
+      // workloads and manual silences are untouched.
       if (w.maintenance_active) {
         maintenanceSilenced += wAlerts.length;
         continue;

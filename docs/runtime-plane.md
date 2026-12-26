@@ -437,6 +437,29 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 响应：`{workload_id, generated_at, window:{since, until}, window_hours, filters:{tenant}, summary:{total, ok, failed, pending, rejected}, by_caller_total, by_caller:[{caller, caller_kind, key_id, total, ok, failed, pending, rejected, last_call_at, top_error_code, top_error_count}], by_error_total, by_error:[{error_code, count}]}`；`by_caller` 按 caller+caller_kind+key_id 分组，按 total 降序再按 caller/caller_kind/key_id 升序，取前 20；`by_error` 只统计非空 `error_code`，按 count 降序再按 error_code 升序，取前 20。
 - 契约新增 `invocation_stats` 段并同步 `invocation_export.query/semantics`、`endpoints.invocations / console_invocations / invocation_stats / console_invocation_stats`；`OpsView` 调用轨迹面板新增聚合摘要行（`workload-trace-stats-*`）与聚合错误行（`workload-trace-stats-error-*`），随当前时间窗（1h/24h/全部→168h）刷新。
 
+### 2.19 凭据到期预警、租约心跳停滞检测、调用方错误率告警（v20）
+
+**凭据即将到期（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/workloads/:id/keys/expiring?within_hours=`（控制台经 `GET /api/wanxing/v1/console/workloads/:id/keys/expiring` 同参数转发）。`within_hours` 为 1..720 的整数，默认 168；非纯数字或越界 → `400 INVALID_QUERY`；未知 workload → `404 WORKLOAD_NOT_FOUND`。
+- 语义：只读列出该 workload 仍有效（未吊销、未过期）且 `expires_at` 落在 `(now, now + within_hours)` 内的调用方凭据；返回 `{generated_at, workload_id, within_hours, window:{since, until}, count, keys}`，`keys` 为 key 视图（永不包含 secret）外加 `hours_remaining`（保留 2 位小数），按 `expires_at` 升序再按 `key_id` 升序。
+- 契约 `caller_keys` 段新增 `expiring_endpoint / console_expiring_endpoint / expiring_within_hours_range / expiring_within_hours_default / expiring_alert_hours / expiring_semantics`；`OpsView` 凭据区展示 168h 内到期摘要（`workload-keys-expiring-*`，最多列出 3 个及剩余小时数）。
+
+**租约心跳停滞检测（能力 `leases`）**
+
+- 新端点 `GET /api/fleet/v1/leases/stale?threshold_secs=&workload_id=`（控制台经 `GET /api/wanxing/v1/console/leases/stale` 同参数转发）。`threshold_secs` 为 10..3600 的整数，默认 90；非法 → `400 INVALID_QUERY`；`workload_id` 可选过滤。
+- 语义：只读检测；先 sweep 过期租约，再返回仍 active、`expires_at > now` 且 `now - heartbeat_at > threshold_secs*1000` 的租约，附 `heartbeat_age_ms / expires_in_ms / stale:true`，按 `heartbeat_at` 升序再按 `lease_id` 升序；返回 `{generated_at, threshold_secs, filters:{workload_id}, summary:{active_total, stale, threshold_secs}, leases}`。不修改租约，需处理时走既有回收/延长端点。
+- 契约 `lease_control` 段新增 `stale_endpoint / console_stale_endpoint / stale_threshold_range_secs / stale_default_threshold_secs / stale_alert_threshold_secs / stale_semantics`；`OpsView` 活跃租约面板新增心跳停滞摘要（`runtime-leases-stale`），最多列出 3 个停滞租约及未心跳秒数。
+
+**调用方错误率、租约心跳停滞、凭据到期 Webhook 告警（能力 `alert_webhooks`）**
+
+- `ALERT_WEBHOOK_EVENTS` 新增三个可选事件（默认事件仍只有 `budget` + `managed_infra`）：`caller_error_rate`、`lease_stale`、`caller_key_expiring`，均按 workload 归属 id（`alert.id`），可被 `workload_ids` 过滤与手动静默匹配。
+- `caller_error_rate`：对每个 online workload，取最近 1 小时调用轨迹按 `caller+caller_kind+key_id` 分组；仅 `caller_kind ∈ workload-key|platform`，且 `total >= 5`、`(failed + rejected) / total >= 0.5` 时产生 warning。`alert_key = caller_error_rate:<workload_id>:<caller_kind>:<key_id|caller>`；payload 携带 caller/key_id、total/ok/failed/pending/rejected、error_rate、top_error_code/top_error_count、window_hours=1/window_start/window_end、min_calls=5/threshold=0.5；匿名与 invalid-key 拒绝不计入。每 workload 最多 20 组。
+- `lease_stale`：对每个 online workload，任一 active 且未到期租约的 `heartbeat_at` 超过 90s 未更新产生 warning；`alert_key = lease_stale:<workload_id>:<lease_id>`；payload 携带 lease_id/holder/lease_tenant/heartbeat_at/heartbeat_age_ms/expires_at/expires_in_ms/threshold_secs=90。
+- `caller_key_expiring`：对每个 online workload，任一有效凭据的 `expires_at` 落在 168h 内产生 warning；`alert_key = caller_key_expiring:<workload_id>:<key_id>:<expires_at>`（有效期变化会产生新的 alert_key）；payload 携带 key_id/label/key_tenant/expires_at/hours_remaining/alert_window_hours=168，不含 secret。
+- 维护窗口自动静默范围同步扩展为 `workload_health / sla_breach / caller_error_rate / lease_stale / caller_key_expiring`，仍计入 `maintenance_silenced` 且不消耗冷却/不落投递；`alertSignals` 的 workload 视图新增 `caller_error_breaches / caller_error_window_* / caller_error_min_calls / caller_error_threshold / expiring_keys / stale_leases`。契约 `alerts` 段与 `contracts/wanxing-runtime.v1.json` 的 `alert_webhooks` 同步。
+- `OpsView` 告警 Webhook 创建/编辑表单新增三个事件勾选（`alert-webhook-event-caller-error-rate`、`alert-webhook-event-lease-stale`、`alert-webhook-event-caller-key-expiring`），告警静默事件下拉同步新增三项；列表/静默行展示中文事件名。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -446,6 +469,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - `POST /api/fleet/v1/leases/:id/release` → `released`。
 - `POST /api/fleet/v1/leases/:id/reclaim` `{reason?}` → `reclaimed`（v17 管理员强制回收：立即释放并发/配额、写 `lease_reclaimed` workload 审计；非 active 409 `LEASE_NOT_ACTIVE`，未知 404 `LEASE_NOT_FOUND`）。
 - `POST /api/fleet/v1/leases/:id/extend` `{ttl_ms, reason?}` → 管理员在线延长 active 租约（v19：`expires_at = max(当前, now+ttl_ms)`，`ttl_ms` 1000..300000；不变 changed=false 不写审计，变化写 `lease_extended`；非法 400 `INVALID_LEASE_EXTEND`、未知 404、非 active 409）。
+- `GET /api/fleet/v1/leases/stale?threshold_secs=&workload_id=` → 心跳停滞检测（v20：只读，先 sweep 过期；默认 90s，范围 10..3600；返回 `summary:{active_total, stale, threshold_secs}` 与停滞租约及 `heartbeat_age_ms / expires_in_ms / stale:true`）。
 - `POST /api/fleet/v1/workloads/:id/leases/reclaim` `{reason?}` → 批量回收该 workload 全部活跃租约（v18：无分页上限，每个租约独立留 `[bulk]` 审计，无活跃返回 `changed:false`；非法 body 400 `INVALID_LEASE_RECLAIM`，未知 workload 404 `WORKLOAD_NOT_FOUND`）。
 - `GET /api/fleet/v1/leases?status=&workload_id=&tenant=&limit=` → `{summary:{active, released, expired, reclaimed, leaked_active, total}, leases:[...]}`（`status=reclaimed` 可过滤）。
 - 过期回收：observer 每 `FLEET_LEASE_SWEEP_SECS`（默认 5s）跑一次 sweeper；所有租约读路径（list/detail/board）也先同步 sweep。整秒超过 `expires_at` 的 active 租约被标 `expired` 并写 `reclaimed_at`；`summary.leaked_active` 恒为 0。runner 被 `kill -9` 后最迟 `ttl_ms + sweep`（默认 20s，30s 内）被回收。
@@ -521,3 +545,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-caller-key-bulk-revoke` | 按工作负载批量吊销全部活跃调用方凭据，可选 `keep_key_id` 保留一个：逐 key 写 `revoked_at` 与 `key_revoked` `[bulk]` 审计；未知/跨负载 keep 404、失效 keep 409 KEY_NOT_ACTIVE、非法 body 400 INVALID_KEY_REQUEST、退役 409 WORKLOAD_RETIRED；无活跃 200 changed=false 不写审计；控制台凭据区可填保留 ID/原因批量吊销 | 本文件 §2.18；`scripts/test-runtime-v19.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据批量吊销；生产实测见 change tasks |
 | `us-wx-lease-admin-extend` | 管理员可在线延长 active 租约：`ttl_ms` 1000..300000 必填，新到期时间 `max(当前, now+ttl_ms)` 不缩短；不变 changed=false 不写审计，变化写 `lease_extended`；非法 400 INVALID_LEASE_EXTEND、未知 404 LEASE_NOT_FOUND、非 active 409 LEASE_NOT_ACTIVE；控制台活跃租约行可填秒数延长 | 本文件 §2.18/§3；`scripts/test-runtime-v19.mjs`；`test-wanxing-console.mjs`；`OpsView` 租约在线延长；生产实测见 change tasks |
 | `us-wx-invocation-caller-insights` | 调用轨迹列表/CSV 导出支持 caller（≤200）与 key_id（≤100）精确过滤，非法 400 INVALID_QUERY；新增 `GET /workloads/:id/invocations/stats?window_hours=1..168&tenant=` 返回 summary、by_caller（前 20，含主错码/last_call_at）与 by_error（前 20）；控制台轨迹面板展示聚合摘要 | 本文件 §2.18；`scripts/test-runtime-v19.mjs`；`test-wanxing-console.mjs`；`OpsView` 调用方聚合摘要；生产实测见 change tasks |
+| `us-wx-caller-key-expiring` | 凭据到期预警：`GET /workloads/:id/keys/expiring?within_hours=1..720`（默认 168）只读列出 168h 内到期的有效凭据（无 secret，含 hours_remaining，按 expires_at 排序），非法 400 INVALID_QUERY、未知 404；online workload 触发 `caller_key_expiring` Webhook；控制台凭据区与 OpsView 展示到期摘要 | 本文件 §2.19；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` `workload-keys-expiring-*`；生产实测见 change tasks |
+| `us-wx-lease-stale-detection` | 租约心跳停滞检测：`GET /leases/stale?threshold_secs=10..3600&workload_id=`（默认 90）只读返回 active 未到期但未心跳超过阈值的租约与 summary；`lease_stale` Webhook 对 online workload 90s 阈值告警；控制台代理同参转发；OpsView 活跃租约面板展示 `runtime-leases-stale` 摘要 | 本文件 §2.19/§3；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` `runtime-leases-stale`；生产实测见 change tasks |
+| `us-wx-caller-error-rate-alert` | 调用方错误率告警：Webhook 新事件 `caller_error_rate`，online workload 最近 1h 内认证调用方（workload-key/platform）调用数 ≥5 且 `(failed+rejected)/total >= 0.5` 时告警，payload 含调用方/凭据、错误率与主错码；支持 workload_ids 过滤、维护窗口自动静默与 OpsView 事件勾选/静默下拉 | 本文件 §2.19；`scripts/test-runtime-v20.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 事件表单；生产实测见 change tasks |

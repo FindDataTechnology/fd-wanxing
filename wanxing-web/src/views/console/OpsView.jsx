@@ -17,7 +17,12 @@ const ALERT_EVENT_FIELDS = [
   ["sla_breach", "SLA 违约"],
   ["managed_sla_breach", "被管 SLA 阈值"],
   ["managed_cost_threshold", "被管成本阈值"],
+  // Runtime plane v20 preventive ops signals.
+  ["caller_error_rate", "调用方错误率"],
+  ["lease_stale", "租约心跳停滞"],
+  ["caller_key_expiring", "凭据即将到期"],
 ];
+const ALERT_EVENT_LABEL = Object.fromEntries(ALERT_EVENT_FIELDS);
 const WORKLOAD_FILTER_ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 
 // Runtime plane v16: parse a comma/whitespace separated workload id list for
@@ -177,7 +182,7 @@ export function OpsView() {
   const [alertBusy, setAlertBusy] = useState(null); // "create" | "dispatch" | `test:${id}` | `delete:${id}`
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
-  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
+  const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false, caller_error_rate: false, lease_stale: false, caller_key_expiring: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
   const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret,rotated} shown once
   // Runtime plane v14: inline edit for alert webhook config (label/url/events/cooldown).
   const [alertEditId, setAlertEditId] = useState(null);
@@ -212,6 +217,8 @@ export function OpsView() {
   const [keyBulkMsg, setKeyBulkMsg] = useState({}); // workloadId -> string
   const [leaseExtendDrafts, setLeaseExtendDrafts] = useState({}); // lease_id -> seconds string
   const [leaseMsg, setLeaseMsg] = useState("");
+  // Runtime plane v20: read-only stale-heartbeat summary and expiring keys.
+  const [leaseStale, setLeaseStale] = useState(null);
   const [workloadTraceStats, setWorkloadTraceStats] = useState({}); // id -> {loading,error,data}
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), alongside the workload audit above.
@@ -710,11 +717,16 @@ export function OpsView() {
 
   const loadActiveLeases = async () => {
     try {
-      const r = await authFetch("/api/fleet/v1/leases?status=active&limit=20");
+      const [r, sr] = await Promise.all([
+        authFetch("/api/fleet/v1/leases?status=active&limit=20"),
+        authFetch("/api/fleet/v1/leases/stale"),
+      ]);
       if (r.status === 401 || r.status === 403) return;
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       setLeasePanel(d);
+      if (sr.ok) setLeaseStale(await sr.json().catch(() => null));
+      else setLeaseStale(null);
       setLeaseErr("");
     } catch (err) {
       setLeaseErr(String(err?.message || err));
@@ -920,7 +932,7 @@ export function OpsView() {
         throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
       }
       setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret });
-      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
+      setAlertDraft({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false, caller_error_rate: false, lease_stale: false, caller_key_expiring: false }, workload_ids: "", cooldown_secs: "300", max_attempts: "4", retry_base_secs: "60" });
       setAlertMsg("已创建告警 Webhook（签名密钥只在下方显示一次）");
       await loadAlertWebhooks();
     } catch (err) {
@@ -1571,18 +1583,20 @@ export function OpsView() {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
     try {
       const enc = encodeURIComponent(id);
-      const [vr, kr, rr] = await Promise.all([
+      const [vr, kr, rr, er] = await Promise.all([
         authFetch(`/api/fleet/v1/workloads/${enc}/versions`),
         authFetch(`/api/fleet/v1/workloads/${enc}/keys`),
         authFetch(`/api/fleet/v1/workloads/${enc}/rollout`),
+        authFetch(`/api/fleet/v1/workloads/${enc}/keys/expiring?within_hours=168`),
       ]);
       const vd = await vr.json().catch(() => null);
       const kd = await kr.json().catch(() => null);
       const rd = await rr.json().catch(() => null);
+      const ed = await er.json().catch(() => null);
       if (!vr.ok) throw new Error(vd?.error?.message || vd?.error || `HTTP ${vr.status}`);
       if (!kr.ok) throw new Error(kd?.error?.message || kd?.error || `HTTP ${kr.status}`);
       if (!rr.ok) throw new Error(rd?.error?.message || rd?.error || `HTTP ${rr.status}`);
-      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: "", data: { versions: vd, keys: kd, rollout: rd } } }));
+      setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: "", data: { versions: vd, keys: kd, rollout: rd, expiring: er.ok ? ed : null } } }));
     } catch (err) {
       setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
     }
@@ -2649,6 +2663,12 @@ export function OpsView() {
               活跃 <b>{leasePanel.summary.active ?? 0}</b> · 已释放 {leasePanel.summary.released ?? 0} · 已过期 {leasePanel.summary.expired ?? 0} · 强制回收 {leasePanel.summary.reclaimed ?? 0} · 泄漏 {leasePanel.summary.leaked_active ?? 0}
             </div>
           )}
+          {leaseStale?.summary && (
+            <div data-testid="runtime-leases-stale" className={`text-[11px] rounded px-2 py-1 ${(leaseStale.summary.stale ?? 0) > 0 ? "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" : "text-slate-400"}`}>
+              心跳停滞（&gt; {leaseStale.threshold_secs ?? 90}s 未心跳且未到期）：<b>{leaseStale.summary.stale ?? 0}</b> / 活跃 {leaseStale.summary.active_total ?? 0}
+              {(leaseStale.leases ?? []).slice(0, 3).map((l) => ` · ${l.workload_id}/${l.lease_id}（${l.holder || "—"}，${Math.round((l.heartbeat_age_ms ?? 0) / 1000)}s）`).join("")}
+            </div>
+          )}
           {leasePanel && (leasePanel.leases ?? []).length === 0 && <div className="text-xs text-slate-400">当前没有活跃租约。</div>}
           {(leasePanel?.leases ?? []).map((l) => (
             <div key={l.lease_id} className="flex flex-wrap items-center gap-2 text-xs" data-testid={`runtime-lease-row-${l.lease_id}`}>
@@ -3565,6 +3585,7 @@ export function OpsView() {
                 const activeVersion = meta.data?.versions?.active_version ?? w.active_version ?? "v1";
                 const versions = meta.data?.versions?.versions ?? [];
                 const keys = meta.data?.keys?.keys ?? [];
+                const expiringKeys = meta.data?.expiring?.keys ?? [];
                 const vd = versionDrafts[w.id] || { version: "", entry_url: "" };
                 const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
                 const kbd = keyBulkDrafts[w.id] || { reason: "", keep_key_id: "" };
@@ -3801,6 +3822,12 @@ export function OpsView() {
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
                           <div className="text-[11px] text-slate-400">「轮换」会签发继承作用域的新凭据并默认吊销旧凭据（新密钥仅显示一次）；在宽限秒数框填 1–86400 时旧凭据不吊销、改为在 min(原有效期, 当前+宽限) 到期（到期后 401 CALLER_KEY_EXPIRED），留空=立即吊销；已吊销凭据不可轮换（KEY_NOT_ROTATABLE），已过期凭据请重新签发。</div>
+                          {meta.data?.expiring && (
+                            <div data-testid={`workload-keys-expiring-${w.id}`} className={`text-[11px] rounded px-2 py-1 ${expiringKeys.length ? "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300" : "text-slate-400"}`}>
+                              168 小时内到期：<b>{expiringKeys.length}</b> 个
+                              {expiringKeys.slice(0, 3).map((k) => ` · ${k.label}（${k.key_id}）剩 ${k.hours_remaining}h`).join("")}
+                            </div>
+                          )}
                           <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
                             <table className="w-full text-xs">
                               <thead>
@@ -4460,6 +4487,33 @@ export function OpsView() {
             />
             <span>被管成本阈值</span>
           </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-caller-error-rate"
+              checked={Boolean(alertDraft.events?.caller_error_rate)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, caller_error_rate: e.target.checked } }))}
+            />
+            <span>调用方错误率</span>
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-lease-stale"
+              checked={Boolean(alertDraft.events?.lease_stale)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, lease_stale: e.target.checked } }))}
+            />
+            <span>租约心跳停滞</span>
+          </label>
+          <label className="flex items-center gap-1 text-xs pb-1">
+            <input
+              type="checkbox"
+              data-testid="alert-webhook-event-caller-key-expiring"
+              checked={Boolean(alertDraft.events?.caller_key_expiring)}
+              onChange={(e) => setAlertDraft((d) => ({ ...d, events: { ...d.events, caller_key_expiring: e.target.checked } }))}
+            />
+            <span>凭据即将到期</span>
+          </label>
           <button
             type="submit"
             data-testid="alert-webhook-submit"
@@ -4491,7 +4545,7 @@ export function OpsView() {
                   <span data-testid={`alert-webhook-disabled-${w.id}`} className="px-1.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300">已停用</span>
                 )}
                 <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
-                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev === "managed_sla_breach" ? "被管SLA阈值" : ev === "managed_cost_threshold" ? "被管成本阈值" : ev)).join(" / ")}</span>
+                <span className="text-slate-500">{(w.events ?? []).map((ev) => (ALERT_EVENT_LABEL[ev] || ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
                 <span className="text-slate-400" data-testid={`alert-webhook-retry-policy-${w.id}`}>重试 {w.max_attempts ?? 4} 次 · 间隔 {w.retry_base_secs ?? 60}s</span>
                 <span className="text-slate-400" data-testid={`alert-webhook-workloads-summary-${w.id}`}>
@@ -4712,6 +4766,9 @@ export function OpsView() {
               <option value="sla_breach">SLA 违约</option>
               <option value="managed_sla_breach">被管 SLA 阈值</option>
               <option value="managed_cost_threshold">被管成本阈值</option>
+              <option value="caller_error_rate">调用方错误率</option>
+              <option value="lease_stale">租约心跳停滞</option>
+              <option value="caller_key_expiring">凭据即将到期</option>
             </select>
           </label>
           <label className="text-xs space-y-1">
@@ -4764,7 +4821,7 @@ export function OpsView() {
                   {s.state === "active" ? "生效中" : s.state === "expired" ? "已过期" : "已取消"}
                 </span>
                 <span className="font-mono text-slate-500">{s.id}</span>
-                <span className="text-slate-500">{s.event ? (s.event === "budget" ? "预算" : s.event === "managed_infra" ? "被管退化" : s.event === "workload_health" ? "健康退化" : s.event === "sla_breach" ? "SLA 违约" : s.event) : "全部事件"}</span>
+                <span className="text-slate-500">{s.event ? (ALERT_EVENT_LABEL[s.event] || s.event) : "全部事件"}</span>
                 <span className="text-slate-500">目标 <span className="font-mono">{s.target || "全部"}</span></span>
                 <span className="text-slate-400">到期 {fmtWhen(s.expires_at)}</span>
                 {s.created_by && <span className="text-slate-400">由 {s.created_by} 创建</span>}

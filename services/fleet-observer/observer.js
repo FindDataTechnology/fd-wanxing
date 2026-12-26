@@ -1815,6 +1815,14 @@ export function createObserver({
     });
   });
 
+  // Runtime plane v20: active caller keys approaching expiry (read-only).
+  app.get("/api/fleet/v1/workloads/:id/keys/expiring", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listExpiringKeys(req.params.id, req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
   app.get("/api/fleet/v1/workloads/:id/keys", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const result = workloadPlane.listKeys(req.params.id);
@@ -1901,6 +1909,14 @@ export function createObserver({
   app.get("/api/fleet/v1/leases", capGate("leases"), (req, res) => {
     if (!requireToken(req, res)) return;
     const result = workloadPlane.listLeases(req.query);
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
+  // Runtime plane v20: active leases whose heartbeat is stale (read-only).
+  app.get("/api/fleet/v1/leases/stale", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.listStaleLeases(req.query);
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json(result.body);
   });

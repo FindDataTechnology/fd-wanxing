@@ -633,7 +633,7 @@ test("runtime plane v16: active maintenance window auto-silences its fresh workl
 
     // contract
     const contract = await call(h.base, "GET", "/api/fleet/v1/runtime/contract");
-    assert.deepEqual(contract.json.alerts.maintenance_silence.events, ["workload_health", "sla_breach"]);
+    assert.deepEqual(contract.json.alerts.maintenance_silence.events, ["workload_health", "sla_breach", "caller_error_rate", "lease_stale", "caller_key_expiring"]);
     assert.match(contract.json.alerts.maintenance_silence.semantics, /maintenance_silenced/);
     assert.match(contract.json.alerts.maintenance_silence.semantics, /Retries|retries/);
     assert.equal(typeof t0, "number");

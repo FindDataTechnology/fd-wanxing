@@ -335,6 +335,9 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads/:id/versions", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/versions`));
     app.get("/api/fleet/v1/workloads/:id/rollout", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout`));
     app.get("/api/fleet/v1/workloads/:id/keys", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
+    // Runtime plane v20: expiring caller keys under the console gate.
+    app.get("/api/fleet/v1/workloads/:id/keys/expiring", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/expiring${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/wanxing/v1/console/workloads/:id/keys/expiring", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/expiring${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id/maintenance", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/maintenance`));
     app.get("/api/fleet/v1/workloads/:id", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}`));
     // Runtime plane v6: listing review queue + catalog reads under the console gate.
@@ -342,6 +345,9 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/catalog/workloads", fleetForward(() => "/api/fleet/v1/catalog/workloads"));
     app.get("/api/fleet/v1/catalog/workloads/:id", fleetForward((req) => `/api/fleet/v1/catalog/workloads/${encodeURIComponent(req.params.id)}`));
     app.get("/api/fleet/v1/leases", fleetForward((req) => `/api/fleet/v1/leases${new URL(req.originalUrl, "http://local").search}`));
+    // Runtime plane v20: stale-heartbeat leases under the console gate.
+    app.get("/api/fleet/v1/leases/stale", fleetForward((req) => `/api/fleet/v1/leases/stale${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/wanxing/v1/console/leases/stale", fleetForward((req) => `/api/fleet/v1/leases/stale${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/tenants/:tenant/quota", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/quota`));
 
     // Self-service declaration under the console gate: the provider submits one
