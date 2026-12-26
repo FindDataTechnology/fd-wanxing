@@ -534,7 +534,7 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.equal(t.contract, RUNTIME_CONTRACT);
     assert.equal(t.workload_id, "wx-trace");
     assert.deepEqual(t.pricing, { currency: "USD", unit_price_usd: 0.0025, priced: true, basis: "calls" });
-    assert.deepEqual(t.filters, { outcome: null, tenant: null, since: null, until: null });
+    assert.deepEqual(t.filters, { outcome: null, tenant: null, caller: null, key_id: null, since: null, until: null });
     assert.equal(t.summary.shown, 2);
     assert.equal(t.summary.limit, 50);
     assert.equal(t.summary.total, 2);
@@ -577,7 +577,7 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
 
     // Filters: outcome, tenant, limit, explicit all.
     const failedOnly = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=failed")).json;
-    assert.deepEqual(failedOnly.filters, { outcome: "failed", tenant: null, since: null, until: null });
+    assert.deepEqual(failedOnly.filters, { outcome: "failed", tenant: null, caller: null, key_id: null, since: null, until: null });
     assert.equal(failedOnly.invocations.length, 1);
     assert.equal(failedOnly.invocations[0].outcome, "failed");
     assert.deepEqual(failedOnly.summary, { shown: 1, limit: 50, total: 1, ok: 0, failed: 1, pending: 0, rejected: 0 });
@@ -595,7 +595,7 @@ test("runtime plane v2: invocation trace carries who/when/status/latency/cost, f
     assert.equal(limited.invocations[0].outcome, "failed");
     const all = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-trace/invocations?outcome=all")).json;
     assert.equal(all.invocations.length, 2);
-    assert.deepEqual(all.filters, { outcome: null, tenant: null, since: null, until: null });
+    assert.deepEqual(all.filters, { outcome: null, tenant: null, caller: null, key_id: null, since: null, until: null });
 
     // Unpriced workload: rows exist, pricing and per-call cost stay null (never 0).
     const freeTrace = (await call(h.base, "GET", "/api/fleet/v1/workloads/wx-free/invocations")).json;
@@ -752,7 +752,7 @@ test("runtime plane v3: rejected calls (auth/state/quota/capability) are traced,
     // Time window: since / until accept epoch ms and ISO-8601; earlier rejections fall outside.
     const sinceMid = (await call(h.base, "GET", `/api/fleet/v1/workloads/wx-v3/invocations?since=${afterAccepted}`)).json;
     assert.equal(sinceMid.summary.total, 4);
-    assert.deepEqual(sinceMid.filters, { outcome: null, tenant: null, since: afterAccepted, until: null });
+    assert.deepEqual(sinceMid.filters, { outcome: null, tenant: null, caller: null, key_id: null, since: afterAccepted, until: null });
     assert.equal(sinceMid.invocations.every((i) => i.started_at >= afterAccepted), true);
     const untilIso = encodeURIComponent(new Date(afterAccepted).toISOString());
     const untilMid = (await call(h.base, "GET", `/api/fleet/v1/workloads/wx-v3/invocations?until=${untilIso}`)).json;

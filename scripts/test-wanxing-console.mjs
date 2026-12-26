@@ -79,6 +79,37 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
         }), { headers: { "Content-Type": "application/json" } });
       }
       // v18: invocation CSV export forwarding with BOM, filename and count headers.
+      // v19: bulk caller-key revoke forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/revoke-all" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, revoked_count: 2, key_ids: ["wkey_1", "wkey_2"],
+          keys: [
+            { key_id: "wkey_1", workload_id: "wx-demo", label: "caller-a", key_prefix: "wxk_a", revoked_at: 1, active: false },
+            { key_id: "wkey_2", workload_id: "wx-demo", label: "caller-b", key_prefix: "wxk_b", revoked_at: 1, active: false },
+          ],
+          kept_key_id: body.keep_key_id ?? null,
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      // v19: lease admin extend forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/leases/ls_demo/extend" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          lease: { lease_id: "ls_demo", workload_id: "wx-demo", status: "active", expires_at: 1000 + Number(body.ttl_ms || 0), heartbeat_at: 1 },
+          changed: true, previous_expires_at: 1000,
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      // v19: invocation caller/error stats forwarding.
+      if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/stats")) {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", generated_at: 1000, window_hours: 24,
+          window: { since: 1000 - 86400000, until: 1000 }, filters: { tenant: "tenant-a" },
+          summary: { total: 3, ok: 2, failed: 1, pending: 0, rejected: 0 },
+          by_caller_total: 1,
+          by_caller: [{ caller: "runner-a", caller_kind: "workload-key", key_id: "wkey_1", total: 3, ok: 2, failed: 1, pending: 0, rejected: 0, last_call_at: 999, top_error_code: "http_500", top_error_count: 1 }],
+          by_error_total: 1, by_error: [{ error_code: "http_500", count: 1 }],
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/export")) {
         return new Response("\ufeffid,started_at,ended_at,outcome,http_status,error_code,tenant,caller,caller_kind,key_id,version,holder,method,path,duration_ms,cost_usd,dispute_status\r\ninv_1,2027-01-01T00:00:00.000Z,2027-01-01T00:00:00.100Z,ok,200,,tenant-a,console-caller,workload-key,wkey_1,v1,h1,GET,/ok,100,0.0025,none\r\n", {
           headers: {
@@ -2565,6 +2596,78 @@ test("runtime plane v18: console gate forwards key update (PATCH), bulk lease re
     const ec = obsCalls.at(-1);
     assert.equal(ec.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/export?limit=5000&outcome=ok&since=123");
     assert.equal(ec.method, "GET");
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+
+// ── runtime plane v19: bulk key revoke + lease extend + invocation stats forwarding ──
+test("runtime plane v19: console gate forwards bulk key revoke, lease extend and invocation stats with actor=console and query preservation", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const [method, p] of [
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/keys/revoke-all"],
+      ["POST", "/api/wanxing/v1/console/leases/ls_demo/extend"],
+      ["GET", "/api/wanxing/v1/console/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a"],
+      ["GET", "/api/fleet/v1/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a"],
+    ]) {
+      assert.equal((await fetch(`${base}${p}`, { method })).status, 401, `${method} ${p} requires console gate`);
+    }
+
+    const bulk = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/keys/revoke-all`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ reason: "rotate all", keep_key_id: "wkey_1" }),
+    });
+    assert.equal(bulk.status, 200, await bulk.clone().text());
+    const bj = await bulk.json();
+    assert.equal(bj.changed, true);
+    assert.equal(bj.revoked_count, 2);
+    assert.deepEqual(bj.key_ids, ["wkey_1", "wkey_2"]);
+    assert.equal(bj.kept_key_id, "wkey_1");
+    const bc = obsCalls.at(-1);
+    assert.equal(bc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/revoke-all");
+    assert.equal(bc.method, "POST");
+    assert.equal(bc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(bc.body), { reason: "rotate all", keep_key_id: "wkey_1" });
+
+    const ext = await fetch(`${base}/api/wanxing/v1/console/leases/ls_demo/extend`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ ttl_ms: 60000, reason: "long run" }),
+    });
+    assert.equal(ext.status, 200, await ext.clone().text());
+    const ej = await ext.json();
+    assert.equal(ej.changed, true);
+    assert.equal(ej.previous_expires_at, 1000);
+    assert.equal(ej.lease.expires_at, 61000);
+    const ec = obsCalls.at(-1);
+    assert.equal(ec.url, "https://obs.internal/api/fleet/v1/leases/ls_demo/extend");
+    assert.equal(ec.method, "POST");
+    assert.equal(ec.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(ec.body), { ttl_ms: 60000, reason: "long run" });
+
+    for (const p of [
+      "/api/wanxing/v1/console/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a",
+      "/api/fleet/v1/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a",
+    ]) {
+      const st = await fetch(`${base}${p}`, { headers: H });
+      assert.equal(st.status, 200, await st.clone().text());
+      const sj = await st.json();
+      assert.equal(sj.window_hours, 24);
+      assert.deepEqual(sj.filters, { tenant: "tenant-a" });
+      assert.equal(sj.summary.total, 3);
+      assert.equal(sj.by_caller[0].caller, "runner-a");
+      assert.equal(sj.by_caller[0].top_error_code, "http_500");
+      assert.deepEqual(sj.by_error, [{ error_code: "http_500", count: 1 }]);
+      const sc = obsCalls.at(-1);
+      assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/invocations/stats?window_hours=24&tenant=tenant-a");
+      assert.equal(sc.method, "GET");
+    }
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

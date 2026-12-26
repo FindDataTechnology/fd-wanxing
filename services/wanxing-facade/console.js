@@ -326,6 +326,9 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/workloads", fleetForward(() => "/api/fleet/v1/workloads"));
     app.get("/api/fleet/v1/workloads/:id/events", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/events`));
     app.get("/api/fleet/v1/workloads/:id/invocations", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations${new URL(req.originalUrl, "http://local").search}`));
+    // Runtime plane v19: invocation caller/error aggregation under the console gate.
+    app.get("/api/fleet/v1/workloads/:id/invocations/stats", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations/stats${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/wanxing/v1/console/workloads/:id/invocations/stats", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/invocations/stats${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id/sla", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/sla${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id/settlements", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/workloads/:id/settlements/:settlementId", fleetForward((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements/${encodeURIComponent(req.params.settlementId)}`));
@@ -421,6 +424,9 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/rollout/abort`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys", express.json({ limit: "8kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
+    // Runtime plane v19: bulk revoke every active caller key of one workload.
+    app.post("/api/wanxing/v1/console/workloads/:id/keys/revoke-all", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/revoke-all`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/revoke`));
     // Runtime plane v14: caller key rotation under the console gate.
@@ -460,6 +466,9 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v17: administrative reclaim of an active lease.
     app.post("/api/wanxing/v1/console/leases/:id/reclaim", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/leases/${encodeURIComponent(req.params.id)}/reclaim`));
+    // Runtime plane v19: administrative extend of an active lease.
+    app.post("/api/wanxing/v1/console/leases/:id/extend", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/leases/${encodeURIComponent(req.params.id)}/extend`));
     // Runtime plane v18: bulk reclaim every active lease of one workload.
     app.post("/api/wanxing/v1/console/workloads/:id/leases/reclaim", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/leases/reclaim`));

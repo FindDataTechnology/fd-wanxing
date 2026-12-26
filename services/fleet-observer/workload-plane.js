@@ -585,6 +585,10 @@ export function createWorkloadPlane({
         console_update_endpoint: "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/update",
         update_fields: ["label", "permissions", "rate_limit_per_minute", "expires_at"],
         update_semantics: "online update of a key's non-secret policy (at least one field); permissions=null/{} clears scope, rate_limit_per_minute=null clears the limit, expires_at must be a future epoch-ms or null to clear; secret/tenant/pinned_version are immutable; unknown key 404 KEY_NOT_FOUND, retired workload 409 WORKLOAD_RETIRED, revoked or expired key 409 KEY_NOT_ACTIVE, bad input 400 INVALID_KEY_REQUEST + details; unchanged returns 200 changed=false without audit; a change is audited as key_updated and takes effect immediately for entry auth, scope, rate limit and expiry",
+        bulk_revoke_endpoint: "POST /api/fleet/v1/workloads/:id/keys/revoke-all",
+        console_bulk_revoke_endpoint: "POST /api/wanxing/v1/console/workloads/:id/keys/revoke-all",
+        bulk_revoke_fields: ["reason", "keep_key_id"],
+        bulk_revoke_semantics: "revokes every active (not revoked, not expired) key of one workload except optional keep_key_id; body accepts only optional single-line reason <=200 and optional keep_key_id (key id or null); bad input 400 INVALID_KEY_REQUEST + details; unknown workload 404 WORKLOAD_NOT_FOUND, retired workload 409 WORKLOAD_RETIRED; keep_key_id of another workload/unknown 404 KEY_NOT_FOUND, inactive keep key 409 KEY_NOT_ACTIVE; each revoked key gets revoked_at and its own key_revoked workload audit event tagged [bulk] (actor console via console gate, else service); response {workload_id, changed, revoked_count, key_ids, keys, kept_key_id}; zero active keys returns changed=false without audit",
       },
       workload_limits: {
         endpoint: "PUT /api/fleet/v1/workloads/:id/limits",
@@ -617,6 +621,10 @@ export function createWorkloadPlane({
         bulk_reclaim_endpoint: "POST /api/fleet/v1/workloads/:id/leases/reclaim",
         console_bulk_reclaim_endpoint: "POST /api/wanxing/v1/console/workloads/:id/leases/reclaim",
         bulk_reclaim_semantics: "reclaims every active lease of one workload in a single call (no pagination cap); body accepts only optional single-line reason (<=200 chars), bad input 400 INVALID_LEASE_RECLAIM + details, unknown workload 404 WORKLOAD_NOT_FOUND; each reclaimed lease gets reclaimed_at/released_at and its own lease_reclaimed workload audit event tagged [bulk] (actor console via console gate, else service); returns {workload_id, changed, reclaimed_count, lease_ids, leases, workload}; zero active leases returns changed=false without audit; already-accrued charges untouched",
+        extend_endpoint: "POST /api/fleet/v1/leases/:id/extend",
+        console_extend_endpoint: "POST /api/wanxing/v1/console/leases/:id/extend",
+        extend_ttl_range_ms: [ttlMin, ttlMax],
+        extend_semantics: "administratively extends an active lease without shortening it: ttl_ms is required integer within the lease TTL range and reason optional single-line <=200; body accepts only these fields, bad input 400 INVALID_LEASE_EXTEND + details, unknown lease 404 LEASE_NOT_FOUND, non-active lease 409 LEASE_NOT_ACTIVE; new expires_at = max(current expires_at, now + ttl_ms); unchanged returns 200 changed=false without audit; a change writes a lease_extended workload audit event (lease, holder, tenant, old/new expires_at, note; actor console via console gate, else service) and returns {lease, changed, previous_expires_at}",
       },
       audit_export: {
         endpoint: "GET /api/fleet/v1/audit/export",
@@ -631,12 +639,24 @@ export function createWorkloadPlane({
       invocation_export: {
         endpoint: "GET /api/fleet/v1/workloads/:id/invocations/export",
         console_endpoint: "GET /api/wanxing/v1/console/workloads/:id/invocations/export",
-        query: ["outcome", "tenant", "since", "until", "limit"],
+        query: ["outcome", "tenant", "caller", "key_id", "since", "until", "limit"],
         limit_default: 1000,
         limit_max: 5000,
         content_type: "text/csv; charset=utf-8",
         columns: ["id", "started_at", "ended_at", "outcome", "http_status", "error_code", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "method", "path", "duration_ms", "cost_usd", "dispute_status"],
-        semantics: "same outcome/tenant/since/until filters and validation as GET /api/fleet/v1/workloads/:id/invocations; returns UTF-8 CSV with BOM and RFC 4180 quoting, timestamps as ISO-8601, cost_usd from unit_price_usd for accepted calls (blank for pending/rejected or unpriced), cells beginning with = + - @ or tab prefixed with an apostrophe; headers X-Wanxing-Invocations-Total and X-Wanxing-Invocations-Shown report counts and X-Wanxing-Invocations-Limit reports the effective limit; unknown workload 404 WORKLOAD_NOT_FOUND, malformed filter 400 INVALID_QUERY",
+        semantics: "same outcome/tenant/caller/key_id/since/until filters and validation as GET /api/fleet/v1/workloads/:id/invocations; returns UTF-8 CSV with BOM and RFC 4180 quoting, timestamps as ISO-8601, cost_usd from unit_price_usd for accepted calls (blank for pending/rejected or unpriced), cells beginning with = + - @ or tab prefixed with an apostrophe; headers X-Wanxing-Invocations-Total and X-Wanxing-Invocations-Shown report counts and X-Wanxing-Invocations-Limit reports the effective limit; unknown workload 404 WORKLOAD_NOT_FOUND, malformed filter 400 INVALID_QUERY",
+      },
+      invocation_stats: {
+        endpoint: "GET /api/fleet/v1/workloads/:id/invocations/stats",
+        console_endpoint: "GET /api/wanxing/v1/console/workloads/:id/invocations/stats",
+        query: ["window_hours", "tenant"],
+        window_hours_default: 24,
+        window_hours_min: 1,
+        window_hours_max: 168,
+        caller_limit: 20,
+        error_limit: 20,
+        fields: ["workload_id", "generated_at", "window_hours", "window", "filters", "summary", "by_caller_total", "by_caller", "by_error_total", "by_error"],
+        semantics: "aggregates a workload's invocation trace over [now - window_hours*3600s, now] (optional tenant filter): summary counts total/ok/failed/pending/rejected; by_caller groups by caller+caller_kind+key_id with counts, last_call_at, top_error_code/top_error_count, sorted by total desc then caller/caller_kind/key_id asc, top 20; by_error groups non-empty error_code counts sorted by count desc then error_code asc, top 20; malformed window_hours or tenant >100 chars -> 400 INVALID_QUERY, unknown workload 404 WORKLOAD_NOT_FOUND; list and export accept caller (<=200 chars) and key_id (<=100 chars) exact-match filters alongside outcome/tenant/since/until",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -659,7 +679,7 @@ export function createWorkloadPlane({
       },
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "CALLER_KEY_EXPIRED", "KEY_RATE_LIMITED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
-        "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE", "LEASE_NOT_FOUND", "INVALID_LEASE_RECLAIM",
+        "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE", "LEASE_NOT_FOUND", "INVALID_LEASE_RECLAIM", "INVALID_LEASE_EXTEND",
         "INVALID_SLA_TARGET",
         "WORKLOAD_QUOTA_EXCEEDED", "WORKLOAD_RATE_LIMITED", "INVALID_WORKLOAD_LIMITS", "KEY_NOT_ROTATABLE",
         "WORKLOAD_MAINTENANCE", "INVALID_MAINTENANCE", "MAINTENANCE_OVERLAP", "MAINTENANCE_NOT_FOUND",
@@ -1912,6 +1932,86 @@ export function createWorkloadPlane({
       at: t,
     });
     return { ok: true, status: 200, changed: true, key: keyView(updated) };
+  }
+
+  // Runtime plane v19: bulk revoke every active caller key of one workload
+  // in a single operator action, optionally keeping one active key. Each
+  // revoked key gets its own key_revoked audit event tagged [bulk].
+  function bulkRevokeKeys(workloadId, input = {}, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (input == null) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "bulk key revoke body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) if (!["reason", "keep_key_id"].includes(k)) errors.push(`unsupported field "${k}"`);
+    let note = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") {
+        errors.push("reason must be a single-line string (<=200 chars)");
+      } else {
+        const trimmed = input.reason.trim();
+        if (/[\r\n]/.test(trimmed)) errors.push("reason must be a single-line string");
+        else if (trimmed.length > 200) errors.push("reason must be <=200 chars");
+        else note = trimmed;
+      }
+    }
+    let keepKeyId = null;
+    if (input.keep_key_id !== undefined && input.keep_key_id !== null && input.keep_key_id !== "") {
+      if (typeof input.keep_key_id !== "string" || !input.keep_key_id.trim() || input.keep_key_id.trim().length > 100) {
+        errors.push("keep_key_id must be a non-empty string (<=100 chars) or null");
+      } else {
+        keepKeyId = input.keep_key_id.trim();
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid bulk key revoke request", { details: errors }) };
+    }
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot revoke caller keys") };
+    }
+    const t = now();
+    if (keepKeyId) {
+      const keep = store.runtimeWorkloadKeyGet(keepKeyId);
+      if (!keep || keep.workload_id !== workloadId) {
+        return { ok: false, status: 404, error: errorBody("KEY_NOT_FOUND", `unknown caller key: ${keepKeyId}`) };
+      }
+      const expired = keep.expires_at != null && Number(keep.expires_at) <= t;
+      if (keep.revoked_at != null || expired) {
+        return {
+          ok: false, status: 409,
+          error: errorBody("KEY_NOT_ACTIVE", "keep_key_id must reference an active caller key", {
+            key_id: keepKeyId, workload_id: workloadId, status: keep.revoked_at != null ? "revoked" : "expired",
+          }),
+        };
+      }
+    }
+    const actorStr = String(actor || "service").slice(0, 200);
+    const active = store.runtimeWorkloadKeysList(workloadId)
+      .filter((k) => k.revoked_at == null && (k.expires_at == null || Number(k.expires_at) > t) && k.key_id !== keepKeyId)
+      .sort((a, b) => Number(a.created_at) - Number(b.created_at) || String(a.key_id).localeCompare(String(b.key_id)));
+    const revokedKeys = [];
+    for (const k of active) {
+      const updated = store.runtimeWorkloadKeyRevoke(workloadId, k.key_id, t);
+      if (!updated || updated.revoked_at == null) continue;
+      revokedKeys.push(keyView(updated));
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: workloadId, action: "key_revoked",
+        actor: actorStr,
+        reason: `revoked caller key ${k.label} (${k.key_prefix})${note ? ` — ${note}` : ""} [bulk]`,
+        at: t,
+      });
+    }
+    return {
+      ok: true, status: 200,
+      changed: revokedKeys.length > 0,
+      workload_id: workloadId,
+      revoked_count: revokedKeys.length,
+      key_ids: revokedKeys.map((k) => k.key_id),
+      keys: revokedKeys,
+      kept_key_id: keepKeyId,
+    };
   }
 
   // Runtime plane v14: rotate a caller key by issuing a successor with the
@@ -3592,6 +3692,64 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v19: administrative extension of an active lease. New
+  // expires_at = max(current, now + ttl_ms) so it never shortens a lease;
+  // unchanged requests are no-ops without audit, changes write lease_extended.
+  function extendLease(leaseId, input = {}, { actor = "service" } = {}) {
+    if (input == null) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_EXTEND", "extend body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) if (!["ttl_ms", "reason"].includes(k)) errors.push(`unsupported field "${k}"`);
+    let ttl = null;
+    if (input.ttl_ms === undefined || input.ttl_ms === null || input.ttl_ms === "") {
+      errors.push(`ttl_ms is required and must be an integer ${ttlMin}..${ttlMax}`);
+    } else {
+      const raw = input.ttl_ms;
+      const n = typeof raw === "boolean" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < ttlMin || n > ttlMax) errors.push(`ttl_ms must be an integer ${ttlMin}..${ttlMax}`);
+      else ttl = n;
+    }
+    let note = "";
+    if (input.reason !== undefined && input.reason !== null) {
+      if (typeof input.reason !== "string") {
+        errors.push("reason must be a single-line string (<=200 chars)");
+      } else {
+        const trimmed = input.reason.trim();
+        if (/[\r\n]/.test(trimmed)) errors.push("reason must be a single-line string");
+        else if (trimmed.length > 200) errors.push("reason must be <=200 chars");
+        else note = trimmed;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_LEASE_EXTEND", "invalid lease extend request", { details: errors }) };
+    }
+    const t = now();
+    store.runtimeLeaseSweepExpired(t);
+    const row = store.runtimeLeaseGet(leaseId);
+    if (!row) return { ok: false, status: 404, error: errorBody("LEASE_NOT_FOUND", `unknown lease: ${leaseId}`) };
+    if (row.status !== "active") {
+      return { ok: false, status: 409, error: errorBody("LEASE_NOT_ACTIVE", `lease is ${row.status}`, { lease: row }) };
+    }
+    const previousExpiresAt = Number(row.expires_at);
+    const target = Math.max(previousExpiresAt, t + ttl);
+    if (target <= previousExpiresAt) {
+      return { ok: true, status: 200, changed: false, lease: row, previous_expires_at: previousExpiresAt };
+    }
+    const updated = store.runtimeLeaseExtend(leaseId, target);
+    const workload = store.runtimeWorkloadGet(row.workload_id);
+    if (workload) {
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: row.workload_id, action: "lease_extended",
+        actor: String(actor || "service").slice(0, 200),
+        reason: `extended lease ${row.lease_id} (holder ${row.holder || "-"}, tenant ${row.tenant || "-"}) expires ${new Date(previousExpiresAt).toISOString()} -> ${new Date(target).toISOString()}${note ? ` — ${note}` : ""}`,
+        at: t,
+      });
+    }
+    return { ok: true, status: 200, changed: true, lease: updated, previous_expires_at: previousExpiresAt };
+  }
+
   function listLeases(query = {}) {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -3717,6 +3875,22 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v19: caller/key_id are exact-match trace filters (caller
+  // max 200 chars, key_id max 100 chars); malformed values are 400 INVALID_QUERY.
+  function parseCallerKeyQuery(query = {}) {
+    const rawCaller = query.caller;
+    const rawKey = query.key_id;
+    const caller = rawCaller !== undefined && rawCaller !== null && String(rawCaller).trim() !== "" ? String(rawCaller).trim() : null;
+    const keyId = rawKey !== undefined && rawKey !== null && String(rawKey).trim() !== "" ? String(rawKey).trim() : null;
+    if (caller && caller.length > 200) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "caller must be <=200 chars") };
+    }
+    if (keyId && keyId.length > 100) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "key_id must be <=100 chars") };
+    }
+    return { ok: true, caller, keyId };
+  }
+
   function listInvocations(workloadId, query = {}) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
@@ -3734,10 +3908,12 @@ export function createWorkloadPlane({
     if (since != null && until != null && since > until) {
       return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
     }
+    const ck = parseCallerKeyQuery(query);
+    if (!ck.ok) return ck;
     const limitRaw = Number(query.limit);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 500) : 50;
     const priced = row.unit_price_usd != null;
-    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, since, until }).map((inv) => ({
+    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until }).map((inv) => ({
       ...inv,
       cost: {
         currency: "USD",
@@ -3747,12 +3923,12 @@ export function createWorkloadPlane({
         basis: "calls",
       },
     }));
-    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, since, until });
+    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until });
     const summary = { shown: invocations.length, limit, ...counts };
     const totals = store.runtimeInvocationTotals().get(row.id) || {
       calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, calls_rejected: 0, last_call_at: null,
     };
-    const filtered = Boolean(outcome || tenant || since != null || until != null);
+    const filtered = Boolean(outcome || tenant || ck.caller || ck.keyId || since != null || until != null);
     const accepted = counts.ok + counts.failed + counts.pending;
     const usageCostUsd = priced && totals.calls_total > 0 ? round6(totals.calls_total * row.unit_price_usd) : null;
     const traceCostUsd = priced && accepted > 0 ? round6(accepted * row.unit_price_usd) : null;
@@ -3762,7 +3938,7 @@ export function createWorkloadPlane({
         generated_at: now(),
         contract: RUNTIME_CONTRACT,
         workload_id: row.id,
-        filters: { outcome, tenant, since, until },
+        filters: { outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until },
         pricing: { currency: "USD", unit_price_usd: row.unit_price_usd, priced, basis: "calls" },
         summary,
         reconciliation: {
@@ -3800,11 +3976,13 @@ export function createWorkloadPlane({
     if (since != null && until != null && since > until) {
       return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
     }
+    const ck = parseCallerKeyQuery(query);
+    if (!ck.ok) return ck;
     const limitRaw = Number(query.limit);
     const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 5000) : 1000;
     const priced = row.unit_price_usd != null && Number.isFinite(Number(row.unit_price_usd));
-    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, since, until, maxLimit: 5000 });
-    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, since, until });
+    const invocations = store.runtimeInvocationList(workloadId, { limit, outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until, maxLimit: 5000 });
+    const counts = store.runtimeInvocationSummary(workloadId, { outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until });
     const header = [
       "id", "started_at", "ended_at", "outcome", "http_status", "error_code",
       "tenant", "caller", "caller_kind", "key_id", "version", "holder",
@@ -3828,7 +4006,51 @@ export function createWorkloadPlane({
       total: counts.total,
       shown: invocations.length,
       limit,
-      filters: { outcome, tenant, since, until, limit },
+      filters: { outcome, tenant, caller: ck.caller, key_id: ck.keyId, since, until, limit },
+    };
+  }
+
+  // Runtime plane v19: per-caller and per-error aggregation of a workload's
+  // invocation trace over an explicit window (1..168 hours, default 24).
+  function invocationStats(workloadId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    let hours = 24;
+    if (query.window_hours !== undefined && query.window_hours !== "") {
+      const raw = String(query.window_hours).trim();
+      if (!/^\d+$/.test(raw)) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer 1..168") };
+      }
+      hours = Number(raw);
+      if (hours < 1 || hours > 168) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "window_hours must be an integer 1..168") };
+      }
+    }
+    const tenant = query.tenant !== undefined && query.tenant !== null && String(query.tenant).trim() !== "" ? String(query.tenant).trim() : null;
+    if (tenant && tenant.length > 100) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "tenant must be <=100 chars") };
+    }
+    const t = now();
+    const since = t - hours * 3600 * 1000;
+    const until = t;
+    const summary = store.runtimeInvocationSummary(workloadId, { tenant, since, until });
+    const callers = store.runtimeInvocationCallerStats(workloadId, { tenant, since, until });
+    const errors = store.runtimeInvocationErrorStats(workloadId, { tenant, since, until });
+    return {
+      ok: true, status: 200,
+      body: {
+        generated_at: t,
+        contract: RUNTIME_CONTRACT,
+        workload_id: row.id,
+        window_hours: hours,
+        window: { since, until },
+        filters: { tenant },
+        summary,
+        by_caller_total: callers.length,
+        by_caller: callers.slice(0, 20),
+        by_error_total: errors.length,
+        by_error: errors.slice(0, 20),
+      },
     };
   }
 
@@ -4506,6 +4728,7 @@ export function createWorkloadPlane({
     listKeys,
     createKey,
     revokeKey,
+    bulkRevokeKeys,
     updateKey,
     rotateKey,
     setWorkloadLimits,
@@ -4531,6 +4754,7 @@ export function createWorkloadPlane({
     releaseLease,
     reclaimLease,
     bulkReclaimLeases,
+    extendLease,
     listLeases,
     listAuditEvents,
     exportAuditEvents,
@@ -4538,6 +4762,7 @@ export function createWorkloadPlane({
     alertSignals,
     listInvocations,
     exportInvocationsCsv,
+    invocationStats,
     slaFor,
     listSettlements,
     getSettlement,

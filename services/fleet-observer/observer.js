@@ -1506,6 +1506,15 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v19: per-caller / per-error aggregation over an explicit
+  // trace window (1..168 hours) with optional tenant filter.
+  app.get("/api/fleet/v1/workloads/:id/invocations/stats", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.invocationStats(req.params.id, req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
+  });
+
   // Runtime plane v18: CSV export of one workload's invocation trace with the
   // same filters as GET /invocations and a larger row ceiling (default 1000, max 5000).
   app.get("/api/fleet/v1/workloads/:id/invocations/export", capGate("workloads"), (req, res) => {
@@ -1820,6 +1829,18 @@ export function createObserver({
     res.status(result.status).json(result.key);
   });
 
+  // Runtime plane v19: bulk revoke every active caller key of one workload.
+  app.post("/api/fleet/v1/workloads/:id/keys/revoke-all", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.bulkRevokeKeys(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      workload_id: result.workload_id, changed: result.changed,
+      revoked_count: result.revoked_count, key_ids: result.key_ids,
+      keys: result.keys, kept_key_id: result.kept_key_id,
+    });
+  });
+
   app.post("/api/fleet/v1/workloads/:id/keys/:keyId/revoke", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const result = workloadPlane.revokeKey(req.params.id, req.params.keyId, { actor: actorFrom(req) });
@@ -1914,6 +1935,17 @@ export function createObserver({
     const result = workloadPlane.reclaimLease(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json({ lease: result.lease, workload: result.workload });
+  });
+
+  // Runtime plane v19: administrative extension of an active lease; never shortens.
+  app.post("/api/fleet/v1/leases/:id/extend", capGate("leases"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.extendLease(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({
+      lease: result.lease, changed: result.changed,
+      previous_expires_at: result.previous_expires_at,
+    });
   });
 
   // Runtime plane v18: reclaim every active lease of one workload at once.

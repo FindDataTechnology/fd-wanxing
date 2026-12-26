@@ -1067,11 +1067,13 @@ export function createEventStore({ file, pgUri } = {}) {
     return acc.size;
   };
 
-  function invocationWhere(workloadId, { outcome = null, tenant = null, since = null, until = null } = {}) {
+  function invocationWhere(workloadId, { outcome = null, tenant = null, caller = null, key_id = null, since = null, until = null } = {}) {
     const where = ["i.workload_id = ?"];
     const args = [workloadId];
     if (outcome) { where.push("i.outcome = ?"); args.push(outcome); }
     if (tenant) { where.push("i.tenant = ?"); args.push(tenant); }
+    if (caller) { where.push("i.caller = ?"); args.push(caller); }
+    if (key_id) { where.push("i.key_id = ?"); args.push(key_id); }
     if (since != null) { where.push("i.started_at >= ?"); args.push(Number(since)); }
     if (until != null) { where.push("i.started_at <= ?"); args.push(Number(until)); }
     return { where, args };
@@ -2077,6 +2079,15 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeLeaseGet(leaseId);
     },
 
+    // Runtime plane v19: administrative extension of an active lease's expiry.
+    // Never shortens (caller computes max(current, now + ttl_ms)); heartbeat_at
+    // is left untouched because this is an operator action, not a worker beat.
+    runtimeLeaseExtend(leaseId, expiresAt) {
+      db.prepare(`UPDATE runtime_leases SET expires_at = ?
+        WHERE lease_id = ? AND status = 'active'`).run(Number(expiresAt), leaseId);
+      return this.runtimeLeaseGet(leaseId);
+    },
+
     // Runtime plane v18: all currently active leases of one workload, oldest
     // first, with no pagination cap (bulk administrative reclaim must not miss
     // leases beyond the list page ceiling).
@@ -2275,8 +2286,8 @@ export function createEventStore({ file, pgUri } = {}) {
       return out;
     },
 
-    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null, since = null, until = null, maxLimit = 500 } = {}) {
-      const { where, args } = invocationWhere(workloadId, { outcome, tenant, since, until });
+    runtimeInvocationList(workloadId, { limit = 50, outcome = null, tenant = null, caller = null, key_id = null, since = null, until = null, maxLimit = 500 } = {}) {
+      const { where, args } = invocationWhere(workloadId, { outcome, tenant, caller, key_id, since, until });
       const n = Math.max(1, Math.min(Number(limit) || 50, Number(maxLimit) || 500));
       const rows = db.prepare(`SELECT i.*, l.holder AS holder
         FROM runtime_invocations i
@@ -2379,8 +2390,64 @@ export function createEventStore({ file, pgUri } = {}) {
       return rows.map((r) => r.settlement_id);
     },
 
-    runtimeInvocationSummary(workloadId, { outcome = null, tenant = null, since = null, until = null } = {}) {
-      const { where, args } = invocationWhere(workloadId, { outcome, tenant, since, until });
+    runtimeInvocationCallerStats(workloadId, { tenant = null, since = null, until = null } = {}) {
+      const { where, args } = invocationWhere(workloadId, { tenant, since, until });
+      const rows = db.prepare(`SELECT i.caller, i.caller_kind, i.key_id, COUNT(*) AS total,
+          SUM(CASE WHEN i.outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
+          SUM(CASE WHEN i.outcome = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN i.outcome = 'pending' THEN 1 ELSE 0 END) AS pending,
+          SUM(CASE WHEN i.outcome = 'rejected' THEN 1 ELSE 0 END) AS rejected,
+          MAX(i.started_at) AS last_call_at
+        FROM runtime_invocations i WHERE ${where.join(" AND ")}
+        GROUP BY i.caller, i.caller_kind, i.key_id`).all(...args);
+      const errRows = db.prepare(`SELECT i.caller, i.caller_kind, i.key_id, i.error_code, COUNT(*) AS n
+        FROM runtime_invocations i WHERE ${where.join(" AND ")} AND i.error_code IS NOT NULL AND i.error_code != ''
+        GROUP BY i.caller, i.caller_kind, i.key_id, i.error_code`).all(...args);
+      const groupKey = (caller, kind, keyId) => JSON.stringify([String(caller ?? ""), String(kind ?? ""), keyId == null ? null : String(keyId)]);
+      const topErr = new Map();
+      for (const er of errRows) {
+        const gk = groupKey(er.caller, er.caller_kind, er.key_id);
+        const cur = topErr.get(gk);
+        const n = Number(er.n) || 0;
+        if (!cur || n > cur.n || (n === cur.n && String(er.error_code) < String(cur.code))) {
+          topErr.set(gk, { code: String(er.error_code), n });
+        }
+      }
+      const groups = rows.map((r) => {
+        const gk = groupKey(r.caller, r.caller_kind, r.key_id);
+        const te = topErr.get(gk);
+        return {
+          caller: String(r.caller ?? "").trim() || null,
+          caller_kind: r.caller_kind || null,
+          key_id: r.key_id == null ? null : String(r.key_id),
+          total: Number(r.total) || 0,
+          ok: Number(r.ok) || 0,
+          failed: Number(r.failed) || 0,
+          pending: Number(r.pending) || 0,
+          rejected: Number(r.rejected) || 0,
+          last_call_at: r.last_call_at == null ? null : Number(r.last_call_at),
+          top_error_code: te ? te.code : null,
+          top_error_count: te ? te.n : 0,
+        };
+      });
+      groups.sort((a, b) => b.total - a.total
+        || String(a.caller ?? "").localeCompare(String(b.caller ?? ""))
+        || String(a.caller_kind ?? "").localeCompare(String(b.caller_kind ?? ""))
+        || String(a.key_id ?? "").localeCompare(String(b.key_id ?? "")));
+      return groups;
+    },
+
+    runtimeInvocationErrorStats(workloadId, { tenant = null, since = null, until = null } = {}) {
+      const { where, args } = invocationWhere(workloadId, { tenant, since, until });
+      const rows = db.prepare(`SELECT i.error_code, COUNT(*) AS n
+        FROM runtime_invocations i WHERE ${where.join(" AND ")} AND i.error_code IS NOT NULL AND i.error_code != ''
+        GROUP BY i.error_code`).all(...args);
+      return rows.map((r) => ({ error_code: String(r.error_code), count: Number(r.n) || 0 }))
+        .sort((a, b) => b.count - a.count || a.error_code.localeCompare(b.error_code));
+    },
+
+    runtimeInvocationSummary(workloadId, { outcome = null, tenant = null, caller = null, key_id = null, since = null, until = null } = {}) {
+      const { where, args } = invocationWhere(workloadId, { outcome, tenant, caller, key_id, since, until });
       const r = db.prepare(`SELECT COUNT(*) AS total,
           SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
           SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed,

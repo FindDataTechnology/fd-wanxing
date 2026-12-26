@@ -206,6 +206,13 @@ export function OpsView() {
   const [leaseBulkMsg, setLeaseBulkMsg] = useState("");
   const [traceExportBusy, setTraceExportBusy] = useState(null);
   const [traceExportErr, setTraceExportErr] = useState("");
+  // Runtime plane v19: bulk caller-key revoke, administrative lease extend and
+  // per-workload invocation caller/error aggregation.
+  const [keyBulkDrafts, setKeyBulkDrafts] = useState({}); // workloadId -> {reason, keep_key_id}
+  const [keyBulkMsg, setKeyBulkMsg] = useState({}); // workloadId -> string
+  const [leaseExtendDrafts, setLeaseExtendDrafts] = useState({}); // lease_id -> seconds string
+  const [leaseMsg, setLeaseMsg] = useState("");
+  const [workloadTraceStats, setWorkloadTraceStats] = useState({}); // id -> {loading,error,data}
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), alongside the workload audit above.
   const [tenantAudit, setTenantAudit] = useState(null); // {events,total,shown}
@@ -367,14 +374,26 @@ export function OpsView() {
 
   const loadWorkloadTrace = async (id, windowKey = workloadTraceWindow) => {
     setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
+    setWorkloadTraceStats((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
+    const since = windowKey === "1h" ? `&since=${Date.now() - 3600000}` : windowKey === "24h" ? `&since=${Date.now() - 86400000}` : "";
+    const statsHours = windowKey === "1h" ? 1 : windowKey === "24h" ? 24 : 168;
+    const statsPromise = authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/invocations/stats?window_hours=${statsHours}`)
+      .then(async (rs) => ({ ok: rs.ok, status: rs.status, d: await rs.json().catch(() => null) }))
+      .catch((e) => ({ ok: false, status: 0, d: null, err: e }));
     try {
-      const since = windowKey === "1h" ? `&since=${Date.now() - 3600000}` : windowKey === "24h" ? `&since=${Date.now() - 86400000}` : "";
       const r = await authFetch(`/api/fleet/v1/workloads/${encodeURIComponent(id)}/invocations?limit=50${since}`);
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: false, error: "", data: d } }));
     } catch (err) {
       setWorkloadTrace((prev) => ({ ...prev, [id]: { loading: false, error: String(err?.message || err), data: prev[id]?.data ?? null } }));
+    }
+    const statsRes = await statsPromise;
+    if (statsRes.ok && statsRes.d) {
+      setWorkloadTraceStats((prev) => ({ ...prev, [id]: { loading: false, error: "", data: statsRes.d } }));
+    } else {
+      const msg = statsRes.d?.error?.message || statsRes.d?.error || statsRes.err?.message || `HTTP ${statsRes.status || "error"}`;
+      setWorkloadTraceStats((prev) => ({ ...prev, [id]: { loading: false, error: String(msg), data: prev[id]?.data ?? null } }));
     }
   };
 
@@ -735,6 +754,7 @@ export function OpsView() {
   const reclaimLease = async (leaseId) => {
     setLeaseBusy(leaseId);
     setLeaseErr("");
+    setLeaseMsg("");
     try {
       const reason = String(leaseReclaimDrafts[leaseId] ?? "").trim();
       const r = await authFetch(`/api/wanxing/v1/console/leases/${encodeURIComponent(leaseId)}/reclaim`, {
@@ -763,6 +783,51 @@ export function OpsView() {
     }
   };
 
+  // Runtime plane v19: administrative extension of an active lease; ttl_ms is
+  // 1..300s from now while never shortening the current expiry.
+  const extendLease = async (leaseId) => {
+    const secsRaw = String(leaseExtendDrafts[leaseId] ?? "60").trim();
+    const secs = Number(secsRaw);
+    if (!Number.isInteger(secs) || secs < 1 || secs > 300) {
+      setLeaseErr("延长秒数必须是 1–300 的整数");
+      return;
+    }
+    setLeaseBusy(`extend:${leaseId}`);
+    setLeaseErr("");
+    setLeaseMsg("");
+    try {
+      const reason = String(leaseReclaimDrafts[leaseId] ?? "").trim();
+      const body = { ttl_ms: secs * 1000 };
+      if (reason) body.reason = reason;
+      const r = await authFetch(`/api/wanxing/v1/console/leases/${encodeURIComponent(leaseId)}/extend`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      setLeaseExtendDrafts((prev) => {
+        const next = { ...prev };
+        delete next[leaseId];
+        return next;
+      });
+      setLeaseMsg(d?.changed === false
+        ? `租约 ${leaseId} 未变化（新到期时间不晚于当前）`
+        : `已延长租约 ${leaseId} 至 ${fmtWhen(d?.lease?.expires_at)}`);
+      await loadActiveLeases();
+      await loadAuditEvents();
+      await reloadWorkloadBoard();
+    } catch (err) {
+      setLeaseErr(String(err?.message || err));
+    } finally {
+      setLeaseBusy(null);
+    }
+  };
+
   const bulkReclaimLeases = async (e) => {
     e.preventDefault();
     const workloadId = String(leaseBulkDraft.workload_id ?? "").trim();
@@ -772,6 +837,7 @@ export function OpsView() {
     }
     setLeaseBusy("__bulk__");
     setLeaseErr("");
+    setLeaseMsg("");
     setLeaseBulkMsg("");
     try {
       const reason = String(leaseBulkDraft.reason ?? "").trim();
@@ -1851,6 +1917,47 @@ export function OpsView() {
     }
   };
 
+  // Runtime plane v19: bulk revoke every active caller key of one workload,
+  // optionally keeping one active key; each revoked key writes a [bulk] audit.
+  const bulkRevokeWorkloadKeys = async (e, id) => {
+    e.preventDefault();
+    const draft = keyBulkDrafts[id] || { reason: "", keep_key_id: "" };
+    setWorkloadMetaBusy(`${id}:keys-bulk-revoke`);
+    setWorkloadMetaErr("");
+    setKeyBulkMsg((prev) => ({ ...prev, [id]: "" }));
+    try {
+      const body = {};
+      const reason = String(draft.reason ?? "").trim();
+      if (reason) body.reason = reason;
+      const keep = String(draft.keep_key_id ?? "").trim();
+      if (keep) body.keep_key_id = keep;
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys/revoke-all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      const n = Number(d?.revoked_count) || 0;
+      setKeyBulkMsg((prev) => ({
+        ...prev,
+        [id]: n > 0 ? `已吊销 ${n} 个活跃凭据${d?.kept_key_id ? `（保留 ${d.kept_key_id}）` : ""}` : "没有可吊销的活跃凭据",
+      }));
+      if (issuedWorkloadKey?.workload_id === id) setIssuedWorkloadKey(null);
+      setKeyBulkDrafts((prev) => ({ ...prev, [id]: { reason: "", keep_key_id: "" } }));
+      await refreshWorkloadMeta(id);
+      await loadAuditEvents();
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
   const openWorkloadKeyEdit = (w, k) => {
     setWorkloadMetaErr("");
     setKeyEdit({
@@ -2536,6 +2643,7 @@ export function OpsView() {
             >刷新租约</button>
           </div>
           {leaseErr && <div data-testid="runtime-leases-error" className="text-xs text-rose-600 dark:text-rose-400">租约操作失败：{leaseErr}</div>}
+          {leaseMsg && <div data-testid="runtime-leases-msg" className="text-xs text-emerald-700 dark:text-emerald-300">{leaseMsg}</div>}
           {leasePanel?.summary && (
             <div className="text-[11px] text-slate-400">
               活跃 <b>{leasePanel.summary.active ?? 0}</b> · 已释放 {leasePanel.summary.released ?? 0} · 已过期 {leasePanel.summary.expired ?? 0} · 强制回收 {leasePanel.summary.reclaimed ?? 0} · 泄漏 {leasePanel.summary.leaked_active ?? 0}
@@ -2549,10 +2657,25 @@ export function OpsView() {
               <span className="text-slate-500">{l.tenant} / {l.holder || "—"}</span>
               <span className="text-slate-400">到期 {fmtWhen(l.expires_at)}</span>
               <input
+                data-testid={`lease-extend-secs-${l.lease_id}`}
+                className={`${wInputCls} w-20`}
+                value={leaseExtendDrafts[l.lease_id] ?? "60"}
+                placeholder="秒 1–300"
+                title="延长后的剩余有效期（当前+秒数，若晚于原到期时间则更新；不会缩短）"
+                onChange={(e) => setLeaseExtendDrafts((prev) => ({ ...prev, [l.lease_id]: e.target.value }))}
+              />
+              <button
+                type="button"
+                data-testid={`lease-extend-${l.lease_id}`}
+                disabled={Boolean(leaseBusy)}
+                onClick={() => extendLease(l.lease_id)}
+                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+              >{leaseBusy === `extend:${l.lease_id}` ? "延长中…" : "延长有效期"}</button>
+              <input
                 data-testid={`lease-reclaim-reason-${l.lease_id}`}
                 className={`${wInputCls} max-w-[14rem]`}
                 value={leaseReclaimDrafts[l.lease_id] ?? ""}
-                placeholder="回收原因（可空）"
+                placeholder="操作原因（回收/延长，可空）"
                 onChange={(e) => setLeaseReclaimDrafts((prev) => ({ ...prev, [l.lease_id]: e.target.value }))}
               />
               <button
@@ -3444,6 +3567,7 @@ export function OpsView() {
                 const keys = meta.data?.keys?.keys ?? [];
                 const vd = versionDrafts[w.id] || { version: "", entry_url: "" };
                 const kd = keyDrafts[w.id] || { label: "", pinned_version: "", tenant: "", methods: "", path_prefixes: "" };
+                const kbd = keyBulkDrafts[w.id] || { reason: "", keep_key_id: "" };
                 const rolloutData = meta.data?.rollout || null;
                 const activeRollout = rolloutData?.active_rollout || null;
                 const rolloutHistory = Array.isArray(rolloutData?.rollouts) ? rolloutData.rollouts : [];
@@ -3905,6 +4029,36 @@ export function OpsView() {
                               className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
                             >{workloadMetaBusy === `${w.id}:key-create` ? "签发中…" : "签发凭据"}</button>
                           </form>
+                          <form onSubmit={(e) => bulkRevokeWorkloadKeys(e, w.id)} data-testid={`workload-keys-bulk-form-${w.id}`} className="flex flex-wrap gap-1 items-end border-t border-slate-100 dark:border-slate-900 pt-2">
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">保留凭据 ID（可空）</span>
+                              <input
+                                data-testid={`workload-keys-bulk-keep-${w.id}`}
+                                className={wInputCls}
+                                value={kbd.keep_key_id ?? ""}
+                                placeholder="空=全部吊销"
+                                onChange={(e) => setKeyBulkDrafts((prev) => ({ ...prev, [w.id]: { ...kbd, keep_key_id: e.target.value } }))}
+                              />
+                            </label>
+                            <label className="text-xs space-y-1">
+                              <span className="block text-slate-500">原因（可空）</span>
+                              <input
+                                data-testid={`workload-keys-bulk-reason-${w.id}`}
+                                className={wInputCls}
+                                value={kbd.reason ?? ""}
+                                placeholder="批量吊销原因"
+                                onChange={(e) => setKeyBulkDrafts((prev) => ({ ...prev, [w.id]: { ...kbd, reason: e.target.value } }))}
+                              />
+                            </label>
+                            <button
+                              type="submit"
+                              data-testid={`workload-keys-bulk-revoke-${w.id}`}
+                              disabled={Boolean(workloadMetaBusy)}
+                              className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs disabled:opacity-50"
+                            >{workloadMetaBusy === `${w.id}:keys-bulk-revoke` ? "批量吊销中…" : "批量吊销活跃凭据"}</button>
+                            {keyBulkMsg[w.id] && <span data-testid={`workload-keys-bulk-msg-${w.id}`} className="text-xs text-emerald-700 dark:text-emerald-300">{keyBulkMsg[w.id]}</span>}
+                            <span className="text-[11px] text-slate-400 w-full">POST /workloads/:id/keys/revoke-all · 吊销此负载全部活跃凭据（保留 keep_key_id 指定的一个），逐个写 key_revoked [bulk] 审计</span>
+                          </form>
                           <div className="text-xs text-slate-400">原始密钥只在签发时显示一次；入口用 Authorization: Bearer wxk_... 调用，租户/标签/版本锁定/作用域权限以凭据为准；越权入口调用返回 403 KEY_SCOPE_DENIED，过期凭据返回 401 CALLER_KEY_EXPIRED（不再阻塞旧版本退役），超过每分钟上限返回 429 KEY_RATE_LIMITED（带 Retry-After，只统计已接受调用）；均记入拒绝轨迹（不建租约、不计费）。</div>
                         </div>
                       </div>
@@ -4052,6 +4206,8 @@ export function OpsView() {
               {workloadTraceId === w.id && (() => {
                 const tr = workloadTrace[w.id] || {};
                 const data = tr.data;
+                const st = workloadTraceStats[w.id] || {};
+                const stData = st.data;
                 const rows = data?.invocations ?? [];
                 return (
                   <div className="mt-2 overflow-x-auto rounded border border-slate-100 dark:border-slate-900" data-testid={`workload-trace-${w.id}`}>
@@ -4096,6 +4252,20 @@ export function OpsView() {
                       >{traceExportBusy === w.id ? "导出中…" : "导出轨迹 CSV"}</button>
                     </div>
                     {traceExportErr && <div data-testid={`workload-trace-export-error-${w.id}`} className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">导出失败：{traceExportErr}</div>}
+                    {st.error && <div data-testid={`workload-trace-stats-error-${w.id}`} className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">调用方聚合失败：{st.error}</div>}
+                    {stData && (
+                      <div data-testid={`workload-trace-stats-${w.id}`} className="px-2 py-1 text-xs text-slate-500 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-100 dark:border-slate-900">
+                        <span>调用方聚合（近 {stData.window_hours}h）· 调用方 <b>{stData.by_caller_total ?? 0}</b> · 错误码 <b>{stData.by_error_total ?? 0}</b></span>
+                        {(stData.by_caller ?? []).slice(0, 4).map((c) => (
+                          <span key={`c-${c.caller ?? ""}-${c.caller_kind ?? ""}-${c.key_id ?? ""}`}>
+                            {c.caller ?? "—"}（{c.caller_kind || "—"}）{c.total} 次{c.top_error_code ? ` · 主错 ${c.top_error_code}×${c.top_error_count}` : ""}
+                          </span>
+                        ))}
+                        {(stData.by_error ?? []).slice(0, 4).map((e) => (
+                          <span key={`e-${e.error_code}`} className="font-mono">{e.error_code}×{e.count}</span>
+                        ))}
+                      </div>
+                    )}
                     {tr.error && <div className="px-2 py-1 text-xs text-rose-600 dark:text-rose-400">加载失败：{tr.error}</div>}
                     {tr.loading && !data && <div className="px-2 py-2 text-xs text-slate-500">加载中…</div>}
                     {data && rows.length === 0 && (

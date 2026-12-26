@@ -1636,3 +1636,44 @@ test("runtime plane v18: OpsView exposes caller-key policy edit row, bulk active
     assert.ok(src.includes(needle), `OpsView.jsx should contain v18 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v19: caller-key bulk revoke + lease admin extend + invocation caller insights ──
+test("runtime plane v19: OpsView exposes bulk caller-key revoke form, active-lease extend controls and invocation caller/error stats summary", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-keys-bulk-form-",
+    "workload-keys-bulk-keep-",
+    "workload-keys-bulk-reason-",
+    "workload-keys-bulk-revoke-",
+    "workload-keys-bulk-msg-",
+    "bulkRevokeWorkloadKeys",
+    "/keys/revoke-all",
+    "keep_key_id",
+    "批量吊销活跃凭据",
+    "保留凭据 ID",
+    "没有可吊销的活跃凭据",
+    "keyBulkDrafts",
+    "keyBulkMsg",
+    "lease-extend-secs-",
+    "lease-extend-",
+    "extendLease",
+    "leaseExtendDrafts",
+    "/extend",
+    "延长有效期",
+    "延长秒数必须是 1–300 的整数",
+    "未变化（新到期时间不晚于当前）",
+    "操作原因（回收/延长，可空）",
+    "leaseMsg",
+    "workload-trace-stats-",
+    "workload-trace-stats-error-",
+    "workloadTraceStats",
+    "/invocations/stats",
+    "调用方聚合",
+    "主错",
+    "by_caller_total",
+    "by_error_total",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v19 marker: ${needle}`);
+  }
+});
