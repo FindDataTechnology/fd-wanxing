@@ -422,6 +422,14 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/listing/approve`));
     app.post("/api/wanxing/v1/console/workloads/:id/listing/reject", express.json({ limit: "8kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/listing/reject`));
+    // Runtime plane v7: admission allowlist + spend budget guard under the
+    // console gate; observer stays the single validator/auditor/enforcer.
+    app.post("/api/wanxing/v1/console/workloads/:id/admission", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/admission`));
+    app.post("/api/wanxing/v1/console/workloads/:id/budget", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget`));
+    app.post("/api/wanxing/v1/console/workloads/:id/budget/clear", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget/clear`));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

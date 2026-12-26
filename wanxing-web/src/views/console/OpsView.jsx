@@ -120,6 +120,12 @@ export function OpsView() {
   const [listingDrafts, setListingDrafts] = useState({}); // id -> {description,category,calling_method,playground_enabled,playground_path,playground_method}
   const [listingRejectDrafts, setListingRejectDrafts] = useState({}); // id -> reason
   const [retireDrafts, setRetireDrafts] = useState({}); // id -> {reason, migration_advice}
+  // Runtime plane v7: admission allowlist + spend budget guard per workload.
+  const [workloadGuardId, setWorkloadGuardId] = useState(null);
+  const [workloadGuardBusy, setWorkloadGuardBusy] = useState(null); // `${id}:admission|budget|budget/clear`
+  const [workloadGuardErr, setWorkloadGuardErr] = useState("");
+  const [admissionDrafts, setAdmissionDrafts] = useState({}); // id -> {mode, tenants}
+  const [budgetDrafts, setBudgetDrafts] = useState({}); // id -> {limit_usd, period}
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -432,6 +438,84 @@ export function OpsView() {
 
   const approveWorkloadListing = (id) => postListingAction(id, "approve", {});
   const rejectWorkloadListing = (id) => postListingAction(id, "reject", { reason: String(listingRejectDrafts[id] ?? "").trim() });
+
+  const toggleWorkloadGuard = (w) => {
+    setWorkloadGuardErr("");
+    if (workloadGuardId === w.id) {
+      setWorkloadGuardId(null);
+      return;
+    }
+    setAdmissionDrafts((prev) => (prev[w.id] ? prev : {
+      ...prev,
+      [w.id]: { mode: w.admission?.mode ?? "open", tenants: (w.admission?.allowed_tenants ?? []).join(", ") },
+    }));
+    setBudgetDrafts((prev) => (prev[w.id] ? prev : {
+      ...prev,
+      [w.id]: { limit_usd: w.budget?.configured ? String(w.budget.limit_usd) : "", period: w.budget?.period ?? "monthly" },
+    }));
+    setWorkloadGuardId(w.id);
+  };
+
+  const postGuardAction = async (id, path, body) => {
+    setWorkloadGuardBusy(`${id}:${path}`);
+    setWorkloadGuardErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const detail = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${detail}`);
+      }
+      if (path === "admission" && d?.admission) {
+        setAdmissionDrafts((prev) => ({
+          ...prev,
+          [id]: { mode: d.admission.mode, tenants: (d.admission.allowed_tenants ?? []).join(", ") },
+        }));
+      }
+      if (path === "budget" && d?.budget?.configured) {
+        setBudgetDrafts((prev) => ({
+          ...prev,
+          [id]: { limit_usd: String(d.budget.limit_usd), period: d.budget.period },
+        }));
+      }
+      if (path === "budget/clear") {
+        setBudgetDrafts((prev) => ({ ...prev, [id]: { limit_usd: "", period: prev[id]?.period ?? "monthly" } }));
+      }
+      await reloadWorkloadBoard();
+      return d;
+    } catch (err) {
+      setWorkloadGuardErr(String(err?.message || err));
+      return null;
+    } finally {
+      setWorkloadGuardBusy(null);
+    }
+  };
+
+  const saveAdmission = async (e, id) => {
+    e.preventDefault();
+    const draft = admissionDrafts[id] || { mode: "open", tenants: "" };
+    const tenants = String(draft.tenants ?? "").split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+    const body = draft.mode === "allowlist" ? { mode: "allowlist", allowed_tenants: tenants } : { mode: "open" };
+    await postGuardAction(id, "admission", body);
+  };
+
+  const saveBudget = async (e, id) => {
+    e.preventDefault();
+    const draft = budgetDrafts[id] || { limit_usd: "", period: "monthly" };
+    const limit = Number(draft.limit_usd);
+    if (!Number.isFinite(limit)) {
+      setWorkloadGuardErr("预算上限必须是数字（USD）");
+      return;
+    }
+    await postGuardAction(id, "budget", { limit_usd: limit, period: draft.period || "monthly" });
+  };
+
+  const clearBudget = (id) => postGuardAction(id, "budget/clear", {});
 
   const loadWorkloadMeta = async (id) => {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
@@ -1123,6 +1207,12 @@ export function OpsView() {
                   {w.sla_window?.target != null ? ` · 目标 ${Number(w.sla_window.target) * 100}%` : ""}）
                 </span>
                 <span>租约：<b>{w.quota?.active_leases ?? 0}</b>/{w.quota?.max_concurrent_leases ?? "-"} 并发 · 配额 {w.quota?.max_calls_per_minute ?? "-"}/min（近 1 分钟 {w.quota?.calls_last_minute ?? 0}）</span>
+                <span data-testid={`workload-guard-summary-${w.id}`}>
+                  准入：<b>{w.admission?.mode === "allowlist" ? `白名单 ${w.admission.allowed_tenants?.length ?? 0} 租户` : "开放"}</b>
+                  {" "}· 预算：<b>{w.budget?.configured
+                    ? `${w.budget.period === "daily" ? "每日" : "每月"} $${w.budget.limit_usd}（已用 $${w.budget.spent_usd ?? "—"}${w.budget.exceeded ? " · 已触顶" : ""}）`
+                    : "未设置"}</b>
+                </span>
               </div>
               <div className="text-xs text-slate-400 font-mono truncate" title={w.entry?.stable_path}>
                 稳定入口：{w.entry?.stable_path}
@@ -1146,6 +1236,12 @@ export function OpsView() {
                   onClick={() => toggleWorkloadListing(w)}
                   className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
                 >{workloadListingId === w.id ? "收起上架与退役" : "上架与退役"}</button>
+                <button
+                  type="button"
+                  data-testid={`workload-guard-toggle-${w.id}`}
+                  onClick={() => toggleWorkloadGuard(w)}
+                  className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-xs"
+                >{workloadGuardId === w.id ? "收起准入与预算" : "准入与预算"}</button>
                 <button
                   type="button"
                   data-testid={`workload-meta-toggle-${w.id}`}
@@ -1341,6 +1437,128 @@ export function OpsView() {
                   </div>
                 </div>
               )}
+              {workloadGuardId === w.id && (() => {
+                const ad = admissionDrafts[w.id] || {
+                  mode: w.admission?.mode ?? "open",
+                  tenants: (w.admission?.allowed_tenants ?? []).join(", "),
+                };
+                const bd = budgetDrafts[w.id] || {
+                  limit_usd: w.budget?.configured ? String(w.budget.limit_usd) : "",
+                  period: w.budget?.period ?? "monthly",
+                };
+                const budget = w.budget ?? {};
+                const guardBusy = (p) => workloadGuardBusy === `${w.id}:${p}`;
+                return (
+                  <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-3" data-testid={`workload-guard-${w.id}`}>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-medium">准入与预算护栏</span>
+                      <span className="text-slate-400">谁可以被调 · 本期还能花多少</span>
+                      <span className="text-slate-400">拒绝调用返回 403 CALLER_NOT_ALLOWED / 429 WORKLOAD_BUDGET_EXCEEDED，并记入调用轨迹（不计费）</span>
+                    </div>
+                    {workloadGuardErr && (
+                      <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-guard-error-${w.id}`}>操作失败：{workloadGuardErr}</div>
+                    )}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <form onSubmit={(e) => saveAdmission(e, w.id)} className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-admission-form-${w.id}`}>
+                        <div className="text-xs font-medium">准入白名单</div>
+                        <label className="text-xs space-y-1 block">
+                          <span className="block text-slate-500">模式</span>
+                          <select
+                            data-testid={`workload-admission-mode-${w.id}`}
+                            className={wInputCls}
+                            value={ad.mode}
+                            onChange={(e) => setAdmissionDrafts((prev) => ({ ...prev, [w.id]: { ...ad, mode: e.target.value } }))}
+                          >
+                            <option value="open">开放（所有租户可调）</option>
+                            <option value="allowlist">白名单（仅下列租户可调）</option>
+                          </select>
+                        </label>
+                        {ad.mode === "allowlist" && (
+                          <label className="text-xs space-y-1 block">
+                            <span className="block text-slate-500">允许的租户（逗号分隔，至少 1 个）</span>
+                            <input
+                              data-testid={`workload-admission-tenants-${w.id}`}
+                              className={wInputCls}
+                              value={ad.tenants ?? ""}
+                              placeholder="tenant-a, tenant-b"
+                              onChange={(e) => setAdmissionDrafts((prev) => ({ ...prev, [w.id]: { ...ad, tenants: e.target.value } }))}
+                            />
+                          </label>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`workload-admission-save-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                          >{guardBusy("admission") ? "保存中…" : "保存准入策略"}</button>
+                          <span className="text-xs text-slate-400">
+                            当前：{w.admission?.mode === "allowlist" ? `白名单 ${(w.admission.allowed_tenants ?? []).join("、") || "—"}` : "开放"}
+                            {w.admission?.updated_by ? ` · ${w.admission.updated_by}` : ""}
+                          </span>
+                        </div>
+                      </form>
+                      <form onSubmit={(e) => saveBudget(e, w.id)} className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2" data-testid={`workload-budget-form-${w.id}`}>
+                        <div className="text-xs font-medium">花费预算上限（按当前单价预扣判定）</div>
+                        {budget.configured && (
+                          <div className="text-xs text-slate-500" data-testid={`workload-budget-readout-${w.id}`}>
+                            本期已用 <b>${budget.spent_usd != null ? budget.spent_usd : "暂无数据"}</b> / ${budget.limit_usd}
+                            {budget.remaining_usd != null ? ` · 剩余 $${budget.remaining_usd}` : ""}
+                            {budget.remaining_calls != null ? ` · 还可调用 ${budget.remaining_calls} 次` : ""}
+                            {budget.resets_at ? ` · 重置 ${fmtWhen(budget.resets_at)}（UTC ${budget.period === "daily" ? "每日" : "每月"}）` : ""}
+                            {budget.exceeded ? " · 已触顶，后续调用将被拒" : ""}
+                          </div>
+                        )}
+                        {!budget.priced && (
+                          <div className="text-xs text-amber-600 dark:text-amber-400">该 workload 未设置正的 unit_price_usd，无法配置花费预算。</div>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">上限 USD *</span>
+                            <input
+                              data-testid={`workload-budget-limit-${w.id}`}
+                              className={wInputCls}
+                              value={bd.limit_usd}
+                              placeholder="例如 0.01"
+                              onChange={(e) => setBudgetDrafts((prev) => ({ ...prev, [w.id]: { ...bd, limit_usd: e.target.value } }))}
+                            />
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">周期（UTC）</span>
+                            <select
+                              data-testid={`workload-budget-period-${w.id}`}
+                              className={wInputCls}
+                              value={bd.period}
+                              onChange={(e) => setBudgetDrafts((prev) => ({ ...prev, [w.id]: { ...bd, period: e.target.value } }))}
+                            >
+                              <option value="monthly">每月</option>
+                              <option value="daily">每日</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`workload-budget-save-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy) || !budget.priced}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                          >{guardBusy("budget") ? "保存中…" : "保存预算上限"}</button>
+                          {budget.configured && (
+                            <button
+                              type="button"
+                              data-testid={`workload-budget-clear-${w.id}`}
+                              disabled={Boolean(workloadGuardBusy)}
+                              onClick={() => clearBudget(w.id)}
+                              className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                            >{guardBusy("budget/clear") ? "清除中…" : "清除预算"}</button>
+                          )}
+                          <span className="text-xs text-slate-400">达到上限后按本次单价预判，超额调用直接拒绝，不产生租约/计量</span>
+                        </div>
+                      </form>
+                    </div>
+                  </div>
+                );
+              })()}
               {workloadMetaId === w.id && (() => {
                 const meta = workloadMeta[w.id] || {};
                 const activeVersion = meta.data?.versions?.active_version ?? w.active_version ?? "v1";

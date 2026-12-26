@@ -150,6 +150,25 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 历史调用轨迹、结算与 SLA 读数对已退役 workload 保持可查；结算/邀请/轨迹记录不删除。
 - 控制台 `OpsView` 每个 workload 行有「上架与退役」展开面板：提交上架（描述/分类/调用方式/试调配置）、审核通过/驳回（驳回原因）、下架原因与迁移建议输入、存量订阅者通知展示；`CatalogView` 提供公开目录与试调。
 
+### 2.6 准入白名单与花费预算护栏（v7）
+
+**准入白名单（`us-wx-admission-budget`）**
+
+- 每个 workload 默认 `admission.mode="open"`（所有租户可调）；`POST /api/fleet/v1/workloads/:id/admission` `{mode:"allowlist", allowed_tenants:["tenant-a", ...]}` 启用白名单（1–100 个合法租户，去重）；`{mode:"open"}` 恢复开放（此时 `allowed_tenants` 必须省略或为空）。
+- 非法请求 → `400 INVALID_ADMISSION` + `details`；已退役 workload → `409 WORKLOAD_RETIRED`；观察面/控制台写入均记事件 `admission_updated`（含 actor 与白名单摘要）。
+- 执行点在租约获取：入口调用或显式 `POST /leases` 解析出租户后先检查白名单；不在白名单 → `403 CALLER_NOT_ALLOWED`（`error:{code, message, workload_id, tenant, mode:"allowlist"}`），不创建租约/计量。入口路径记为 `outcome="rejected"`、无成本。
+- workload 视图含 `admission:{workload_id, mode, allowed_tenants, updated_at, updated_by, source:"configured"|"default"}`；控制台接口 `POST /api/wanxing/v1/console/workloads/:id/admission`。
+
+**花费预算护栏（`us-wx-admission-budget`）**
+
+- `POST /api/fleet/v1/workloads/:id/budget` `{limit_usd, period:"daily"|"monthly"}`：`limit_usd` 必须为有限数字、`≤ 1e9`、> 0 且不少于当前 `unit_price_usd`（至少够一次调用）；workload 必须有正的 `unit_price_usd`，否则 `400 INVALID_BUDGET`。预算周期按 UTC 自然日/自然月计算（`period_start` / `period_end` / `resets_at` 均为 epoch ms），跨周期自动重置。
+- 已接受调用（`outcome != "rejected"`，含 `pending/ok/failed`）在当前周期内按当前 `unit_price_usd` 累计为 `spent_usd`（6 位小数）；拒绝的调用永不计入预算、用量或结算。
+- 租约获取前按本次单价预判：`spent_usd + unit_price_usd > limit_usd` → `429 WORKLOAD_BUDGET_EXCEEDED` + `Retry-After`（秒，至 `resets_at`），错误体携带 `{workload_id, period, limit_usd, spent_usd, unit_price_usd, calls_in_period, period_start, period_end, resets_at, retry_after_sec}`，不创建租约/调用。入口路径记为 `outcome="rejected"`、无成本。
+- `POST /api/fleet/v1/workloads/:id/budget/clear` 清除预算并记事件 `budget_cleared`；设置/修改记事件 `budget_set`。已配置预算的 workload 再声明时若把 `unit_price_usd` 去掉或设为 ≤0 → `400 INVALID_DECLARATION`（不允许静默关闭护栏）。
+- workload 视图含 `budget:{workload_id, configured, enforceable, period, limit_usd, unit_price_usd, priced, calls_in_period, spent_usd, remaining_usd, remaining_calls, period_start, period_end, resets_at, exceeded, updated_at, updated_by, source:"configured"|"none"}`；`exceeded=true` 表示下一次调用将被 429 拒绝。无预算或未定价时不编造数字（`spent_usd:null`）。
+- 控制台接口：`POST /api/wanxing/v1/console/workloads/:id/budget`、`POST .../budget/clear`；`OpsView` 每个 workload 行新增「准入与预算」展开面板（白名单租户、预算上限/周期/已用/剩余/可调次数/重置时间/触顶提示、保存与清除）与摘要徽标。
+- 能力开关 `admission_budgets`：被禁用的私有化部署写入路由返回 `501 CAPABILITY_NOT_AVAILABLE` 且不启用执行；视图字段仍按默认/未配置返回（同形交付）。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -178,7 +197,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`、`runtime_workload_versions`、`runtime_workload_keys`、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -198,3 +217,4 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-playground-before-buy` | 任一在架服务试调返回真实响应；计费事先明示；缺凭据/未开通明确报缺不伪造成功 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 2 组；`CatalogView` 试调面板；生产实测见 change tasks |
 | `us-wx-retire-service` | 下架后目录不再列出；在调返回结构化已下架 + 迁移建议；存量订阅者收到迁移提示；历史用量结算可查 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 3 组；`OpsView` 上架与退役面板；生产实测见 change tasks |
 | `us-wx-listing-review` | 提交上架审核通过才进目录；未过审目录不可见；提供者可见未过审原因；通过后目录字段与提交一致 | 本文件 §2.5；`scripts/test-runtime-v6.mjs` 第 1 组；`OpsView`/`CatalogView`；生产实测见 change tasks |
+| `us-wx-admission-budget` | 白名单外租户调用 403 无租约/计量；预算触顶 429 + Retry-After 无租约/计量/结算，跨周期/清除后恢复 | 本文件 §2.6；`scripts/test-runtime-v7.mjs`；`OpsView` 准入与预算面板；生产实测见 change tasks |

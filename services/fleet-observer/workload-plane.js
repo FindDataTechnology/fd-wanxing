@@ -49,12 +49,17 @@ export const WORKLOAD_CAPABILITIES = [
   "entry_proxy",
   "listing_review",
   "playground",
+  "admission_budgets",
 ];
 export const WORKLOAD_ACTIONS = ["pause", "resume", "retire"];
 export const VERSION_STATUSES = ["active", "retired"];
 export const CALLER_KINDS = ["platform", "workload-key", "anonymous", "invalid-key"];
 export const LISTING_STATUSES = ["unlisted", "pending", "approved", "rejected"];
 export const PLAYGROUND_METHODS = ["GET", "POST"];
+export const ADMISSION_MODES = ["open", "allowlist"];
+export const BUDGET_PERIODS = ["daily", "monthly"];
+export const BUDGET_MAX_LIMIT_USD = 1_000_000_000;
+const BUDGET_EPSILON = 1e-9;
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
@@ -243,6 +248,19 @@ function parseTimeMs(value) {
 }
 const round4 = (n) => Number(Number(n).toFixed(4));
 
+// Budget periods are UTC calendar windows so a budget resets at a stable,
+// documented instant regardless of the operator's local timezone.
+function periodWindow(period, t) {
+  const d = new Date(Number(t));
+  if (period === "daily") {
+    const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    return { start, end: start + 86_400_000 };
+  }
+  const start = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  const end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  return { start, end };
+}
+
 export const DEFAULT_MIGRATION_ADVICE = "该服务已下架，请迁移到目录中的替代服务，或联系服务提供方获取迁移方案。";
 
 function listingOf(row) {
@@ -342,6 +360,7 @@ export function createWorkloadPlane({
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
           "sla_target", "unit_price_usd", "active_version", "listing", "retirement",
+          "admission", "budget",
           "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
@@ -358,6 +377,8 @@ export function createWorkloadPlane({
         listing: LISTING_STATUSES,
         caller_kind: CALLER_KINDS,
         actions: WORKLOAD_ACTIONS,
+        admission_mode: ADMISSION_MODES,
+        budget_period: BUDGET_PERIODS,
       },
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
@@ -369,6 +390,7 @@ export function createWorkloadPlane({
         "INVALID_LISTING_REQUEST", "INVALID_LISTING_REVIEW", "INVALID_LISTING_STATE",
         "CATALOG_WORKLOAD_NOT_FOUND", "INVALID_RETIREMENT",
         "INVALID_PLAYGROUND_REQUEST", "PLAYGROUND_NOT_OPEN", "PLAYGROUND_CREDENTIAL_MISSING",
+        "CALLER_NOT_ALLOWED", "INVALID_ADMISSION", "INVALID_BUDGET", "WORKLOAD_BUDGET_EXCEEDED",
       ],
       generated_at: now(),
     };
@@ -384,6 +406,111 @@ export function createWorkloadPlane({
       updated_at: null,
       updated_by: "",
       source: "default",
+    };
+  }
+
+  // ── Admission allowlist + spend budget guard (Runtime Plane v7) ───────────
+  // "谁能被调 / 花多少" are enforced inside the runtime plane itself, not left
+  // to a caller-side gateway. Defaults stay honest: no policy row = open, no
+  // budget row = no cap. Budget spend counts accepted (non-rejected) calls in
+  // the current UTC calendar window at the current unit price; rejected calls
+  // never consume budget.
+  function admissionView(workloadId) {
+    const p = store.runtimeAdmissionPolicyGet(workloadId);
+    return {
+      workload_id: workloadId,
+      mode: p?.mode ?? "open",
+      allowed_tenants: p?.allowed_tenants ?? [],
+      updated_at: p?.updated_at ?? null,
+      updated_by: p?.updated_by ?? "",
+      source: p ? "configured" : "default",
+    };
+  }
+
+  function budgetView(row, t = now()) {
+    const b = store.runtimeWorkloadBudgetGet(row.id);
+    const priced = typeof row.unit_price_usd === "number" && Number.isFinite(row.unit_price_usd) && row.unit_price_usd > 0;
+    if (!b) {
+      return {
+        workload_id: row.id,
+        configured: false,
+        enforceable: false,
+        period: null,
+        limit_usd: null,
+        unit_price_usd: row.unit_price_usd ?? null,
+        priced,
+        calls_in_period: null,
+        spent_usd: null,
+        remaining_usd: null,
+        remaining_calls: null,
+        period_start: null,
+        period_end: null,
+        resets_at: null,
+        exceeded: false,
+        updated_at: null,
+        updated_by: "",
+        source: "none",
+      };
+    }
+    const w = periodWindow(b.period, t);
+    const calls = store.runtimeInvocationCountAccepted(row.id, w.start, w.end);
+    const spent = priced ? round6(calls * row.unit_price_usd) : null;
+    const nextCost = priced ? round6(spent + row.unit_price_usd) : null;
+    const exceeded = priced ? nextCost > b.limit_usd + BUDGET_EPSILON : false;
+    return {
+      workload_id: row.id,
+      configured: true,
+      enforceable: priced,
+      period: b.period,
+      limit_usd: b.limit_usd,
+      unit_price_usd: row.unit_price_usd ?? null,
+      priced,
+      calls_in_period: calls,
+      spent_usd: spent,
+      remaining_usd: spent == null ? null : round6(Math.max(0, b.limit_usd - spent)),
+      remaining_calls: priced ? Math.max(0, Math.floor((b.limit_usd - spent + BUDGET_EPSILON) / row.unit_price_usd)) : null,
+      period_start: w.start,
+      period_end: w.end,
+      resets_at: w.end,
+      exceeded,
+      updated_at: b.updated_at,
+      updated_by: b.updated_by ?? "",
+      source: "configured",
+    };
+  }
+
+  function admissionDenied(row, tenant) {
+    if (!capabilityEnabled("admission_budgets")) return null;
+    const p = admissionView(row.id);
+    if (p.mode !== "allowlist" || p.allowed_tenants.includes(tenant)) return null;
+    return {
+      ok: false, status: 403,
+      error: errorBody("CALLER_NOT_ALLOWED", `tenant is not in the workload admission allowlist`, {
+        workload_id: row.id, tenant, mode: "allowlist",
+      }),
+    };
+  }
+
+  function budgetDenied(row, t) {
+    if (!capabilityEnabled("admission_budgets")) return null;
+    const b = budgetView(row, t);
+    if (!b.configured || !b.enforceable || !b.exceeded) return null;
+    const retryAfterSec = Math.max(1, Math.ceil((b.resets_at - t) / 1000));
+    return {
+      ok: false, status: 429,
+      headers: { "Retry-After": String(retryAfterSec) },
+      error: errorBody("WORKLOAD_BUDGET_EXCEEDED", `workload spend budget exceeded for the current ${b.period} period`, {
+        workload_id: row.id,
+        period: b.period,
+        limit_usd: b.limit_usd,
+        spent_usd: b.spent_usd,
+        unit_price_usd: b.unit_price_usd,
+        calls_in_period: b.calls_in_period,
+        period_start: b.period_start,
+        period_end: b.period_end,
+        resets_at: b.resets_at,
+        retry_after_sec: retryAfterSec,
+      }),
     };
   }
 
@@ -472,6 +599,8 @@ export function createWorkloadPlane({
       },
       sla_target: row.sla_target,
       unit_price_usd: row.unit_price_usd,
+      admission: admissionView(row.id),
+      budget: budgetView(row, t),
       listing: listingOf(row),
       retirement: (() => {
         const activeKeys = row.status === "retired"
@@ -500,6 +629,7 @@ export function createWorkloadPlane({
       online: 0, paused: 0, retired: 0,
       health,
       calls_total: 0, calls_ok: 0, calls_failed: 0, calls_rejected: 0,
+      admission_allowlist: 0, budgets_configured: 0, budgets_exceeded: 0,
     };
     for (const v of views) {
       if (out[v.status] !== undefined) out[v.status] += 1;
@@ -508,6 +638,9 @@ export function createWorkloadPlane({
       out.calls_ok += v.usage.calls_ok;
       out.calls_failed += v.usage.calls_failed;
       out.calls_rejected += v.usage.calls_rejected ?? 0;
+      if (v.admission?.mode === "allowlist") out.admission_allowlist += 1;
+      if (v.budget?.configured) out.budgets_configured += 1;
+      if (v.budget?.exceeded) out.budgets_exceeded += 1;
     }
     return out;
   }
@@ -869,6 +1002,16 @@ export function createWorkloadPlane({
     const existing = store.runtimeWorkloadGet(decl.id);
     if (existing?.status === "retired") {
       return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot be re-declared; declare a new id") };
+    }
+    // A configured budget requires a positive unit price: removing the price
+    // would silently turn enforcement off, so the redeclare is rejected.
+    if (existing && store.runtimeWorkloadBudgetGet(decl.id) && !(decl.unit_price_usd > 0)) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_DECLARATION", "workload declaration rejected", {
+          details: ["unit_price_usd must be > 0 while a spend budget is configured"],
+        }),
+      };
     }
     const t = now();
     const activeVersion = activeVersionOf(existing ?? { active_version: "v1" });
@@ -1412,6 +1555,143 @@ export function createWorkloadPlane({
     return { ok: true, status: 200, quota: { ...row, source: "configured" } };
   }
 
+  function setAdmission(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (!capabilityEnabled("admission_budgets")) {
+      return { ok: false, status: 501, error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 admission_budgets 能力", { capability: "admission_budgets" }) };
+    }
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot change its admission policy") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ADMISSION", "admission body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (k !== "mode" && k !== "allowed_tenants") errors.push(`unsupported field "${k}"`);
+    }
+    const mode = typeof input.mode === "string" ? input.mode.trim() : "";
+    if (!ADMISSION_MODES.includes(mode)) errors.push(`mode must be one of: ${ADMISSION_MODES.join(", ")}`);
+    const allowed = [];
+    if (mode === "open") {
+      if (input.allowed_tenants !== undefined) {
+        if (!Array.isArray(input.allowed_tenants) || input.allowed_tenants.length > 0) {
+          errors.push("allowed_tenants must be omitted or [] when mode=open");
+        }
+      }
+    } else if (mode === "allowlist") {
+      if (!Array.isArray(input.allowed_tenants)) {
+        errors.push("allowed_tenants must be a non-empty array when mode=allowlist");
+      } else {
+        for (const raw of input.allowed_tenants) {
+          if (typeof raw !== "string" || !TENANT_RE.test(raw.trim())) {
+            errors.push(`allowed_tenants entry "${String(raw).slice(0, 40)}" is not a valid tenant`);
+            continue;
+          }
+          const value = raw.trim();
+          if (!allowed.includes(value)) allowed.push(value);
+        }
+        if (allowed.length === 0) errors.push("allowed_tenants must contain at least one valid tenant when mode=allowlist");
+        if (allowed.length > 100) errors.push("allowed_tenants supports at most 100 tenants");
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ADMISSION", "admission policy rejected", { details: errors }) };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    store.runtimeAdmissionPolicySet({
+      workload_id: workloadId, mode, allowed_tenants: allowed, updated_by: actorStr,
+    }, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "admission_updated", actor: actorStr,
+      reason: mode === "allowlist" ? `allowlist: ${allowed.join(", ")}` : "open (all tenants allowed)", at: t,
+    });
+    const updated = store.runtimeWorkloadGet(workloadId);
+    return { ok: true, status: 200, admission: admissionView(workloadId), workload: viewOf(updated, { events: true }) };
+  }
+
+  function setBudget(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (!capabilityEnabled("admission_budgets")) {
+      return { ok: false, status: 501, error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 admission_budgets 能力", { capability: "admission_budgets" }) };
+    }
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot set a spend budget") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "budget body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (k !== "limit_usd" && k !== "period") errors.push(`unsupported field "${k}"`);
+    }
+    const limitRaw = input.limit_usd;
+    let limitUsd = null;
+    if (typeof limitRaw !== "number" || !Number.isFinite(limitRaw)) {
+      errors.push("limit_usd must be a finite number");
+    } else {
+      limitUsd = round6(limitRaw);
+      if (!(limitUsd > 0) || limitUsd > BUDGET_MAX_LIMIT_USD) {
+        errors.push(`limit_usd must be > 0 and <= ${BUDGET_MAX_LIMIT_USD}`);
+      }
+    }
+    const period = typeof input.period === "string" ? input.period.trim() : "";
+    if (!BUDGET_PERIODS.includes(period)) errors.push(`period must be one of: ${BUDGET_PERIODS.join(", ")}`);
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_BUDGET", "spend budget rejected", { details: errors }) };
+    }
+    if (!(row.unit_price_usd > 0)) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_BUDGET", "spend budget requires a positive unit_price_usd on the workload", {
+          details: ["declare unit_price_usd > 0 first"],
+        }),
+      };
+    }
+    if (limitUsd + BUDGET_EPSILON < row.unit_price_usd) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_BUDGET", "limit_usd must cover at least one call at the current unit_price_usd", {
+          details: [`limit_usd (${limitUsd}) must be >= unit_price_usd (${row.unit_price_usd})`],
+          unit_price_usd: row.unit_price_usd,
+        }),
+      };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    store.runtimeWorkloadBudgetSet({
+      workload_id: workloadId, limit_usd: limitUsd, period, updated_by: actorStr,
+    }, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "budget_set", actor: actorStr,
+      reason: `${period} budget $${limitUsd}`, at: t,
+    });
+    const updated = store.runtimeWorkloadGet(workloadId);
+    return { ok: true, status: 200, budget: budgetView(updated, t), workload: viewOf(updated, { events: true }) };
+  }
+
+  function clearBudget(workloadId, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (!capabilityEnabled("admission_budgets")) {
+      return { ok: false, status: 501, error: errorBody("CAPABILITY_NOT_AVAILABLE", "此部署不具备 admission_budgets 能力", { capability: "admission_budgets" }) };
+    }
+    const t = now();
+    const actorStr = String(actor || "service").slice(0, 200);
+    const removed = store.runtimeWorkloadBudgetClear(workloadId);
+    if (removed) {
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: workloadId, action: "budget_cleared", actor: actorStr,
+        reason: "spend budget removed", at: t,
+      });
+    }
+    const updated = store.runtimeWorkloadGet(workloadId);
+    return { ok: true, status: 200, changed: removed, budget: budgetView(updated, t), workload: viewOf(updated, { events: true }) };
+  }
+
   function sweepLeases() {
     return store.runtimeLeaseSweepExpired(now());
   }
@@ -1447,6 +1727,15 @@ export function createWorkloadPlane({
     const ttl = clampTtl(input.ttl_ms);
     const t = now();
     store.runtimeLeaseSweepExpired(t);
+
+    // v7: admission allowlist first (who may call), then spend budget (how
+    // much may be spent this period), then tenant quota/rate. Rejecting here
+    // means no lease and no invocation is created; the entry path records the
+    // refusal as a rejected trace entry.
+    const deniedByAdmission = admissionDenied(row, tenant);
+    if (deniedByAdmission) return deniedByAdmission;
+    const deniedByBudget = budgetDenied(row, t);
+    if (deniedByBudget) return deniedByBudget;
 
     if (capabilityEnabled("tenant_quotas")) {
       const q = effectiveQuota(tenant);
@@ -2156,6 +2445,9 @@ export function createWorkloadPlane({
     resolveEntryCredential,
     getQuota,
     setQuota,
+    setAdmission,
+    setBudget,
+    clearBudget,
     sweepLeases,
     acquireLease,
     heartbeatLease,
@@ -2175,6 +2467,6 @@ export function createWorkloadPlane({
     refreshHealthAll,
     activeLeaseCount,
     // exposed for tests/contract checks
-    _internals: { effectiveQuota, defaults, ttlDefault, ttlMin, ttlMax },
+    _internals: { effectiveQuota, defaults, ttlDefault, ttlMin, ttlMax, periodWindow, budgetView },
   };
 }

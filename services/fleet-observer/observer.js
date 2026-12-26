@@ -1406,6 +1406,30 @@ export function createObserver({
     res.status(result.status).json(result.body);
   });
 
+  // Runtime plane v7: admission allowlist + spend budget guard. These are
+  // provider/operator controls; enforcement happens inside acquireLease so the
+  // stable entry and explicit lease paths share one gate.
+  app.post("/api/fleet/v1/workloads/:id/admission", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setAdmission(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, admission: result.admission, workload: result.workload });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/budget", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setBudget(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, budget: result.budget, workload: result.workload });
+  });
+
+  app.post("/api/fleet/v1/workloads/:id/budget/clear", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.clearBudget(req.params.id, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({ workload_id: req.params.id, changed: result.changed, budget: result.budget, workload: result.workload });
+  });
+
   // Runtime plane v4: immutable versions + caller credentials.
   app.get("/api/fleet/v1/workloads/:id/versions", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;

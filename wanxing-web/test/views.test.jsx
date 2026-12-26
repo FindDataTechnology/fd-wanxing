@@ -1155,3 +1155,41 @@ test("runtime plane v6: OpsView exposes listing review panel, rejection reason, 
     assert.ok(src.includes(needle), `OpsView missing v6 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v7: admission allowlist + spend budget guard UI ───────────
+test("runtime plane v7: OpsView exposes admission allowlist and spend budget panel markers", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-guard-summary-",
+    "workload-guard-toggle-",
+    "workload-guard-",
+    "workload-guard-error-",
+    "workload-admission-form-",
+    "workload-admission-mode-",
+    "workload-admission-tenants-",
+    "workload-admission-save-",
+    "workload-budget-form-",
+    "workload-budget-readout-",
+    "workload-budget-limit-",
+    "workload-budget-period-",
+    "workload-budget-save-",
+    "workload-budget-clear-",
+    "toggleWorkloadGuard",
+    "saveAdmission",
+    "saveBudget",
+    "clearBudget",
+    "postGuardAction(id, \"admission\"",
+    "postGuardAction(id, \"budget\"",
+    "postGuardAction(id, \"budget/clear\"",
+    "CALLER_NOT_ALLOWED",
+    "WORKLOAD_BUDGET_EXCEEDED",
+    "已触顶",
+    "还可调用",
+    "清除预算",
+    "准入与预算",
+    "允许的租户",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v7 surface marker: ${needle}`);
+  }
+});

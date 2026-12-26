@@ -422,6 +422,23 @@ export function createEventStore({ file, pgUri } = {}) {
     updated_at INTEGER NOT NULL,
     updated_by TEXT NOT NULL DEFAULT ''
   )`);
+  // Runtime plane v7: admission allowlist + spend budget guard, both keyed to
+  // one workload. Policy/budget rows outlive raw events like the workload
+  // declaration; no business payload is stored here.
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_admission_policies (
+    workload_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL DEFAULT 'open',
+    allowed_tenants_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+  )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_budgets (
+    workload_id TEXT PRIMARY KEY,
+    limit_usd REAL NOT NULL,
+    period TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+  )`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_leases (
     lease_id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -1209,6 +1226,77 @@ export function createEventStore({ file, pgUri } = {}) {
         updated_at: Number(r.updated_at),
         updated_by: r.updated_by ?? "",
       }));
+    },
+
+    // Runtime plane v7: per-workload admission policy (open | allowlist) and
+    // spend budget (limit_usd + daily/monthly UTC period). Rejected calls never
+    // count toward budget spend; only accepted (ok/failed/pending) invocations
+    // in the current period do.
+    runtimeAdmissionPolicyGet(workloadId) {
+      const r = db.prepare("SELECT * FROM runtime_admission_policies WHERE workload_id = ?").get(workloadId);
+      if (!r) return null;
+      let allowed = [];
+      try {
+        const parsed = JSON.parse(r.allowed_tenants_json || "[]");
+        if (Array.isArray(parsed)) allowed = parsed.map(String);
+      } catch { /* corrupted row must not crash reads; treat as empty allowlist */ }
+      return {
+        workload_id: r.workload_id,
+        mode: r.mode === "allowlist" ? "allowlist" : "open",
+        allowed_tenants: allowed,
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      };
+    },
+
+    runtimeAdmissionPolicySet(p, nowMs) {
+      db.prepare(`INSERT INTO runtime_admission_policies
+        (workload_id, mode, allowed_tenants_json, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(workload_id) DO UPDATE SET mode = excluded.mode,
+          allowed_tenants_json = excluded.allowed_tenants_json, updated_at = excluded.updated_at,
+          updated_by = excluded.updated_by`).run(
+        p.workload_id, p.mode, JSON.stringify(p.allowed_tenants ?? []),
+        Number(nowMs), String(p.updated_by ?? "").slice(0, 200),
+      );
+      return this.runtimeAdmissionPolicyGet(p.workload_id);
+    },
+
+    runtimeWorkloadBudgetGet(workloadId) {
+      const r = db.prepare("SELECT * FROM runtime_workload_budgets WHERE workload_id = ?").get(workloadId);
+      if (!r) return null;
+      return {
+        workload_id: r.workload_id,
+        limit_usd: Number(r.limit_usd),
+        period: r.period === "daily" ? "daily" : "monthly",
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      };
+    },
+
+    runtimeWorkloadBudgetSet(b, nowMs) {
+      db.prepare(`INSERT INTO runtime_workload_budgets
+        (workload_id, limit_usd, period, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(workload_id) DO UPDATE SET limit_usd = excluded.limit_usd,
+          period = excluded.period, updated_at = excluded.updated_at,
+          updated_by = excluded.updated_by`).run(
+        b.workload_id, Number(b.limit_usd), b.period, Number(nowMs),
+        String(b.updated_by ?? "").slice(0, 200),
+      );
+      return this.runtimeWorkloadBudgetGet(b.workload_id);
+    },
+
+    runtimeWorkloadBudgetClear(workloadId) {
+      const res = db.prepare("DELETE FROM runtime_workload_budgets WHERE workload_id = ?").run(workloadId);
+      return Number(res?.changes ?? 0) > 0;
+    },
+
+    runtimeInvocationCountAccepted(workloadId, sinceMs, untilMs) {
+      const r = db.prepare(`SELECT COUNT(*) AS n FROM runtime_invocations
+        WHERE workload_id = ? AND outcome != 'rejected' AND started_at >= ? AND started_at < ?`)
+        .get(workloadId, Number(sinceMs), Number(untilMs));
+      return Number(r?.n) || 0;
     },
 
     runtimeLeaseAdd(lease) {

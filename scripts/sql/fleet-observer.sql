@@ -198,6 +198,23 @@ CREATE TABLE IF NOT EXISTS observer.runtime_tenant_quotas (
   updated_by TEXT NOT NULL DEFAULT ''
 );
 
+-- v7 runtime plane: per-workload admission allowlist + spend budget guard.
+CREATE TABLE IF NOT EXISTS observer.runtime_admission_policies (
+  workload_id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'open',
+  allowed_tenants_json TEXT NOT NULL DEFAULT '[]',
+  updated_at BIGINT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS observer.runtime_workload_budgets (
+  workload_id TEXT PRIMARY KEY,
+  limit_usd DOUBLE PRECISION NOT NULL,
+  period TEXT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS observer.runtime_leases (
   lease_id TEXT PRIMARY KEY,
   workload_id TEXT NOT NULL,

@@ -50,7 +50,13 @@
     "console_version_publish": "POST /api/wanxing/v1/console/workloads/:id/versions (console gate)",
     "console_version_retire": "POST /api/wanxing/v1/console/workloads/:id/versions/:version/retire (console gate)",
     "console_key_create": "POST /api/wanxing/v1/console/workloads/:id/keys (console gate)",
-    "console_key_revoke": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke (console gate)"
+    "console_key_revoke": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke (console gate)",
+    "admission_set": "POST /api/fleet/v1/workloads/:id/admission {mode: \"open\"|\"allowlist\", allowed_tenants?: string[]}",
+    "budget_set": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period: \"daily\"|\"monthly\"}",
+    "budget_clear": "POST /api/fleet/v1/workloads/:id/budget/clear",
+    "console_admission_set": "POST /api/wanxing/v1/console/workloads/:id/admission (console gate)",
+    "console_budget_set": "POST /api/wanxing/v1/console/workloads/:id/budget (console gate)",
+    "console_budget_clear": "POST /api/wanxing/v1/console/workloads/:id/budget/clear (console gate)"
   },
   "declaration": {
     "required": [
@@ -105,7 +111,9 @@
       "retirement",
       "created_at",
       "updated_at",
-      "status_changed_at"
+      "status_changed_at",
+      "admission",
+      "budget"
     ],
     "status": [
       "online",
@@ -297,7 +305,11 @@
     "INVALID_RETIREMENT",
     "INVALID_PLAYGROUND_REQUEST",
     "PLAYGROUND_NOT_OPEN",
-    "PLAYGROUND_CREDENTIAL_MISSING"
+    "PLAYGROUND_CREDENTIAL_MISSING",
+    "CALLER_NOT_ALLOWED",
+    "INVALID_ADMISSION",
+    "INVALID_BUDGET",
+    "WORKLOAD_BUDGET_EXCEEDED"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -476,5 +488,49 @@
       "history": "invocations, settlements and SLA readouts stay queryable for the retired workload; retirement never deletes metering or settlement evidence",
       "idempotent_update": "calling retire again on an already retired workload updates reason/migration_advice and returns the refreshed notice without changing retired_at"
     }
+  },
+  "admission_and_budgets": {
+    "admission": {
+      "request": "POST /api/fleet/v1/workloads/:id/admission {mode, allowed_tenants?}; mode=open (default) allows all tenants; mode=allowlist requires 1..100 valid tenant ids",
+      "view_fields": [
+        "workload_id",
+        "mode",
+        "allowed_tenants",
+        "updated_at",
+        "updated_by",
+        "source"
+      ],
+      "enforcement": "acquireLease rejects a tenant outside the allowlist with 403 CALLER_NOT_ALLOWED and no lease/invocation; the entry path records a rejected trace entry with outcome=rejected and no cost.",
+      "audit": "each change writes a workload event action=admission_updated with actor and allowlist summary"
+    },
+    "budget": {
+      "request": "POST /api/fleet/v1/workloads/:id/budget {limit_usd, period}; period=daily|monthly in UTC calendar windows; limit_usd must be > 0 and >= unit_price_usd; requires unit_price_usd > 0",
+      "clear": "POST /api/fleet/v1/workloads/:id/budget/clear removes the cap and writes event action=budget_cleared",
+      "view_fields": [
+        "workload_id",
+        "configured",
+        "enforceable",
+        "period",
+        "limit_usd",
+        "unit_price_usd",
+        "priced",
+        "calls_in_period",
+        "spent_usd",
+        "remaining_usd",
+        "remaining_calls",
+        "period_start",
+        "period_end",
+        "resets_at",
+        "exceeded",
+        "updated_at",
+        "updated_by",
+        "source"
+      ],
+      "accounting": "spent_usd counts accepted invocations (outcome != 'rejected', including pending/ok/failed) started in the current UTC period at the workload's current unit_price_usd, rounded to 6 decimals; rejected calls never consume budget.",
+      "enforcement": "before creating a lease, if spent_usd + unit_price_usd > limit_usd then 429 WORKLOAD_BUDGET_EXCEEDED + Retry-After seconds until resets_at; the error carries period, limit_usd, spent_usd, unit_price_usd, calls_in_period, period_start, period_end, resets_at, retry_after_sec. The entry path records a rejected trace entry; no lease, no metering, no bill.",
+      "audit": "each change writes a workload event action=budget_set with actor and period/limit summary",
+      "redeclare_guard": "a workload with a configured budget cannot be redeclared without a positive unit_price_usd (400 INVALID_DECLARATION)"
+    },
+    "capability": "admission_budgets (disabled deployments return 501 CAPABILITY_NOT_AVAILABLE on write routes and skip enforcement; view fields remain present)"
   }
 }

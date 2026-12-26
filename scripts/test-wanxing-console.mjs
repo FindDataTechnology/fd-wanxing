@@ -243,6 +243,34 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           billing: { charged: false, amount_usd: 0, quota_deducted: false, note: "试调不扣额度" },
         }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/admission") && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        if (body.mode === "allowlist" && !(body.allowed_tenants || []).length) {
+          return new Response(JSON.stringify({ error: { code: "INVALID_ADMISSION", message: "admission policy rejected", details: ["allowed_tenants must contain at least one valid tenant when mode=allowlist"] } }), {
+            status: 400, headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          admission: { workload_id: "wx-demo", mode: body.mode || "open", allowed_tenants: body.allowed_tenants || [], source: "configured" },
+          workload: { id: "wx-demo", admission: { mode: body.mode || "open", allowed_tenants: body.allowed_tenants || [] } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/budget/clear") && init.method === "POST") {
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true,
+          budget: { workload_id: "wx-demo", configured: false, source: "none" },
+          workload: { id: "wx-demo", budget: { configured: false, source: "none" } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.endsWith("/api/fleet/v1/workloads/wx-demo/budget") && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo",
+          budget: { workload_id: "wx-demo", configured: true, period: body.period || "monthly", limit_usd: body.limit_usd, spent_usd: 0, source: "configured" },
+          workload: { id: "wx-demo", budget: { configured: true, period: body.period || "monthly", limit_usd: body.limit_usd, spent_usd: 0 } },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.endsWith("/api/fleet/v1/workloads/wx-demo/retire") && init.method === "POST") {
         const body = JSON.parse(init.body || "{}");
         return new Response(JSON.stringify({
@@ -1342,6 +1370,66 @@ test("runtime plane v6: console gate covers listing review/retire, while public 
     assert.equal(rec.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/retire");
     assert.equal(rec.headers["x-wanxing-actor"], "console");
     assert.deepEqual(JSON.parse(rec.body), { reason: "sunset", migration_advice: "迁移到 wx-demo-v2" });
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v7: admission allowlist + spend budget under the console gate ─
+test("runtime plane v7: console gate covers admission/budget writes with actor attribution and forwards observer errors", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const path of ["admission", "budget", "budget/clear"]) {
+      assert.equal((await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/${path}`, { method: "POST" })).status, 401, path);
+    }
+
+    const admission = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/admission`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ mode: "allowlist", allowed_tenants: ["tenant-a"] }),
+    });
+    assert.equal(admission.status, 200);
+    assert.equal((await admission.json()).admission.mode, "allowlist");
+    const ac = obsCalls.at(-1);
+    assert.equal(ac.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/admission");
+    assert.equal(ac.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(ac.body), { mode: "allowlist", allowed_tenants: ["tenant-a"] });
+
+    const badAdmission = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/admission`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: JSON.stringify({ mode: "allowlist", allowed_tenants: [] }),
+    });
+    assert.equal(badAdmission.status, 400);
+    const badBody = await badAdmission.json();
+    assert.equal(badBody.error.code, "INVALID_ADMISSION");
+    assert.ok(Array.isArray(badBody.error.details) && badBody.error.details.length > 0, "observer details pass through to the console");
+
+    const budget = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/budget`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ limit_usd: 0.005, period: "daily" }),
+    });
+    assert.equal(budget.status, 200);
+    assert.equal((await budget.json()).budget.limit_usd, 0.005);
+    const bc = obsCalls.at(-1);
+    assert.equal(bc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/budget");
+    assert.equal(bc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(bc.body), { limit_usd: 0.005, period: "daily" });
+
+    const cleared = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/budget/clear`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal((await cleared.json()).budget.configured, false);
+    const cc = obsCalls.at(-1);
+    assert.equal(cc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/budget/clear");
+    assert.equal(cc.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

@@ -1174,6 +1174,18 @@
                 },
                 "calls_rejected": {
                   "type": "number"
+                },
+                "admission_allowlist": {
+                  "type": "number",
+                  "description": "Runtime plane v7: workloads with an allowlist admission policy configured."
+                },
+                "budgets_configured": {
+                  "type": "number",
+                  "description": "Runtime plane v7: workloads with a spend budget configured."
+                },
+                "budgets_exceeded": {
+                  "type": "number",
+                  "description": "Runtime plane v7: priced workloads whose next call would exceed the configured budget."
                 }
               }
             },
@@ -1291,6 +1303,14 @@
                   "active_version": {
                     "type": "string",
                     "description": "Runtime plane v4: currently active immutable version (default v1)."
+                  },
+                  "admission": {
+                    "type": "object",
+                    "description": "Runtime plane v7: {workload_id, mode:'open'|'allowlist', allowed_tenants, updated_at, updated_by, source}."
+                  },
+                  "budget": {
+                    "type": "object",
+                    "description": "Runtime plane v7: spend guard readout {configured, enforceable, period, limit_usd, unit_price_usd, priced, calls_in_period, spent_usd, remaining_usd, remaining_calls, exceeded, period_start, period_end, resets_at, ...}."
                   }
                 }
               }
