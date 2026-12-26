@@ -10,6 +10,14 @@ import { fmtAgo, fmtMs, planRequestBadge, fmtSpan, healthCauseLabel } from "./sh
 import { SkeletonLines, SkeletonCards } from "../../components/Skeleton.jsx";
 
 const fmtWhen = (ms) => (ms ? new Date(Number(ms)).toLocaleString("zh-CN", { hour12: false }) : "");
+const ALERT_EVENT_FIELDS = [
+  ["budget", "预算告警"],
+  ["managed_infra", "被管对象退化"],
+  ["workload_health", "工作负载健康"],
+  ["sla_breach", "SLA 违约"],
+  ["managed_sla_breach", "被管 SLA 阈值"],
+  ["managed_cost_threshold", "被管成本阈值"],
+];
 
 // Runner lifecycle vocabulary (unify-wanxing-surface-language D4). Deliberately
 // its OWN words, not the agent status badges: this row answers "who is running
@@ -127,6 +135,8 @@ export function OpsView() {
   const [workloadGuardErr, setWorkloadGuardErr] = useState("");
   const [admissionDrafts, setAdmissionDrafts] = useState({}); // id -> {mode, tenants}
   const [budgetDrafts, setBudgetDrafts] = useState({}); // id -> {limit_usd, period, alert_percent}
+  // Runtime plane v14: per-workload capacity ceilings (concurrency / calls per minute).
+  const [limitDrafts, setLimitDrafts] = useState({}); // id -> {max_concurrent_leases, max_calls_per_minute}
   // Runtime plane v8: tenant-level budget, budget alerts, key permission scopes
   // and console managed-infra register/re-point + probe.
   const [tenantBudgets, setTenantBudgets] = useState([]);
@@ -151,7 +161,10 @@ export function OpsView() {
   const [alertErr, setAlertErr] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
   const [alertDraft, setAlertDraft] = useState({ label: "", url: "", events: { budget: true, managed_infra: true, workload_health: false, sla_breach: false, managed_sla_breach: false, managed_cost_threshold: false }, cooldown_secs: "300" });
-  const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret} shown once
+  const [issuedWebhookSecret, setIssuedWebhookSecret] = useState(null); // {id,label,secret,rotated} shown once
+  // Runtime plane v14: inline edit for alert webhook config (label/url/events/cooldown).
+  const [alertEditId, setAlertEditId] = useState(null);
+  const [alertEditDraft, setAlertEditDraft] = useState({ label: "", url: "", cooldown_secs: "300", events: {} });
   // Runtime plane v11: alert silences (maintenance windows).
   const [alertSilences, setAlertSilences] = useState([]);
   const [alertSilenceDraft, setAlertSilenceDraft] = useState({ event: "", target: "", reason: "", duration_secs: "3600" });
@@ -777,6 +790,115 @@ export function OpsView() {
     }
   };
 
+  // Runtime plane v14: edit webhook config, toggle enabled and rotate signing
+  // secret. Observer stays the single validator; the new secret is shown once.
+  const startEditAlertWebhook = (w) => {
+    setAlertErr("");
+    setAlertMsg("");
+    if (alertEditId === w.id) {
+      setAlertEditId(null);
+      return;
+    }
+    const events = {};
+    for (const [key] of ALERT_EVENT_FIELDS) events[key] = false;
+    for (const ev of (w.events ?? [])) if (Object.prototype.hasOwnProperty.call(events, ev)) events[ev] = true;
+    setAlertEditDraft({
+      label: w.label ?? "",
+      url: w.url ?? "",
+      cooldown_secs: String(w.cooldown_secs ?? 300),
+      events,
+    });
+    setAlertEditId(w.id);
+  };
+
+  const saveAlertWebhook = async (e, id) => {
+    e.preventDefault();
+    setAlertBusy(`edit:${id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const d = alertEditDraft;
+      const label = String(d.label ?? "").trim();
+      const url = String(d.url ?? "").trim();
+      if (!label) throw new Error("请填写 Webhook 名称");
+      if (!url) throw new Error("请填写 Webhook URL");
+      const events = ALERT_EVENT_FIELDS.map(([k]) => k).filter((k) => d.events?.[k]);
+      if (events.length === 0) throw new Error("至少选择一个告警事件");
+      const cd = Number(d.cooldown_secs);
+      if (!Number.isInteger(cd) || cd < 0 || cd > 86400) throw new Error("冷却秒数必须是 0–86400 的整数");
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, url, events, cooldown_secs: cd }),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setAlertEditId(null);
+      setAlertMsg("已更新告警 Webhook 配置（签名密钥保持不变）");
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const toggleAlertWebhookEnabled = async (w) => {
+    setAlertBusy(`toggle:${w.id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const next = !(w.enabled !== false);
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(w.id)}/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setAlertMsg(next ? "已启用告警 Webhook" : "已停用告警 Webhook（待重试投递保留，重新启用后继续处理）");
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
+  const rotateAlertWebhookSecret = async (id) => {
+    setAlertBusy(`rotate:${id}`);
+    setAlertErr("");
+    setAlertMsg("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/alert-webhooks/${encodeURIComponent(id)}/rotate-secret`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const res = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = res?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      setIssuedWebhookSecret({ id: res.id, label: res.label, secret: res.secret, rotated: true });
+      setAlertMsg("已轮换签名密钥（旧密钥立即失效，新密钥仅显示一次）");
+      await loadAlertWebhooks();
+    } catch (err) {
+      setAlertErr(String(err?.message || err));
+    } finally {
+      setAlertBusy(null);
+    }
+  };
+
   // Runtime plane v11: alert silences (maintenance windows). A silence skips
   // matching alerts at dispatch time; test deliveries bypass silence.
   const createAlertSilence = async (e) => {
@@ -1014,6 +1136,13 @@ export function OpsView() {
         alert_percent: w.budget?.configured && w.budget?.alert_percent != null ? String(w.budget.alert_percent) : "80",
       },
     }));
+    setLimitDrafts((prev) => (prev[w.id] ? prev : {
+      ...prev,
+      [w.id]: {
+        max_concurrent_leases: w.limits?.max_concurrent_leases != null ? String(w.limits.max_concurrent_leases) : "",
+        max_calls_per_minute: w.limits?.max_calls_per_minute != null ? String(w.limits.max_calls_per_minute) : "",
+      },
+    }));
     setWorkloadGuardId(w.id);
   };
 
@@ -1046,6 +1175,15 @@ export function OpsView() {
       }
       if (path === "budget/clear") {
         setBudgetDrafts((prev) => ({ ...prev, [id]: { limit_usd: "", period: prev[id]?.period ?? "monthly", alert_percent: prev[id]?.alert_percent ?? "80" } }));
+      }
+      if (path === "limits" && d?.limits) {
+        setLimitDrafts((prev) => ({
+          ...prev,
+          [id]: {
+            max_concurrent_leases: d.limits.max_concurrent_leases != null ? String(d.limits.max_concurrent_leases) : "",
+            max_calls_per_minute: d.limits.max_calls_per_minute != null ? String(d.limits.max_calls_per_minute) : "",
+          },
+        }));
       }
       await reloadWorkloadBoard();
       await loadTenantBudgets();
@@ -1087,6 +1225,31 @@ export function OpsView() {
   };
 
   const clearBudget = (id) => postGuardAction(id, "budget/clear", {});
+
+  const saveLimits = async (e, id) => {
+    e.preventDefault();
+    const draft = limitDrafts[id] || { max_concurrent_leases: "", max_calls_per_minute: "" };
+    const parseLimit = (raw, label, max) => {
+      const text = String(raw ?? "").trim();
+      if (!text) return null;
+      const n = Number(text);
+      if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${label}必须是 1–${max} 的整数（留空=不限）`);
+      return n;
+    };
+    let body;
+    try {
+      body = {
+        max_concurrent_leases: parseLimit(draft.max_concurrent_leases, "并发上限", 100000),
+        max_calls_per_minute: parseLimit(draft.max_calls_per_minute, "每分钟调用上限", 1000000),
+      };
+    } catch (err) {
+      setWorkloadGuardErr(String(err?.message || err));
+      return;
+    }
+    await postGuardAction(id, "limits", body);
+  };
+
+  const clearLimits = (id) => postGuardAction(id, "limits", { max_concurrent_leases: null, max_calls_per_minute: null });
 
   const loadWorkloadMeta = async (id) => {
     setWorkloadMeta((prev) => ({ ...prev, [id]: { loading: true, error: "", data: prev[id]?.data ?? null } }));
@@ -1348,6 +1511,42 @@ export function OpsView() {
       const d = await r.json().catch(() => null);
       if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
       if (issuedWorkloadKey?.key_id === keyId) setIssuedWorkloadKey(null);
+      await refreshWorkloadMeta(id);
+    } catch (err) {
+      setWorkloadMetaErr(String(err?.message || err));
+    } finally {
+      setWorkloadMetaBusy(null);
+    }
+  };
+
+  // Runtime plane v14: rotate a caller credential; default revokes the old key
+  // in the same observer transaction and returns the new secret exactly once.
+  const rotateWorkloadKey = async (id, keyId) => {
+    setWorkloadMetaBusy(`${id}:key-rotate:${keyId}`);
+    setWorkloadMetaErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/keys/${encodeURIComponent(keyId)}/rotate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revoke_old: true }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) {
+        const err = d?.error;
+        const details = Array.isArray(err?.details) ? `：${err.details.join("；")}` : "";
+        throw new Error(`${err?.message || err || `HTTP ${r.status}`}${details}`);
+      }
+      if (d?.key?.key) {
+        setIssuedWorkloadKey({
+          workload_id: id,
+          label: d.key.label,
+          key: d.key.key,
+          pinned_version: d.key.pinned_version,
+          expires_at: d.key.expires_at,
+          rate_limit_per_minute: d.key.rate_limit_per_minute,
+          rotated_from: d.rotated_from || d.key.rotated_from || keyId,
+        });
+      }
       await refreshWorkloadMeta(id);
     } catch (err) {
       setWorkloadMetaErr(String(err?.message || err));
@@ -2267,6 +2466,9 @@ export function OpsView() {
                     ? `${w.budget.period === "daily" ? "每日" : "每月"} $${w.budget.limit_usd}（已用 $${w.budget.spent_usd ?? "—"}${w.budget.exceeded ? " · 已触顶" : ""}）`
                     : "未设置"}</b>
                 </span>
+                <span data-testid={`workload-limits-summary-${w.id}`}>
+                  工作负载上限：并发 <b>{w.limits?.max_concurrent_leases ?? "不限"}</b> · 每分钟 <b>{w.limits?.max_calls_per_minute ?? "不限"}</b>
+                </span>
               </div>
               <div className="text-xs text-slate-400 font-mono truncate" title={w.entry?.stable_path}>
                 稳定入口：{w.entry?.stable_path}
@@ -2502,13 +2704,17 @@ export function OpsView() {
                   alert_percent: w.budget?.configured && w.budget?.alert_percent != null ? String(w.budget.alert_percent) : "80",
                 };
                 const budget = w.budget ?? {};
+                const ld = limitDrafts[w.id] || {
+                  max_concurrent_leases: w.limits?.max_concurrent_leases != null ? String(w.limits.max_concurrent_leases) : "",
+                  max_calls_per_minute: w.limits?.max_calls_per_minute != null ? String(w.limits.max_calls_per_minute) : "",
+                };
                 const guardBusy = (p) => workloadGuardBusy === `${w.id}:${p}`;
                 return (
                   <div className="mt-2 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-3" data-testid={`workload-guard-${w.id}`}>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-medium">准入与预算护栏</span>
                       <span className="text-slate-400">谁可以被调 · 本期还能花多少</span>
-                      <span className="text-slate-400">拒绝调用返回 403 CALLER_NOT_ALLOWED / 429 WORKLOAD_BUDGET_EXCEEDED / TENANT_BUDGET_EXCEEDED / 403 KEY_SCOPE_DENIED，并记入调用轨迹（不计费）</span>
+                      <span className="text-slate-400">拒绝调用返回 403 CALLER_NOT_ALLOWED / 429 WORKLOAD_BUDGET_EXCEEDED / TENANT_BUDGET_EXCEEDED / 403 KEY_SCOPE_DENIED / 429 WORKLOAD_QUOTA_EXCEEDED / WORKLOAD_RATE_LIMITED，并记入调用轨迹（不计费）</span>
                     </div>
                     {workloadGuardErr && (
                       <div className="text-xs text-rose-600 dark:text-rose-400" data-testid={`workload-guard-error-${w.id}`}>操作失败：{workloadGuardErr}</div>
@@ -2625,6 +2831,49 @@ export function OpsView() {
                           <span className="text-xs text-slate-400">达到上限后按本次单价预判，超额调用直接拒绝，不产生租约/计量</span>
                         </div>
                       </form>
+                      <form onSubmit={(e) => saveLimits(e, w.id)} className="rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2 lg:col-span-2" data-testid={`workload-limits-form-${w.id}`}>
+                        <div className="text-xs font-medium">工作负载容量上限（可空 = 不限；先于租户配额生效）</div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">最大并发租约（1–100000，留空=不限）</span>
+                            <input
+                              data-testid={`workload-limits-concurrency-${w.id}`}
+                              className={wInputCls}
+                              value={ld.max_concurrent_leases ?? ""}
+                              placeholder="例如 5"
+                              onChange={(e) => setLimitDrafts((prev) => ({ ...prev, [w.id]: { ...ld, max_concurrent_leases: e.target.value } }))}
+                            />
+                          </label>
+                          <label className="text-xs space-y-1">
+                            <span className="block text-slate-500">每分钟最大调用数（1–1000000，留空=不限）</span>
+                            <input
+                              data-testid={`workload-limits-rate-${w.id}`}
+                              className={wInputCls}
+                              value={ld.max_calls_per_minute ?? ""}
+                              placeholder="例如 60"
+                              onChange={(e) => setLimitDrafts((prev) => ({ ...prev, [w.id]: { ...ld, max_calls_per_minute: e.target.value } }))}
+                            />
+                          </label>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid={`workload-limits-save-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                          >{guardBusy("limits") ? "保存中…" : "保存容量上限"}</button>
+                          <button
+                            type="button"
+                            data-testid={`workload-limits-clear-${w.id}`}
+                            disabled={Boolean(workloadGuardBusy)}
+                            onClick={() => clearLimits(w.id)}
+                            className="px-2 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                          >{guardBusy("limits") ? "清除中…" : "清除容量上限"}</button>
+                          <span className="text-xs text-slate-400">
+                            当前：并发 {w.limits?.max_concurrent_leases ?? "不限"} · 每分钟 {w.limits?.max_calls_per_minute ?? "不限"}（近 60 秒 {w.quota?.calls_last_minute ?? 0} 次租约）；超出返回 429 WORKLOAD_QUOTA_EXCEEDED / WORKLOAD_RATE_LIMITED + Retry-After: 1
+                          </span>
+                        </div>
+                      </form>
                     </div>
                   </div>
                 );
@@ -2646,7 +2895,8 @@ export function OpsView() {
                     {workloadMetaErr && <div className="text-xs text-rose-600 dark:text-rose-400">操作失败：{workloadMetaErr}</div>}
                     {issuedWorkloadKey?.workload_id === w.id && (
                       <div data-testid={`workload-key-issued-${w.id}`} className="rounded border border-amber-200 dark:border-amber-800 p-2 text-xs space-y-1">
-                        <div>新签发调用方凭据（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}{issuedWorkloadKey.expires_at ? ` · ${fmtWhen(issuedWorkloadKey.expires_at)} 过期` : ""}{issuedWorkloadKey.rate_limit_per_minute != null ? ` · ${issuedWorkloadKey.rate_limit_per_minute} 次/分` : ""}</div>
+                        <div>新签发调用方凭据{issuedWorkloadKey.rotated_from ? "（由旧凭据轮换，旧凭据已吊销）" : ""}（<b>仅此次显示</b>，请立即保存）：{issuedWorkloadKey.label} · {issuedWorkloadKey.pinned_version ? `锁定 ${issuedWorkloadKey.pinned_version}` : "跟随 active 版本"}{issuedWorkloadKey.expires_at ? ` · ${fmtWhen(issuedWorkloadKey.expires_at)} 过期` : ""}{issuedWorkloadKey.rate_limit_per_minute != null ? ` · ${issuedWorkloadKey.rate_limit_per_minute} 次/分` : ""}</div>
+                        {issuedWorkloadKey.rotated_from && <div className="text-slate-400 font-mono" data-testid={`workload-key-rotated-from-${w.id}`}>rotated_from: {issuedWorkloadKey.rotated_from}</div>}
                         <code className="block break-all font-mono">{issuedWorkloadKey.key}</code>
                       </div>
                     )}
@@ -2835,6 +3085,7 @@ export function OpsView() {
                         </div>
                         <div className="space-y-1.5">
                           <div className="text-xs font-medium">调用方凭据（wxk_... · 绑定此 workload · 可锁定版本）</div>
+                          <div className="text-[11px] text-slate-400">「轮换」会签发继承作用域的新凭据并默认吊销旧凭据（新密钥仅显示一次）；已吊销凭据不可轮换（KEY_NOT_ROTATABLE），已过期凭据请重新签发。</div>
                           <div className="overflow-x-auto rounded border border-slate-100 dark:border-slate-900">
                             <table className="w-full text-xs">
                               <thead>
@@ -2856,7 +3107,10 @@ export function OpsView() {
                                 {keys.map((k) => (
                                   <tr key={k.key_id} className="border-b last:border-0 border-slate-50 dark:border-slate-900">
                                     <td className="px-2 py-1">{k.label}</td>
-                                    <td className="px-2 py-1 font-mono">{k.key_prefix}…</td>
+                                    <td className="px-2 py-1 font-mono">
+                                      {k.key_prefix}…
+                                      {k.rotated_from && <div className="text-slate-400 font-sans" data-testid={`workload-key-lineage-${w.id}-${k.key_id}`}>轮换自 {k.rotated_from}</div>}
+                                    </td>
                                     <td className="px-2 py-1">{k.tenant}</td>
                                     <td className="px-2 py-1 font-mono">{k.pinned_version || "跟随 active"}</td>
                                     <td className="px-2 py-1 font-mono" data-testid={`workload-key-scope-${w.id}-${k.key_id}`}>{keyScopeLabel(k.permissions)}</td>
@@ -2867,13 +3121,22 @@ export function OpsView() {
                                     <td className="px-2 py-1">{k.revoked_at != null ? "已吊销" : k.expired ? "已过期" : "有效"}</td>
                                     <td className="px-2 py-1">
                                       {k.active ? (
-                                        <button
-                                          type="button"
-                                          data-testid={`workload-key-revoke-${w.id}-${k.key_id}`}
-                                          disabled={Boolean(workloadMetaBusy)}
-                                          onClick={() => revokeWorkloadKey(w.id, k.key_id)}
-                                          className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
-                                        >吊销</button>
+                                        <span className="flex flex-wrap items-center gap-1">
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-key-rotate-${w.id}-${k.key_id}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => rotateWorkloadKey(w.id, k.key_id)}
+                                            className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                                          >{workloadMetaBusy === `${w.id}:key-rotate:${k.key_id}` ? "轮换中…" : "轮换"}</button>
+                                          <button
+                                            type="button"
+                                            data-testid={`workload-key-revoke-${w.id}-${k.key_id}`}
+                                            disabled={Boolean(workloadMetaBusy)}
+                                            onClick={() => revokeWorkloadKey(w.id, k.key_id)}
+                                            className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-xs text-rose-600 dark:text-rose-400 disabled:opacity-50"
+                                          >吊销</button>
+                                        </span>
                                       ) : "—"}
                                     </td>
                                   </tr>
@@ -3317,7 +3580,7 @@ export function OpsView() {
         {alertMsg && <div data-testid="alert-webhook-msg" className="text-xs text-slate-600 dark:text-slate-300">{alertMsg}</div>}
         {issuedWebhookSecret && (
           <div data-testid="alert-webhook-secret" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-900/10 p-2 text-xs space-y-1">
-            <div>Webhook <b>{issuedWebhookSecret.label}</b> 的签名密钥（只显示这一次，请立即保存）：</div>
+            <div>Webhook <b>{issuedWebhookSecret.label}</b> 的签名密钥{issuedWebhookSecret.rotated ? "（已轮换，旧密钥立即失效）" : ""}（只显示这一次，请立即保存）：</div>
             <code className="font-mono break-all">{issuedWebhookSecret.secret}</code>
             <div className="text-slate-400">校验：对原始请求体算 HMAC-SHA256，比对请求头 <span className="font-mono">x-wanxing-signature: sha256=&lt;hex&gt;</span>；请求还带 <span className="font-mono">x-wanxing-event / x-wanxing-timestamp / x-wanxing-delivery</span></div>
           </div>
@@ -3330,6 +3593,9 @@ export function OpsView() {
             {alertWebhooks.map((w) => (
               <div key={w.id} data-testid={`alert-webhook-row-${w.id}`} className="flex flex-wrap items-center gap-2 text-xs rounded border border-slate-100 dark:border-slate-900 p-1.5">
                 <span className="font-medium">{w.label}</span>
+                {w.enabled === false && (
+                  <span data-testid={`alert-webhook-disabled-${w.id}`} className="px-1.5 rounded bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300">已停用</span>
+                )}
                 <span className="font-mono text-slate-400 truncate max-w-[20rem]" title={w.url}>{w.url}</span>
                 <span className="text-slate-500">{(w.events ?? []).map((ev) => (ev === "budget" ? "预算" : ev === "managed_infra" ? "被管退化" : ev === "workload_health" ? "健康退化" : ev === "sla_breach" ? "SLA 违约" : ev === "managed_sla_breach" ? "被管SLA阈值" : ev === "managed_cost_threshold" ? "被管成本阈值" : ev)).join(" / ")}</span>
                 <span className="text-slate-400">冷却 {w.cooldown_secs}s</span>
@@ -3338,7 +3604,31 @@ export function OpsView() {
                 </span>
                 {w.last_attempt_at && <span className="text-slate-400">{fmtWhen(w.last_attempt_at)}</span>}
                 {w.last_error && <span className="text-rose-600 dark:text-rose-400 truncate max-w-[16rem]" title={w.last_error}>{w.last_error}</span>}
-                <span className="ml-auto flex items-center gap-1">
+                {w.secret_rotated_at && (
+                  <span className="text-slate-400" data-testid={`alert-webhook-secret-rotated-${w.id}`}>密钥轮换 {fmtWhen(w.secret_rotated_at)}</span>
+                )}
+                <span className="ml-auto flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid={`alert-webhook-edit-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => startEditAlertWebhook(w)}
+                    className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                  >{alertEditId === w.id ? "收起编辑" : "编辑"}</button>
+                  <button
+                    type="button"
+                    data-testid={`alert-webhook-toggle-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => toggleAlertWebhookEnabled(w)}
+                    className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+                  >{alertBusy === `toggle:${w.id}` ? "处理中…" : w.enabled === false ? "启用" : "停用"}</button>
+                  <button
+                    type="button"
+                    data-testid={`alert-webhook-rotate-secret-${w.id}`}
+                    disabled={Boolean(alertBusy)}
+                    onClick={() => rotateAlertWebhookSecret(w.id)}
+                    className="px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 disabled:opacity-50"
+                  >{alertBusy === `rotate:${w.id}` ? "轮换中…" : "轮换密钥"}</button>
                   <button
                     type="button"
                     data-testid={`alert-webhook-replay-dead-${w.id}`}
@@ -3361,6 +3651,69 @@ export function OpsView() {
                     className="px-1.5 py-0.5 rounded border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 disabled:opacity-50"
                   >{alertBusy === `delete:${w.id}` ? "移除中…" : "移除"}</button>
                 </span>
+                {alertEditId === w.id && (
+                  <form onSubmit={(e) => saveAlertWebhook(e, w.id)} data-testid={`alert-webhook-edit-form-${w.id}`} className="w-full mt-1 rounded border border-slate-100 dark:border-slate-900 p-2 space-y-2">
+                    <div className="text-xs font-medium">编辑告警 Webhook（签名密钥保持不变；停用/启用请用行内按钮）</div>
+                    <div className="flex flex-wrap gap-2 items-end">
+                      <label className="text-xs space-y-1">
+                        <span className="block text-slate-500">名称 *</span>
+                        <input
+                          data-testid={`alert-webhook-edit-label-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.label}
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, label: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1 flex-1 min-w-56">
+                        <span className="block text-slate-500">URL *</span>
+                        <input
+                          data-testid={`alert-webhook-edit-url-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.url}
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, url: e.target.value }))}
+                        />
+                      </label>
+                      <label className="text-xs space-y-1 w-28">
+                        <span className="block text-slate-500">冷却秒数（0–86400）</span>
+                        <input
+                          data-testid={`alert-webhook-edit-cooldown-${w.id}`}
+                          className={wInputCls}
+                          value={alertEditDraft.cooldown_secs}
+                          onChange={(e) => setAlertEditDraft((d) => ({ ...d, cooldown_secs: e.target.value }))}
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {ALERT_EVENT_FIELDS.map(([ev, label]) => (
+                        <label key={ev} className="flex items-center gap-1 text-xs">
+                          <input
+                            type="checkbox"
+                            data-testid={`alert-webhook-edit-event-${w.id}-${ev}`}
+                            checked={Boolean(alertEditDraft.events?.[ev])}
+                            onChange={(e) => setAlertEditDraft((d) => ({ ...d, events: { ...(d.events ?? {}), [ev]: e.target.checked } }))}
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        data-testid={`alert-webhook-edit-save-${w.id}`}
+                        disabled={Boolean(alertBusy)}
+                        className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+                      >{alertBusy === `edit:${w.id}` ? "保存中…" : "保存修改"}</button>
+                      <button
+                        type="button"
+                        data-testid={`alert-webhook-edit-cancel-${w.id}`}
+                        disabled={Boolean(alertBusy)}
+                        onClick={() => setAlertEditId(null)}
+                        className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                      >取消</button>
+                      <span className="text-xs text-slate-400">修改 URL 后后续投递与测试立即发往新地址；已排队的重试也使用新配置</span>
+                    </div>
+                  </form>
+                )}
               </div>
             ))}
           </div>

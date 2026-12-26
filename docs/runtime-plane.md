@@ -306,6 +306,30 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 每条复用单条 `replayDelivery` 语义（新 job id、重新签名、`replay_of` 追溯、首投失败照常进入重试阶梯）；返回 `{generated_at, webhook_id, found, replayed, failed, jobs:[{delivery_id, replayed_from, job_id, state}], failures:[]}`。
 - 控制台 `OpsView` 每个 Webhook 行新增「重放死信」按钮（`alert-webhook-replay-dead-*`），调用后提示发现/成功/失败数量并刷新投递列表。
 
+### 2.13 工作负载容量上限、调用方凭据轮换、告警 Webhook 编辑与密钥轮换（v14）
+
+**工作负载容量上限（能力 `admission_budgets`）**
+
+- `runtime_workloads` 新增可空列 `max_concurrent_leases`（整数 1..100000 或 NULL）与 `max_calls_per_minute`（整数 1..1000000 或 NULL）；PG 幂等 `ADD COLUMN IF NOT EXISTS` 与 SQLite `ensureWorkloadCol` 迁移同步。workload 视图新增 `limits:{max_concurrent_leases, max_calls_per_minute}`（NULL=不设工作负载级上限；租户配额与预算仍独立生效）。
+- `PUT /api/fleet/v1/workloads/:id/limits`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/limits`，上游 `PUT`）请求体仅允许这两个字段、至少一个；值可为 `null`（清除）或整数；未知字段/越界/空体 → `400 INVALID_WORKLOAD_LIMITS` + `details`；已退役 workload → `409 WORKLOAD_RETIRED`。PUT 为整体替换（省略字段视为清除）；无变化返回 `changed:false` 不写审计；变化写 workload 审计 `limits_set`；返回 `{workload_id, changed, limits, workload}`。
+- 准入：`acquireLease` 在准入白名单/预算/租户预算之后、租户配额之前检查工作负载容量上限。活动租约数达到并发上限 → `429 WORKLOAD_QUOTA_EXCEEDED` + `Retry-After: 1`（error 带 `workload_id / active / limit / retry_after_ms:1000`）；该 workload 最近 60s 创建租约数达到每分钟上限 → `429 WORKLOAD_RATE_LIMITED` + `Retry-After: 1`（error 带 `workload_id / used_last_minute / limit / retry_after_ms:1000`）；新增索引 `(workload_id, created_at)`。入口路径的拒绝写 rejected 轨迹、不建租约、不计费。
+- 控制台 `OpsView` 行内汇总新增 `workload-limits-summary-*`；「准入与预算」面板新增容量上限表单（`workload-limits-concurrency-* / -rate-* / -save-* / -clear-*`），展示当前值与近 60 秒租约数。
+
+**调用方凭据轮换（能力 `workloads`）**
+
+- `runtime_workload_keys` 新增可空列 `rotated_from TEXT`；key 视图新增 `rotated_from`（非轮换签发为 `null`）。
+- `POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate`（控制台转发 `POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate`）请求体可选 `{revoke_old?: boolean 默认 true, expires_at?: epoch-ms 未来时间或 null, rate_limit_per_minute?: 1..100000 或 null}`，未知字段/类型错误/越界 → `400 INVALID_KEY_REQUEST` + `details`。新 key 继承源 key 的 `label / tenant / pinned_version / permissions` 与未覆盖的 `expires_at / rate_limit_per_minute`（显式 `null` 清除），`rotated_from = 源 key_id`。源 key 不存在或不属于该 workload → `404 KEY_NOT_FOUND`；源 key 已吊销 → `409 KEY_NOT_ROTATABLE`；源 key 已过期但未吊销时，允许轮换但必须显式给出未来 `expires_at` 或 `null`，否则 `400 INVALID_KEY_REQUEST`。`pinned_version` 按现有版本解析规则校验。
+- 响应 `201 {rotated_from, revoked_old, key:{...keyView, key: 新原始密钥（仅此一次）}, previous_key: keyView}`；`revoke_old !== false` 时源 key 在同一请求内被吊销，写 `key_created`（reason 含 rotated from 源 key）与 `key_revoked`（reason 含 rotated to 新 key）审计；`revoke_old:false` 时旧 key 保持有效，便于平滑切换。
+- 控制台 `OpsView` 凭据表对有效凭据新增「轮换」按钮（`workload-key-rotate-*`），点击以 `{revoke_old:true}` 轮换并在现有一次性 secret 框展示新密钥与 `rotated_from`；新 key 行显示「轮换自 源 key_id」（`workload-key-lineage-*`）。
+
+**告警 Webhook 编辑、启停与密钥轮换（能力 `alert_webhooks`）**
+
+- `runtime_alert_webhooks` 新增可空列 `secret_rotated_at`（epoch ms）；webhook 视图与契约 `alert_webhook` 新增 `secret_rotated_at`（从未轮换为 `null`）。
+- `PATCH /api/fleet/v1/alert-webhooks/:id`（控制台转发 `POST /api/wanxing/v1/console/alert-webhooks/:id/update`，上游 `PATCH`）请求体仅允许 `label / url / events / cooldown_secs / enabled` 中至少一项；未知字段、空体、非法 label/url/events/cooldown（0..86400 整数）/enabled（布尔）→ `400 INVALID_ALERT_WEBHOOK` + `details`；不存在 → `404 ALERT_WEBHOOK_NOT_FOUND`。编辑不读取也不改写签名密钥；无变化不写 `updated_at/updated_by`；有变化写 `updated_at/updated_by`（控制台操作 actor 归属 console 身份），返回 webhook 视图 + `changed`。
+- `POST /api/fleet/v1/alert-webhooks/:id/rotate-secret`（控制台转发 `POST /api/wanxing/v1/console/alert-webhooks/:id/rotate-secret`）生成新 `whsec_...`，写 `secret_rotated_at = now` 与 `updated_at/updated_by`，仅本次响应返回 `secret`；列表/编辑永不返回密钥；旧密钥立即失效，后续测试、重试与重放一律使用新密钥签名；不存在 → `404 ALERT_WEBHOOK_NOT_FOUND`。
+- 启停语义：新鲜告警扫描继续只匹配 `enabled=true` 的 webhook；到期重试遇到已禁用 webhook 时**不再标死信**，保持 scheduled 并计入 dispatch 摘要 `skipped`，重新启用后由下一轮扫描继续处理；webhook 被移除时才把待重试投递标死信 `webhook_removed`；单条重放/批量重放对禁用 webhook 仍返回 404。
+- 控制台 `OpsView` Webhook 行新增「编辑 / 停用·启用 / 轮换密钥」按钮与内联编辑表单（`alert-webhook-edit-*`、`alert-webhook-toggle-*`、`alert-webhook-rotate-secret-*`），显示「已停用」徽标与密钥最近轮换时间；轮换后的新密钥复用一次性 `alert-webhook-secret` 框展示并标注旧密钥立即失效。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -334,7 +358,7 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 
 ## 5. 定时任务与持久化
 
-- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`；v13 增 `expires_at / rate_limit_per_minute`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布；v13 增 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`）、`runtime_leases`、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
+- 表在 `observer` schema（PG：`scripts/sql/fleet-observer.sql`；SQLite 测试夹具：`services/fleet-observer/store.js`）：`runtime_workloads`（`active_version`）、`runtime_workload_events`（v9 增 `at` 索引）、`runtime_workload_versions`、`runtime_workload_keys`（含 `permissions_json`；v13 增 `expires_at / rate_limit_per_minute`；v14 增 `rotated_from`）、`runtime_tenant_quotas`、`runtime_admission_policies`、`runtime_workload_budgets`（含 `alert_percent`）、`runtime_tenant_budgets`、`runtime_alert_webhooks`（v9；v14 增 `secret_rotated_at`）、`runtime_alert_deliveries`（v9；v12 增 `job_id / attempt_number / max_attempts / retry_state / next_attempt_at / dead_lettered_at / replay_of`）、`runtime_tenant_events`（v10，租户级配置审计）、`runtime_alert_silences`（v11，告警静默/维护窗口）、`runtime_workload_rollouts`（v12，灰度发布；v13 增 `auto_promote_after_secs / auto_promote_min_calls / auto_promoted`）、`runtime_leases`（v14 增索引 `(workload_id, created_at)`）、`runtime_invocations`（`caller_kind / key_id / version / dispute_status / dispute_reason / disputed_at / disputed_by`）、`runtime_settlements`、`runtime_settlement_items`、`runtime_workloads` 的 v14 容量上限列（`max_concurrent_leases / max_calls_per_minute`）、v6 上架/退役列（`listing_status / listing_description / listing_category / listing_calling_method / listing_playground_enabled / listing_playground_path / listing_playground_method / listing_submitted_at / listing_reviewed_at / listing_reviewed_by / listing_rejection_reason / retire_reason / retire_migration / retired_at`）。
 - 定时器：租约 sweeper（5s）、workload health 探测（60s，boot 后 10s 先探一次；`FLEET_WORKLOAD_HEALTH_SECS` 可调）、告警 webhook 扫描（60s，boot 后 15s 先跑一次；`alertWebhookIntervalMs` 可替换供测试）。read 路径不触发上游探测（`POST /workloads/:id/probe` 才主动探）。
 - 运行面状态与 observer 的 managed-infra 纳管面并列：managed-infra 负责「纳管别人的 AI 原生基础设施（只读契约读数，不夺产权）」，runtime plane 负责「自己的 AI workload 上线运行 + 统一控制」。
 
@@ -369,3 +393,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-rollout-auto-promote` | 灰度可在启动时声明到期自动晋级策略（30..86400s + 最少候选调用），到期且自动回滚条件未触发、候选健康 healthy、候选调用数达标（声明 SLA 目标时可用率亦达标）才自动提升，actor=system、auto_promoted=true，未达标保持灰度不误晋级；控制台可配可见 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 灰度自动晋级；生产实测见 change tasks |
 | `us-wx-caller-key-lifecycle` | 调用方凭据可设过期时间与每分钟调用上限；过期 key 401 CALLER_KEY_EXPIRED 记拒绝轨迹且不再阻塞旧版本退役；超限 429 KEY_RATE_LIMITED + Retry-After 不建租约不计费，拒绝不消耗配额，窗口滑出后恢复；控制台可配可见 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据有效期/限速；生产实测见 change tasks |
 | `us-wx-alert-dead-letter-batch-replay` | 按 Webhook 批量重放未重放死信（最早优先、limit 1..100 默认 20），跳过已重放死信避免重复发送，条目复用单条重放签名/replay_of/重试阶梯；控制台按钮可见并汇总结果 | 本文件 §2.12；`scripts/test-runtime-v13.mjs`；`test-wanxing-console.mjs`；`OpsView` 重放死信；生产实测见 change tasks |
+| `us-wx-workload-protection-limits` | 工作负载可设并发租约与每分钟调用上限（可空可清）；超并发 429 WORKLOAD_QUOTA_EXCEEDED、超每分钟 429 WORKLOAD_RATE_LIMITED + Retry-After，不建租约不计费并记拒绝轨迹；控制台可配可清可见 | 本文件 §2.13；`scripts/test-runtime-v14.mjs`；`test-wanxing-console.mjs`；`OpsView` 工作负载容量上限；生产实测见 change tasks |
+| `us-wx-caller-key-rotation` | 调用方凭据可轮换：新 key 继承作用域/租户/锁版/权限与有效期/限速（可覆盖清除），记录 rotated_from，默认同请求吊销旧 key；旧 key 立即失效，revoke_old=false 时平滑双活；吊销 key 不可轮换；新密钥只显示一次；控制台可操作并展示轮换来源 | 本文件 §2.13；`scripts/test-runtime-v14.mjs`；`test-wanxing-console.mjs`；`OpsView` 凭据轮换；生产实测见 change tasks |
+| `us-wx-alert-webhook-edit-rotate` | 告警 Webhook 可编辑名称/URL/事件/冷却/启停且不泄露密钥；可轮换签名密钥（旧密钥立即失效、新密钥仅显示一次、记录 secret_rotated_at）；禁用 Webhook 的待重试投递保留并在重新启用后恢复，不再误标死信；控制台可编辑、启停、轮换并显示状态 | 本文件 §2.13；`scripts/test-runtime-v14.mjs`；`test-wanxing-console.mjs`；`OpsView` Webhook 编辑/轮换；生产实测见 change tasks |

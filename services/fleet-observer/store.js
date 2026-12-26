@@ -192,6 +192,7 @@ function mapAlertWebhookRow(r) {
     updated_at: Number(r.updated_at), updated_by: r.updated_by ?? "",
     last_attempt_at: r.last_attempt_at == null ? null : Number(r.last_attempt_at),
     last_status: r.last_status ?? null, last_error: r.last_error ?? null,
+    secret_rotated_at: r.secret_rotated_at == null ? null : Number(r.secret_rotated_at),
   };
 }
 
@@ -471,6 +472,10 @@ export function createEventStore({ file, pgUri } = {}) {
   ensureWorkloadCol("retire_reason", "retire_reason TEXT");
   ensureWorkloadCol("retire_migration", "retire_migration TEXT");
   ensureWorkloadCol("retired_at", "retired_at INTEGER");
+  // Runtime plane v14: optional per-workload capacity ceilings (NULL = no
+  // workload-level limit; tenant quotas and budgets still apply).
+  ensureWorkloadCol("max_concurrent_leases", "max_concurrent_leases INTEGER");
+  ensureWorkloadCol("max_calls_per_minute", "max_calls_per_minute INTEGER");
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_workload_versions (
     workload_id TEXT NOT NULL,
     version TEXT NOT NULL,
@@ -530,12 +535,14 @@ export function createEventStore({ file, pgUri } = {}) {
     revoked_at INTEGER,
     permissions_json TEXT NOT NULL DEFAULT '{}',
     expires_at INTEGER,
-    rate_limit_per_minute INTEGER
+    rate_limit_per_minute INTEGER,
+    rotated_from TEXT
   )`);
   for (const [col, ddl] of [
     ["permissions_json", "TEXT NOT NULL DEFAULT '{}'"],
     ["expires_at", "INTEGER"],
     ["rate_limit_per_minute", "INTEGER"],
+    ["rotated_from", "TEXT"],
   ]) {
     if (!db.prepare("PRAGMA table_info(runtime_workload_keys)").all().some((c) => c.name === col)) {
       db.exec(`ALTER TABLE runtime_workload_keys ADD COLUMN ${col} ${ddl}`);
@@ -621,8 +628,12 @@ export function createEventStore({ file, pgUri } = {}) {
     updated_by TEXT NOT NULL DEFAULT '',
     last_attempt_at INTEGER,
     last_status TEXT,
-    last_error TEXT
+    last_error TEXT,
+    secret_rotated_at INTEGER
   )`);
+  if (!db.prepare("PRAGMA table_info(runtime_alert_webhooks)").all().some((c) => c.name === "secret_rotated_at")) {
+    db.exec(`ALTER TABLE runtime_alert_webhooks ADD COLUMN secret_rotated_at INTEGER`);
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_alert_deliveries (
     id TEXT PRIMARY KEY,
     webhook_id TEXT NOT NULL,
@@ -689,6 +700,8 @@ export function createEventStore({ file, pgUri } = {}) {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_tenant_status ON runtime_leases(tenant, status)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_wl_status ON runtime_leases(workload_id, status)`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_expires ON runtime_leases(status, expires_at)`);
+  // Runtime plane v14: per-workload trailing-minute call rate lookups.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_runtime_leases_wl_created ON runtime_leases(workload_id, created_at)`);
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_invocations (
     id TEXT PRIMARY KEY,
     workload_id TEXT NOT NULL,
@@ -802,6 +815,8 @@ export function createEventStore({ file, pgUri } = {}) {
     retire_reason: r.retire_reason ?? null,
     retire_migration: r.retire_migration ?? null,
     retired_at: r.retired_at == null ? null : Number(r.retired_at),
+    max_concurrent_leases: r.max_concurrent_leases == null ? null : Number(r.max_concurrent_leases),
+    max_calls_per_minute: r.max_calls_per_minute == null ? null : Number(r.max_calls_per_minute),
     created_at: Number(r.created_at),
     updated_at: Number(r.updated_at),
     status_changed_at: Number(r.status_changed_at),
@@ -831,6 +846,7 @@ export function createEventStore({ file, pgUri } = {}) {
     revoked_at: r.revoked_at == null ? null : Number(r.revoked_at),
     expires_at: r.expires_at == null ? null : Number(r.expires_at),
     rate_limit_per_minute: r.rate_limit_per_minute == null ? null : Number(r.rate_limit_per_minute),
+    rotated_from: r.rotated_from ?? null,
     permissions: (() => {
       try {
         const parsed = JSON.parse(r.permissions_json || "{}");
@@ -1303,6 +1319,18 @@ export function createEventStore({ file, pgUri } = {}) {
       return this.runtimeWorkloadGet(id);
     },
 
+    runtimeWorkloadSetLimits(id, { maxConcurrentLeases = null, maxCallsPerMinute = null }, nowMs) {
+      const ts = Number(nowMs);
+      db.prepare(`UPDATE runtime_workloads SET
+        max_concurrent_leases = ?, max_calls_per_minute = ?, updated_at = ? WHERE id = ?`)
+        .run(
+          maxConcurrentLeases == null ? null : Number(maxConcurrentLeases),
+          maxCallsPerMinute == null ? null : Number(maxCallsPerMinute),
+          ts, id,
+        );
+      return this.runtimeWorkloadGet(id);
+    },
+
     runtimeWorkloadSetListing(id, listing, nowMs) {
       const ts = Number(nowMs);
       db.prepare(`UPDATE runtime_workloads SET
@@ -1446,13 +1474,14 @@ export function createEventStore({ file, pgUri } = {}) {
 
     runtimeWorkloadKeyAdd(k) {
       db.prepare(`INSERT INTO runtime_workload_keys
-        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json, expires_at, rate_limit_per_minute)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`).run(
+        (key_id, workload_id, label, key_prefix, key_hash, tenant, pinned_version, created_at, created_by, revoked_at, permissions_json, expires_at, rate_limit_per_minute, rotated_from)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`).run(
         k.key_id, k.workload_id, k.label, k.key_prefix, k.key_hash, k.tenant,
         k.pinned_version ?? null, Number(k.created_at), k.created_by ?? "",
         JSON.stringify(k.permissions ?? {}),
         k.expires_at == null ? null : Number(k.expires_at),
         k.rate_limit_per_minute == null ? null : Number(k.rate_limit_per_minute),
+        k.rotated_from ?? null,
       );
       return this.runtimeWorkloadKeyGet(k.key_id);
     },
@@ -1574,6 +1603,33 @@ export function createEventStore({ file, pgUri } = {}) {
     runtimeAlertWebhookTouch(id, { lastAttemptAt, lastStatus, lastError = null }) {
       db.prepare(`UPDATE runtime_alert_webhooks SET last_attempt_at = ?, last_status = ?, last_error = ? WHERE id = ?`)
         .run(lastAttemptAt ?? null, lastStatus ?? null, lastError ?? null, id);
+      return this.runtimeAlertWebhookGet(id);
+    },
+
+    // v14: edit subscription config and/or rotate the signing secret. Callers
+    // pass the full next config; secret is only written when provided so a
+    // plain config edit never clears or rotates the secret.
+    runtimeAlertWebhookUpdate(id, row) {
+      const cur = this.runtimeAlertWebhookGet(id);
+      if (!cur) return null;
+      const secret = row.secret != null ? String(row.secret) : cur.secret;
+      const secretRotatedAt = row.secretRotatedAt !== undefined
+        ? (row.secretRotatedAt == null ? null : Number(row.secretRotatedAt))
+        : cur.secret_rotated_at;
+      db.prepare(`UPDATE runtime_alert_webhooks SET
+        label = ?, url = ?, secret = ?, events_json = ?, cooldown_secs = ?, enabled = ?,
+        updated_at = ?, updated_by = ?, secret_rotated_at = ? WHERE id = ?`).run(
+        row.label ?? cur.label,
+        row.url ?? cur.url,
+        secret,
+        JSON.stringify(row.events ?? cur.events ?? []),
+        Number(row.cooldownSecs ?? cur.cooldown_secs),
+        (row.enabled === undefined ? cur.enabled : row.enabled) ? 1 : 0,
+        Number(row.updatedAt ?? cur.updated_at),
+        String(row.updatedBy ?? cur.updated_by ?? "").slice(0, 200),
+        secretRotatedAt,
+        id,
+      );
       return this.runtimeAlertWebhookGet(id);
     },
 
@@ -1893,6 +1949,12 @@ export function createEventStore({ file, pgUri } = {}) {
     runtimeLeaseCountRecentByTenant(tenant, sinceMs) {
       const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE tenant = ? AND created_at >= ?")
         .get(tenant, Number(sinceMs));
+      return Number(r?.n) || 0;
+    },
+
+    runtimeLeaseCountRecentByWorkload(workloadId, sinceMs) {
+      const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE workload_id = ? AND created_at >= ?")
+        .get(workloadId, Number(sinceMs));
       return Number(r?.n) || 0;
     },
 

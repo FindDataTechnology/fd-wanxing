@@ -1382,6 +1382,22 @@ export function createObserver({
     res.status(result.status).json(result.webhook);
   });
 
+  // v14: edit subscription config (label/url/events/cooldown/enabled) and
+  // rotate the HMAC signing secret (new secret shown once).
+  app.patch("/api/fleet/v1/alert-webhooks/:id", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.updateWebhook(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ ...result.webhook, changed: result.changed });
+  });
+
+  app.post("/api/fleet/v1/alert-webhooks/:id/rotate-secret", capGate("alert_webhooks"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = alertNotifier.rotateWebhookSecret(req.params.id, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.webhook);
+  });
+
   app.post("/api/fleet/v1/alert-webhooks/dispatch", capGate("alert_webhooks"), async (req, res) => {
     if (!requireToken(req, res)) return;
     try {
@@ -1588,6 +1604,15 @@ export function createObserver({
     res.status(result.status).json({ workload_id: req.params.id, changed: result.changed, budget: result.budget, workload: result.workload });
   });
 
+  // Runtime plane v14: optional per-workload capacity ceilings (concurrency
+  // and trailing-minute calls). Enforced in acquireLease before tenant quotas.
+  app.put("/api/fleet/v1/workloads/:id/limits", capGate("admission_budgets"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.setWorkloadLimits(req.params.id, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json({ workload_id: req.params.id, changed: result.changed, limits: result.limits, workload: result.workload });
+  });
+
   // Runtime plane v8: tenant-level spend budget (aggregate across all
   // workloads of the tenant) and the budget-alert read face. Same
   // admission_budgets capability gate as the workload budget it extends.
@@ -1719,6 +1744,17 @@ export function createObserver({
     const result = workloadPlane.revokeKey(req.params.id, req.params.keyId, { actor: actorFrom(req) });
     if (!result.ok) return res.status(result.status).json(result.error);
     res.json({ workload_id: req.params.id, changed: result.changed, key: result.key });
+  });
+
+  // v14: rotate a caller credential (issue successor, optionally revoke old).
+  app.post("/api/fleet/v1/workloads/:id/keys/:keyId/rotate", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.rotateKey(req.params.id, req.params.keyId, req.body ?? {}, { actor: actorFrom(req) });
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.status(result.status).json({
+      rotated_from: result.rotated_from, revoked_old: result.revoked_old,
+      key: result.key, previous_key: result.previous_key,
+    });
   });
 
   app.get("/api/fleet/v1/workloads/:id", capGate("workloads"), (req, res) => {

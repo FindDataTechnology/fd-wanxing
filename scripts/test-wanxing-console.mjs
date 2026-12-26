@@ -218,6 +218,55 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           key: { key_id: "wkey_1", active: false, revoked_at: 1 },
         }), { headers: { "Content-Type": "application/json" } });
       }
+      // v14: workload limits PUT forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/limits" && init.method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        if (body.max_concurrent_leases === 999999) {
+          return new Response(JSON.stringify({ error: { code: "INVALID_WORKLOAD_LIMITS", message: "invalid workload capacity limits", details: ["max_concurrent_leases must be an integer 1..100000 or null"] } }), {
+            status: 400, headers: { "Content-Type": "application/json" },
+          });
+        }
+        const limits = {
+          max_concurrent_leases: body.max_concurrent_leases ?? null,
+          max_calls_per_minute: body.max_calls_per_minute ?? null,
+        };
+        return new Response(JSON.stringify({
+          workload_id: "wx-demo", changed: true, limits,
+          workload: { id: "wx-demo", limits }, actor: init.headers?.["x-wanxing-actor"] || "service",
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      // v14: caller key rotation forwarding.
+      if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/rotate" && init.method === "POST") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          rotated_from: "wkey_1", revoked_old: body.revoke_old !== false,
+          key: {
+            key_id: "wkey_rot", workload_id: "wx-demo", label: "caller-a", key_prefix: "wxk_rot",
+            tenant: "platform", pinned_version: "v1", active: true, revoked_at: null,
+            rotated_from: "wkey_1", key: "wxk_rotated_secret_once",
+          },
+          previous_key: { key_id: "wkey_1", active: body.revoke_old === false, revoked_at: body.revoke_old === false ? null : 1 },
+          actor: init.headers?.["x-wanxing-actor"] || "service",
+        }), { status: 201, headers: { "Content-Type": "application/json" } });
+      }
+      // v14: alert webhook edit (PATCH upstream) and secret rotation.
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1" && init.method === "PATCH") {
+        const body = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify({
+          id: "wxwh_1", label: body.label ?? "oncall", url: body.url ?? "https://hooks.example.test/wx",
+          events: body.events ?? ["budget", "managed_infra"], cooldown_secs: body.cooldown_secs ?? 300,
+          enabled: body.enabled ?? true, updated_by: init.headers?.["x-wanxing-actor"] || "service",
+          secret_rotated_at: null, changed: true,
+        }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url === "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/rotate-secret" && init.method === "POST") {
+        return new Response(JSON.stringify({
+          id: "wxwh_1", label: "oncall", url: "https://hooks.example.test/wx",
+          events: ["budget", "managed_infra"], cooldown_secs: 300, enabled: true,
+          updated_by: init.headers?.["x-wanxing-actor"] || "service",
+          secret_rotated_at: 3, secret: "whsec_rotated_secret_once",
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url === "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements" && init.method === "POST") {
         return new Response(JSON.stringify({
           workload_id: "wx-demo",
@@ -2009,6 +2058,100 @@ test("runtime plane v13: console gate forwards alert webhook dead-letter batch r
     assert.equal(callRec.method, "POST");
     assert.equal(callRec.headers["x-wanxing-actor"], "console");
     assert.deepEqual(JSON.parse(callRec.body), { limit: 2 });
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v14: workload limits + caller key rotation + alert webhook edit/rotate console forwarding ──
+test("runtime plane v14: console gate forwards workload limits (PUT), key rotation, webhook edit (PATCH) and secret rotation with actor=console", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const [method, p] of [
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/limits"],
+      ["POST", "/api/wanxing/v1/console/workloads/wx-demo/keys/wkey_1/rotate"],
+      ["POST", "/api/wanxing/v1/console/alert-webhooks/wxwh_1/update"],
+      ["POST", "/api/wanxing/v1/console/alert-webhooks/wxwh_1/rotate-secret"],
+    ]) {
+      assert.equal((await fetch(`${base}${p}`, { method })).status, 401, `${method} ${p} requires console gate`);
+    }
+
+    const limits = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/limits`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ max_concurrent_leases: 3, max_calls_per_minute: 60 }),
+    });
+    assert.equal(limits.status, 200);
+    const lj = await limits.json();
+    assert.deepEqual(lj.limits, { max_concurrent_leases: 3, max_calls_per_minute: 60 });
+    assert.equal(lj.workload.limits.max_concurrent_leases, 3);
+    const lc = obsCalls.at(-1);
+    assert.equal(lc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/limits");
+    assert.equal(lc.method, "PUT", "console limits route forwards PUT upstream");
+    assert.equal(lc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(lc.body), { max_concurrent_leases: 3, max_calls_per_minute: 60 });
+
+    const badLimits = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/limits`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json" },
+      body: JSON.stringify({ max_concurrent_leases: 999999 }),
+    });
+    assert.equal(badLimits.status, 400);
+    assert.equal((await badLimits.json()).error.code, "INVALID_WORKLOAD_LIMITS");
+    assert.equal(obsCalls.at(-1).method, "PUT");
+
+    const rotateKey = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/keys/wkey_1/rotate`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ revoke_old: true }),
+    });
+    assert.equal(rotateKey.status, 201);
+    const rk = await rotateKey.json();
+    assert.equal(rk.rotated_from, "wkey_1");
+    assert.equal(rk.revoked_old, true);
+    assert.equal(rk.key.rotated_from, "wkey_1");
+    assert.equal(rk.key.key, "wxk_rotated_secret_once");
+    assert.equal(rk.previous_key.active, false);
+    const kc = obsCalls.at(-1);
+    assert.equal(kc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/keys/wkey_1/rotate");
+    assert.equal(kc.method, "POST");
+    assert.equal(kc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(kc.body), { revoke_old: true });
+
+    const updateWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/update`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: JSON.stringify({ label: "oncall-2", url: "https://hooks.example.test/new", events: ["budget"], cooldown_secs: 30, enabled: false }),
+    });
+    assert.equal(updateWh.status, 200);
+    const uw = await updateWh.json();
+    assert.equal(uw.label, "oncall-2");
+    assert.equal(uw.enabled, false);
+    assert.equal(uw.updated_by, "console");
+    assert.equal(uw.secret, undefined);
+    const uc = obsCalls.at(-1);
+    assert.equal(uc.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1");
+    assert.equal(uc.method, "PATCH", "console webhook update forwards PATCH upstream");
+    assert.equal(uc.headers["x-wanxing-actor"], "console");
+    assert.deepEqual(JSON.parse(uc.body), { label: "oncall-2", url: "https://hooks.example.test/new", events: ["budget"], cooldown_secs: 30, enabled: false });
+
+    const rotateWh = await fetch(`${base}/api/wanxing/v1/console/alert-webhooks/wxwh_1/rotate-secret`, {
+      method: "POST",
+      headers: { ...H, "content-type": "application/json", "x-wanxing-actor": "spoofed@evil.test" },
+      body: "{}",
+    });
+    assert.equal(rotateWh.status, 200);
+    const rw = await rotateWh.json();
+    assert.equal(rw.secret, "whsec_rotated_secret_once");
+    assert.equal(rw.secret_rotated_at, 3);
+    assert.equal(rw.updated_by, "console");
+    const rc = obsCalls.at(-1);
+    assert.equal(rc.url, "https://obs.internal/api/fleet/v1/alert-webhooks/wxwh_1/rotate-secret");
+    assert.equal(rc.method, "POST");
+    assert.equal(rc.headers["x-wanxing-actor"], "console");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

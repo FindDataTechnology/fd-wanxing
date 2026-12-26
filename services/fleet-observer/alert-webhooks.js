@@ -105,6 +105,52 @@ export function validateWebhookInput(input) {
   return { ok: true, value: { label, url, events, cooldown_secs: cooldownSecs } };
 }
 
+/** Validate a webhook edit body (v14). Unknown fields are rejected. */
+export function validateWebhookPatch(input) {
+  const errors = [];
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, errors: ["webhook update body must be an object"] };
+  }
+  const allowed = ["label", "url", "events", "cooldown_secs", "enabled"];
+  const keys = Object.keys(input);
+  if (!keys.length) errors.push(`at least one of ${allowed.join(", ")} is required`);
+  for (const k of keys) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
+  const value = {};
+  if (input.label !== undefined) {
+    const label = typeof input.label === "string" ? input.label.trim() : "";
+    if (!label || label.length > LABEL_MAX || /[\u0000-\u001f]/.test(label)) {
+      errors.push(`label must be a non-empty single-line string (<=${LABEL_MAX})`);
+    } else value.label = label;
+  }
+  if (input.url !== undefined) {
+    const url = typeof input.url === "string" ? input.url.trim() : "";
+    if (!isHttpUrl(url)) errors.push("url must be an http(s) URL without embedded credentials");
+    else value.url = url;
+  }
+  if (input.events !== undefined) {
+    if (!Array.isArray(input.events) || input.events.length === 0) {
+      errors.push(`events must be a non-empty array of: ${ALERT_WEBHOOK_EVENTS.join(", ")}`);
+    } else {
+      const bad = input.events.filter((e) => !ALERT_WEBHOOK_EVENTS.includes(e));
+      if (bad.length) errors.push(`unsupported events: ${bad.join(", ")} (allowed: ${ALERT_WEBHOOK_EVENTS.join(", ")})`);
+      else value.events = [...new Set(input.events)].sort((a, b) => ALERT_WEBHOOK_EVENTS.indexOf(a) - ALERT_WEBHOOK_EVENTS.indexOf(b));
+    }
+  }
+  if (input.cooldown_secs !== undefined) {
+    const raw = input.cooldown_secs;
+    const n = raw === null || raw === "" || typeof raw === "boolean" ? NaN : Number(raw);
+    if (!Number.isInteger(n) || n < ALERT_WEBHOOK_MIN_COOLDOWN_SECS || n > ALERT_WEBHOOK_MAX_COOLDOWN_SECS) {
+      errors.push(`cooldown_secs must be an integer ${ALERT_WEBHOOK_MIN_COOLDOWN_SECS}..${ALERT_WEBHOOK_MAX_COOLDOWN_SECS}`);
+    } else value.cooldown_secs = n;
+  }
+  if (input.enabled !== undefined) {
+    if (typeof input.enabled !== "boolean") errors.push("enabled must be a boolean");
+    else value.enabled = input.enabled;
+  }
+  if (errors.length) return { ok: false, errors };
+  return { ok: true, value };
+}
+
 /** Validate a silence (maintenance window) body. Unknown fields are ignored. */
 export function validateSilenceInput(input) {
   const errors = [];
@@ -175,6 +221,7 @@ function webhookView(row) {
     last_attempt_at: row.last_attempt_at,
     last_status: row.last_status,
     last_error: row.last_error,
+    secret_rotated_at: row.secret_rotated_at ?? null,
   };
 }
 
@@ -249,6 +296,68 @@ export function createAlertNotifier({
     });
     // The secret is returned exactly once, here; list views never include it.
     return { ok: true, status: 201, webhook: { ...webhookView(row), secret: row.secret } };
+  }
+
+  // Runtime plane v14: edit label/url/events/cooldown/enabled without touching
+  // the signing secret; a no-op edit does not write updated_at/updated_by.
+  function updateWebhook(id, input, { actor = "service" } = {}) {
+    const key = String(id || "").trim();
+    const existing = store.runtimeAlertWebhookGet(key);
+    if (!existing) {
+      return { ok: false, status: 404, error: errorBody("ALERT_WEBHOOK_NOT_FOUND", `unknown alert webhook: ${key}`) };
+    }
+    const parsed = validateWebhookPatch(input);
+    if (!parsed.ok) {
+      return { ok: false, status: 400, error: errorBody("INVALID_ALERT_WEBHOOK", "alert webhook update rejected", { details: parsed.errors }) };
+    }
+    const v = parsed.value;
+    const next = {
+      label: v.label ?? existing.label,
+      url: v.url ?? existing.url,
+      events: v.events ?? existing.events,
+      cooldown_secs: v.cooldown_secs ?? existing.cooldown_secs,
+      enabled: v.enabled ?? existing.enabled,
+    };
+    const changed = next.label !== existing.label || next.url !== existing.url
+      || Number(next.cooldown_secs) !== Number(existing.cooldown_secs)
+      || Boolean(next.enabled) !== Boolean(existing.enabled)
+      || JSON.stringify(next.events) !== JSON.stringify(existing.events);
+    if (!changed) return { ok: true, status: 200, changed: false, webhook: webhookView(existing) };
+    const updated = store.runtimeAlertWebhookUpdate(key, {
+      label: next.label,
+      url: next.url,
+      events: next.events,
+      cooldownSecs: next.cooldown_secs,
+      enabled: next.enabled,
+      updatedAt: now(),
+      updatedBy: String(actor || "service").slice(0, 200),
+    });
+    return { ok: true, status: 200, changed: true, webhook: webhookView(updated) };
+  }
+
+  // Runtime plane v14: rotate the HMAC signing secret. The new secret is
+  // returned exactly once; subsequent retries/replays/tests sign with it.
+  function rotateWebhookSecret(id, { actor = "service" } = {}) {
+    const key = String(id || "").trim();
+    const existing = store.runtimeAlertWebhookGet(key);
+    if (!existing) {
+      return { ok: false, status: 404, error: errorBody("ALERT_WEBHOOK_NOT_FOUND", `unknown alert webhook: ${key}`) };
+    }
+    const t = now();
+    const secret = `whsec_${randomBytes(24).toString("hex")}`;
+    const updated = store.runtimeAlertWebhookUpdate(key, {
+      label: existing.label,
+      url: existing.url,
+      events: existing.events,
+      cooldownSecs: existing.cooldown_secs,
+      enabled: existing.enabled,
+      updatedAt: t,
+      updatedBy: String(actor || "service").slice(0, 200),
+      secret,
+      secretRotatedAt: t,
+    });
+    log(`alert webhook ${key} signing secret rotated by ${String(actor || "service").slice(0, 200)}`);
+    return { ok: true, status: 200, changed: true, webhook: { ...webhookView(updated), secret: updated.secret } };
   }
 
   function removeWebhook(id) {
@@ -568,9 +677,15 @@ export function createAlertNotifier({
     const due = store.runtimeAlertDeliveryDueRetries(t);
     for (const row of due) {
       const hook = hookById.get(row.webhook_id);
-      if (!hook || !hook.enabled) {
+      if (!hook) {
         store.runtimeAlertDeliveryMarkDeadLetter(row.id, { deadLetteredAt: t, error: "webhook_removed" });
         summary.dead_lettered += 1;
+        continue;
+      }
+      // v14: a disabled webhook keeps pending retries scheduled; re-enabling
+      // lets the next dispatch resume them instead of losing them to dead_letter.
+      if (!hook.enabled) {
+        summary.skipped += 1;
         continue;
       }
       if (!store.runtimeAlertDeliveryMarkRetryAttempted(row.id)) continue;
@@ -770,7 +885,8 @@ export function createAlertNotifier({
   }
 
   return {
-    listWebhooks, createWebhook, removeWebhook, dispatchAll, sendTest, replayDelivery, replayDeadLetters, deliveries,
+    listWebhooks, createWebhook, updateWebhook, rotateWebhookSecret, removeWebhook, dispatchAll, sendTest,
+    replayDelivery, replayDeadLetters, deliveries,
     collectAlerts, listSilences, createSilence, cancelSilence,
   };
 }

@@ -1418,3 +1418,59 @@ test("runtime plane v13: OpsView exposes auto-promote controls, key expiry/rate-
     assert.ok(src.includes(needle), `OpsView missing v13 surface marker: ${needle}`);
   }
 });
+
+// ── runtime plane v14: workload limits, caller key rotation, webhook edit/secret rotation ──
+test("runtime plane v14: OpsView exposes workload capacity limits, key rotation and webhook edit/toggle/secret-rotation surfaces", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "workload-limits-summary-",
+    "workload-limits-form-",
+    "workload-limits-concurrency-",
+    "workload-limits-rate-",
+    "workload-limits-save-",
+    "workload-limits-clear-",
+    "saveLimits",
+    "clearLimits",
+    '"limits"',
+    "max_concurrent_leases",
+    "max_calls_per_minute",
+    "WORKLOAD_QUOTA_EXCEEDED",
+    "WORKLOAD_RATE_LIMITED",
+    "工作负载容量上限",
+    "workload-key-rotate-",
+    "rotateWorkloadKey",
+    "/keys/",
+    "/rotate",
+    "rotated_from",
+    "workload-key-lineage-",
+    "workload-key-rotated-from-",
+    "轮换自",
+    "由旧凭据轮换",
+    "KEY_NOT_ROTATABLE",
+    "alert-webhook-edit-",
+    "alert-webhook-toggle-",
+    "alert-webhook-rotate-secret-",
+    "alert-webhook-edit-form-",
+    "alert-webhook-edit-label-",
+    "alert-webhook-edit-url-",
+    "alert-webhook-edit-cooldown-",
+    "alert-webhook-edit-event-",
+    "alert-webhook-edit-save-",
+    "alert-webhook-edit-cancel-",
+    "alert-webhook-disabled-",
+    "alert-webhook-secret-rotated-",
+    "startEditAlertWebhook",
+    "saveAlertWebhook",
+    "toggleAlertWebhookEnabled",
+    "rotateAlertWebhookSecret",
+    "/update",
+    "/rotate-secret",
+    "secret_rotated_at",
+    "已停用",
+    "轮换密钥",
+    "旧密钥立即失效",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView missing v14 surface marker: ${needle}`);
+  }
+});

@@ -147,6 +147,11 @@ ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_reviewed
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_reviewed_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS listing_rejection_reason TEXT;
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retire_reason TEXT;
+-- Runtime plane v14: optional per-workload capacity ceilings (NULL = no
+-- workload-level limit; tenant quotas and budgets still apply).
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS max_concurrent_leases BIGINT;
+ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS max_calls_per_minute BIGINT;
+
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retire_migration TEXT;
 ALTER TABLE observer.runtime_workloads ADD COLUMN IF NOT EXISTS retired_at BIGINT;
 
@@ -218,6 +223,8 @@ ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS permissions_
 -- v13 caller key expiry + per-key accepted-call rate limit (trailing 60s).
 ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS expires_at BIGINT;
 ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS rate_limit_per_minute BIGINT;
+-- v14 caller credential rotation lineage (new key points at the key it replaced).
+ALTER TABLE observer.runtime_workload_keys ADD COLUMN IF NOT EXISTS rotated_from TEXT;
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_wl ON observer.runtime_workload_keys(workload_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_workload_keys_hash ON observer.runtime_workload_keys(key_hash);
 
@@ -302,6 +309,9 @@ CREATE TABLE IF NOT EXISTS observer.runtime_alert_webhooks (
   last_error TEXT
 );
 
+-- v14 alert webhook secret rotation timestamp (last rotation, epoch ms).
+ALTER TABLE observer.runtime_alert_webhooks ADD COLUMN IF NOT EXISTS secret_rotated_at BIGINT;
+
 CREATE TABLE IF NOT EXISTS observer.runtime_alert_deliveries (
   id TEXT PRIMARY KEY,
   webhook_id TEXT NOT NULL,
@@ -364,6 +374,7 @@ CREATE TABLE IF NOT EXISTS observer.runtime_leases (
 CREATE INDEX IF NOT EXISTS idx_runtime_leases_tenant_status ON observer.runtime_leases(tenant, status);
 CREATE INDEX IF NOT EXISTS idx_runtime_leases_wl_status ON observer.runtime_leases(workload_id, status);
 CREATE INDEX IF NOT EXISTS idx_runtime_leases_expires ON observer.runtime_leases(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_runtime_leases_wl_created ON observer.runtime_leases(workload_id, created_at);
 
 CREATE TABLE IF NOT EXISTS observer.runtime_invocations (
   id TEXT PRIMARY KEY,

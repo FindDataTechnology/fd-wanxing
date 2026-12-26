@@ -475,7 +475,7 @@ export function createWorkloadPlane({
           "id", "display_name", "kind", "owner", "tenant", "entry", "requirements",
           "status", "health", "last_call_at", "usage", "cost", "sla_window", "quota",
           "sla_target", "unit_price_usd", "active_version", "rollout", "listing", "retirement",
-          "admission", "budget",
+          "admission", "budget", "limits",
           "created_at", "updated_at", "status_changed_at",
         ],
         version: ["workload_id", "version", "entry_url", "requirements", "status", "active", "pinned_keys", "created_at", "created_by", "retired_at"],
@@ -484,12 +484,12 @@ export function createWorkloadPlane({
           "reason", "started_at", "started_by", "ended_at", "ended_by", "end_reason", "auto_aborted",
           "auto_promoted", "auto_promote", "candidate_health", "candidate_sla_window", "routing",
         ],
-        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "expires_at", "expired", "rate_limit_per_minute", "active"],
+        key: ["key_id", "workload_id", "label", "key_prefix", "tenant", "pinned_version", "permissions", "created_at", "created_by", "revoked_at", "expires_at", "expired", "rate_limit_per_minute", "rotated_from", "active"],
         lease: ["lease_id", "workload_id", "tenant", "holder", "status", "created_at", "heartbeat_at", "expires_at", "released_at", "reclaimed_at"],
         invocation: ["id", "workload_id", "tenant", "caller", "caller_kind", "key_id", "version", "holder", "lease_id", "method", "path", "http_status", "outcome", "error_code", "started_at", "ended_at", "duration_ms", "cost"],
         audit_event: ["id", "workload_id", "action", "actor", "reason", "at"],
         tenant_audit_event: ["id", "tenant", "action", "actor", "reason", "at"],
-        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error"],
+        alert_webhook: ["id", "label", "url", "events", "cooldown_secs", "enabled", "created_at", "created_by", "updated_at", "updated_by", "last_attempt_at", "last_status", "last_error", "secret_rotated_at"],
         alert_delivery: [
           "id", "webhook_id", "event", "alert_key", "level", "status", "state", "http_status", "error",
           "attempted_at", "duration_ms", "payload", "job_id", "attempt_number", "max_attempts",
@@ -516,6 +516,13 @@ export function createWorkloadPlane({
           batch_replay_endpoint: "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters",
           batch_replay_semantics: "replays up to limit (1..100, default 20) unreplayed dead letters for the webhook, oldest first; dead letters that already spawned a replay job (replay_of) are skipped so repeated calls never duplicate sends",
         },
+        management: {
+          update_endpoint: "PATCH /api/fleet/v1/alert-webhooks/:id",
+          update_fields: ["label", "url", "events", "cooldown_secs", "enabled"],
+          rotate_secret_endpoint: "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
+          rotate_secret_semantics: "generates a new whsec_ secret, records secret_rotated_at, returns it once; old secret is invalid immediately for retries, replays and tests",
+          disabled_semantics: "fresh alerts skip disabled webhooks; due retries of a disabled webhook stay scheduled instead of dead-lettering and resume after re-enable; removed webhooks dead-letter pending retries",
+        },
         silences: {
           endpoint: "/api/fleet/v1/alert-silences",
           default_duration_secs: 3600,
@@ -538,6 +545,14 @@ export function createWorkloadPlane({
       caller_keys: {
         expiry: "optional expires_at is an epoch-ms timestamp in the future at issue; expired keys are rejected 401 CALLER_KEY_EXPIRED, reported expired=true and no longer block version retirement or pinned-version guards",
         rate_limit: "optional rate_limit_per_minute is an integer 1..100000; accepted (non-rejected) calls in the trailing 60s count; excess calls are rejected 429 KEY_RATE_LIMITED with Retry-After",
+        rotation_endpoint: "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate",
+        rotation_semantics: "creates a new key inheriting label/tenant/pinned_version/permissions plus expires_at/rate_limit_per_minute unless overridden (null clears); rotated_from records the source key; revoke_old defaults true and revokes the source key; revoked source keys are 409 KEY_NOT_ROTATABLE; an expired source key requires an explicit future expires_at or null",
+      },
+      workload_limits: {
+        endpoint: "PUT /api/fleet/v1/workloads/:id/limits",
+        fields: ["max_concurrent_leases", "max_calls_per_minute"],
+        ranges: { max_concurrent_leases: "1..100000 or null", max_calls_per_minute: "1..1000000 or null" },
+        semantics: "optional per-workload capacity ceilings stored on the workload (null clears); PUT replaces both fields (omitted = null); enforced before tenant quotas: concurrency excess is 429 WORKLOAD_QUOTA_EXCEEDED, trailing-60s call excess is 429 WORKLOAD_RATE_LIMITED, both with Retry-After: 1; rejected entry calls are recorded without a lease or charge",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -560,6 +575,7 @@ export function createWorkloadPlane({
       error_codes: [
         "AUTH_REQUIRED", "INVALID_CALLER_KEY", "CALLER_KEY_EXPIRED", "KEY_RATE_LIMITED", "INVALID_DECLARATION", "INVALID_QUERY", "WORKLOAD_NOT_FOUND", "WORKLOAD_RETIRED", "WORKLOAD_PAUSED",
         "TENANT_QUOTA_EXCEEDED", "TENANT_RATE_LIMITED", "LEASE_NOT_ACTIVE",
+        "WORKLOAD_QUOTA_EXCEEDED", "WORKLOAD_RATE_LIMITED", "INVALID_WORKLOAD_LIMITS", "KEY_NOT_ROTATABLE",
         "CAPABILITY_NOT_AVAILABLE", "UPSTREAM_TIMEOUT", "UPSTREAM_UNREACHABLE",
         "INVALID_VERSION", "VERSION_NOT_FOUND", "VERSION_RETIRED", "VERSION_IN_USE", "VERSION_ACTIVE",
         "VERSION_PINNED", "VERSION_ALREADY_PUBLISHED", "VERSION_IN_ROLLOUT",
@@ -730,6 +746,13 @@ export function createWorkloadPlane({
 
   // Build the unified read fields for a workload. Unknown readings stay null
   // (never 0, never a fabricated 100%).
+  function workloadLimitsView(row) {
+    return {
+      max_concurrent_leases: row?.max_concurrent_leases == null ? null : Number(row.max_concurrent_leases),
+      max_calls_per_minute: row?.max_calls_per_minute == null ? null : Number(row.max_calls_per_minute),
+    };
+  }
+
   function viewOf(row, { events = false } = {}) {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
@@ -794,6 +817,7 @@ export function createWorkloadPlane({
       })(),
       admission: admissionView(row.id),
       budget: budgetView(row, t),
+      limits: workloadLimitsView(row),
       listing: listingOf(row),
       retirement: (() => {
         const activeKeys = row.status === "retired"
@@ -886,6 +910,7 @@ export function createWorkloadPlane({
       expires_at: expiresAt,
       expired,
       rate_limit_per_minute: k.rate_limit_per_minute == null ? null : Number(k.rate_limit_per_minute),
+      rotated_from: k.rotated_from ?? null,
       active: k.revoked_at == null && !expired,
     };
   }
@@ -1602,6 +1627,164 @@ export function createWorkloadPlane({
       reason: `revoked caller key ${existing.label} (${existing.key_prefix})`, at: t,
     });
     return { ok: true, status: 200, changed: true, key: keyView(revoked) };
+  }
+
+  // Runtime plane v14: rotate a caller key by issuing a successor with the
+  // same scope (optionally overriding expiry/rate) and by default revoking
+  // the source key. The new raw secret is shown once; only its hash is stored.
+  function rotateKey(workloadId, keyId, input = {}, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot rotate caller keys") };
+    }
+    const source = store.runtimeWorkloadKeyGet(keyId);
+    if (!source || source.workload_id !== workloadId) {
+      return { ok: false, status: 404, error: errorBody("KEY_NOT_FOUND", `unknown caller key: ${keyId}`) };
+    }
+    if (source.revoked_at != null) {
+      return { ok: false, status: 409, error: errorBody("KEY_NOT_ROTATABLE", "a revoked caller key cannot be rotated", { key_id: keyId, workload_id: workloadId }) };
+    }
+    if (input === null || input === undefined) input = {};
+    if (typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "key rotation body must be an object") };
+    }
+    const errors = [];
+    for (const k of Object.keys(input)) {
+      if (!["revoke_old", "expires_at", "rate_limit_per_minute"].includes(k)) errors.push(`unsupported field "${k}"`);
+    }
+    let revokeOld = true;
+    if (input.revoke_old !== undefined) {
+      if (typeof input.revoke_old !== "boolean") errors.push("revoke_old must be a boolean");
+      else revokeOld = input.revoke_old;
+    }
+    const t = now();
+    let expiresAt = source.expires_at == null ? null : Number(source.expires_at);
+    if (input.expires_at !== undefined) {
+      if (input.expires_at === null) expiresAt = null;
+      else {
+        const raw = input.expires_at;
+        const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+        if (!Number.isInteger(n) || n <= t) errors.push("expires_at must be an integer epoch-ms timestamp in the future");
+        else if (n > 4102444800000) errors.push("expires_at is too far in the future");
+        else expiresAt = n;
+      }
+    } else if (expiresAt != null && expiresAt <= t) {
+      errors.push("expires_at must be in the future (inherited source key has expired; provide a new expires_at or null)");
+    }
+    let rateLimit = source.rate_limit_per_minute == null ? null : Number(source.rate_limit_per_minute);
+    if (input.rate_limit_per_minute !== undefined) {
+      if (input.rate_limit_per_minute === null) rateLimit = null;
+      else {
+        const raw = input.rate_limit_per_minute;
+        const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+        if (!Number.isInteger(n) || n < 1 || n > 100000) errors.push("rate_limit_per_minute must be an integer 1..100000 or null");
+        else rateLimit = n;
+      }
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_KEY_REQUEST", "invalid caller key rotation request", { details: errors }) };
+    }
+    if (source.pinned_version) {
+      const verRes = resolveVersionSpec(row, source.pinned_version);
+      if (!verRes.ok) return { ok: false, status: verRes.status, error: verRes.error };
+    }
+    const secret = `${KEY_PREFIX}${randomBytes(24).toString("base64url")}`;
+    const created = store.runtimeWorkloadKeyAdd({
+      key_id: `wkey_${ulid()}`,
+      workload_id: workloadId,
+      label: source.label,
+      key_prefix: secret.slice(0, 16),
+      key_hash: sha256Hex(secret),
+      tenant: source.tenant,
+      pinned_version: source.pinned_version ?? null,
+      permissions: source.permissions ?? {},
+      expires_at: expiresAt,
+      rate_limit_per_minute: rateLimit,
+      rotated_from: source.key_id,
+      created_at: t,
+      created_by: String(actor || "service").slice(0, 200),
+    });
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "key_created",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `rotated caller key ${source.label} (${source.key_prefix}) to ${created.key_prefix}; rotated from ${source.key_id}${expiresAt != null ? ` expires_at ${new Date(expiresAt).toISOString()}` : ""}${rateLimit != null ? ` rate_limit ${rateLimit}/min` : ""}`,
+      at: t,
+    });
+    let previous = source;
+    if (revokeOld) {
+      previous = store.runtimeWorkloadKeyRevoke(workloadId, source.key_id, t);
+      store.runtimeWorkloadEventAdd({
+        id: `evt_${ulid()}`, workload_id: workloadId, action: "key_revoked",
+        actor: String(actor || "service").slice(0, 200),
+        reason: `revoked caller key ${source.label} (${source.key_prefix}) — rotated to ${created.key_id}`, at: t,
+      });
+    }
+    return {
+      ok: true, status: 201, rotated_from: source.key_id, revoked_old: revokeOld,
+      key: { ...keyView(created), key: secret },
+      previous_key: keyView(previous),
+    };
+  }
+
+  // Runtime plane v14: optional per-workload capacity ceilings. PUT replaces
+  // both fields (omitted field = null/cleared); invalid input is rejected
+  // without touching the row; unchanged input is a no-op with no audit event.
+  function setWorkloadLimits(workloadId, input, { actor = "service" } = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    if (row.status === "retired") {
+      return { ok: false, status: 409, error: errorBody("WORKLOAD_RETIRED", "a retired workload cannot change capacity limits") };
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_WORKLOAD_LIMITS", "limits body must be an object", { details: ["body must be an object"] }) };
+    }
+    const errors = [];
+    const keys = Object.keys(input);
+    const allowed = ["max_concurrent_leases", "max_calls_per_minute"];
+    if (!keys.length) errors.push("at least one of max_concurrent_leases or max_calls_per_minute is required");
+    for (const k of keys) if (!allowed.includes(k)) errors.push(`unsupported field "${k}"`);
+    const parsed = { maxConcurrentLeases: null, maxCallsPerMinute: null };
+    const parseLimit = (field, raw, max) => {
+      if (raw === null) return null;
+      const n = typeof raw === "boolean" || raw === "" ? NaN : Number(raw);
+      if (!Number.isInteger(n) || n < 1 || n > max) {
+        errors.push(`${field} must be an integer 1..${max} or null`);
+        return null;
+      }
+      return n;
+    };
+    if (Object.prototype.hasOwnProperty.call(input, "max_concurrent_leases")) {
+      parsed.maxConcurrentLeases = parseLimit("max_concurrent_leases", input.max_concurrent_leases, 100000);
+    }
+    if (Object.prototype.hasOwnProperty.call(input, "max_calls_per_minute")) {
+      parsed.maxCallsPerMinute = parseLimit("max_calls_per_minute", input.max_calls_per_minute, 1000000);
+    }
+    if (errors.length) {
+      return { ok: false, status: 400, error: errorBody("INVALID_WORKLOAD_LIMITS", "invalid workload capacity limits", { details: errors }) };
+    }
+    const prev = workloadLimitsView(row);
+    const changed = prev.max_concurrent_leases !== parsed.maxConcurrentLeases || prev.max_calls_per_minute !== parsed.maxCallsPerMinute;
+    if (!changed) {
+      return {
+        ok: true, status: 200, changed: false,
+        limits: prev,
+        workload: viewOf(row, { events: true }),
+      };
+    }
+    const t = now();
+    const updated = store.runtimeWorkloadSetLimits(workloadId, parsed, t);
+    store.runtimeWorkloadEventAdd({
+      id: `evt_${ulid()}`, workload_id: workloadId, action: "limits_set",
+      actor: String(actor || "service").slice(0, 200),
+      reason: `set workload capacity limits: max_concurrent_leases=${parsed.maxConcurrentLeases == null ? "unlimited" : parsed.maxConcurrentLeases}, max_calls_per_minute=${parsed.maxCallsPerMinute == null ? "unlimited" : parsed.maxCallsPerMinute}`,
+      at: t,
+    });
+    return {
+      ok: true, status: 200, changed: true,
+      limits: workloadLimitsView(updated),
+      workload: viewOf(updated, { events: true }),
+    };
   }
 
   // Resolve the caller credential presented to a stable entry. Platform service
@@ -2664,6 +2847,35 @@ export function createWorkloadPlane({
     const deniedByTenantBudget = tenantBudgetDenied(row, tenant, t);
     if (deniedByTenantBudget) return deniedByTenantBudget;
 
+    // v14: per-workload capacity ceilings protect each workload independently
+    // of tenant quotas; checked before tenant quota so the more specific
+    // refusal is reported first.
+    const wlLimits = workloadLimitsView(row);
+    if (wlLimits.max_concurrent_leases != null) {
+      const activeWl = store.runtimeLeaseCountActiveByWorkload(workloadId, t);
+      if (activeWl >= wlLimits.max_concurrent_leases) {
+        return {
+          ok: false, status: 429,
+          headers: { "Retry-After": "1" },
+          error: errorBody("WORKLOAD_QUOTA_EXCEEDED", "workload concurrency limit exceeded", {
+            workload_id: workloadId, active: activeWl, limit: wlLimits.max_concurrent_leases, retry_after_ms: 1000,
+          }),
+        };
+      }
+    }
+    if (wlLimits.max_calls_per_minute != null) {
+      const wlRpm = store.runtimeLeaseCountRecentByWorkload(workloadId, t - 60_000);
+      if (wlRpm >= wlLimits.max_calls_per_minute) {
+        return {
+          ok: false, status: 429,
+          headers: { "Retry-After": "1" },
+          error: errorBody("WORKLOAD_RATE_LIMITED", "workload per-minute call limit exceeded", {
+            workload_id: workloadId, used_last_minute: wlRpm, limit: wlLimits.max_calls_per_minute, retry_after_ms: 1000,
+          }),
+        };
+      }
+    }
+
     if (capabilityEnabled("tenant_quotas")) {
       const q = effectiveQuota(tenant);
       const active = store.runtimeLeaseCountActive(tenant, t);
@@ -3539,6 +3751,8 @@ export function createWorkloadPlane({
     listKeys,
     createKey,
     revokeKey,
+    rotateKey,
+    setWorkloadLimits,
     resolveEntryCredential,
     getQuota,
     setQuota,

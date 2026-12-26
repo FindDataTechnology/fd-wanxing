@@ -420,6 +420,9 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys`));
     app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/revoke", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/revoke`));
+    // Runtime plane v14: caller key rotation under the console gate.
+    app.post("/api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/keys/${encodeURIComponent(req.params.keyId)}/rotate`));
     // Runtime plane v5: settlement statement generation and per-invocation
     // dispute marking under the console gate.
     app.post("/api/wanxing/v1/console/workloads/:id/settlements", express.json({ limit: "8kb" }),
@@ -442,6 +445,9 @@ export function registerConsoleRoutes(app, {
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget`));
     app.post("/api/wanxing/v1/console/workloads/:id/budget/clear", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/budget/clear`));
+    // Runtime plane v14: per-workload capacity ceilings (PUT replaces both).
+    app.post("/api/wanxing/v1/console/workloads/:id/limits", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/limits`, "PUT"));
     // Runtime plane v8: tenant spend budget + budget-alert read + console
     // managed-infra registration/re-pointing and probe. Observer stays the
     // single validator/auditor; writes carry the console identity as actor.
@@ -494,6 +500,11 @@ export function registerConsoleRoutes(app, {
     // Runtime plane v13: batch replay unreplayed dead letters for one webhook.
     app.post("/api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}/replay-dead-letters`));
+    // Runtime plane v14: edit webhook config (PATCH) and rotate signing secret.
+    app.post("/api/wanxing/v1/console/alert-webhooks/:id/update", express.json({ limit: "8kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}`, "PATCH"));
+    app.post("/api/wanxing/v1/console/alert-webhooks/:id/rotate-secret", express.json({ limit: "4kb" }),
+      workloadConsolePost((req) => `/api/fleet/v1/alert-webhooks/${encodeURIComponent(req.params.id)}/rotate-secret`));
 
     // Runtime plane v6: public catalog + playground trial. These two faces are
     // deliberately ungated (a developer evaluating a service does not need a

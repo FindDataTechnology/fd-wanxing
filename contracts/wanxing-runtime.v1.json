@@ -99,7 +99,15 @@
     "alert_delivery_replay": "POST /api/fleet/v1/alert-deliveries/:id/replay (dead_letter/failed delivery)",
     "console_alert_delivery_replay": "POST /api/wanxing/v1/console/alert-deliveries/:id/replay (console gate)",
     "alert_webhook_replay_dead_letters": "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters {limit? 1..100 default 20}",
-    "console_alert_webhook_replay_dead_letters": "POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters (console gate)"
+    "console_alert_webhook_replay_dead_letters": "POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters (console gate)",
+    "workload_limits": "PUT /api/fleet/v1/workloads/:id/limits {max_concurrent_leases?, max_calls_per_minute?}",
+    "console_workload_limits": "POST /api/wanxing/v1/console/workloads/:id/limits (console gate; forwards PUT)",
+    "key_rotate": "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate {revoke_old?, expires_at?, rate_limit_per_minute?}",
+    "console_key_rotate": "POST /api/wanxing/v1/console/workloads/:id/keys/:keyId/rotate (console gate)",
+    "alert_webhook_update": "PATCH /api/fleet/v1/alert-webhooks/:id {label?, url?, events?, cooldown_secs?, enabled?}",
+    "console_alert_webhook_update": "POST /api/wanxing/v1/console/alert-webhooks/:id/update (console gate; forwards PATCH)",
+    "alert_webhook_rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret",
+    "console_alert_webhook_rotate_secret": "POST /api/wanxing/v1/console/alert-webhooks/:id/rotate-secret (console gate)"
   },
   "declaration": {
     "required": [
@@ -157,7 +165,8 @@
       "status_changed_at",
       "admission",
       "budget",
-      "rollout"
+      "rollout",
+      "limits"
     ],
     "status": [
       "online",
@@ -373,7 +382,11 @@
     "ALERT_DELIVERY_RETRY_PENDING",
     "CALLER_KEY_EXPIRED",
     "KEY_RATE_LIMITED",
-    "INVALID_REPLAY_REQUEST"
+    "INVALID_REPLAY_REQUEST",
+    "WORKLOAD_QUOTA_EXCEEDED",
+    "WORKLOAD_RATE_LIMITED",
+    "INVALID_WORKLOAD_LIMITS",
+    "KEY_NOT_ROTATABLE"
   ],
   "versions_and_credentials": {
     "versions": {
@@ -417,7 +430,8 @@
         "permissions",
         "expires_at",
         "expired",
-        "rate_limit_per_minute"
+        "rate_limit_per_minute",
+        "rotated_from"
       ],
       "issue_response": "the create response additionally carries key (raw wxk_... secret) exactly once; list/detail never returns the raw key or hash",
       "entry_auth": "Authorization: Bearer <platform ingest token> OR Authorization: Bearer wxk_...; a workload key is scoped to one workload and binds caller=label, tenant and optional pinned version. An invalid/revoked/foreign workload key -> 401 INVALID_CALLER_KEY (recorded as rejected with caller_kind=invalid-key); an expired key -> 401 CALLER_KEY_EXPIRED with expired_at (recorded as rejected with caller_kind=workload-key and key_id)",
@@ -430,7 +444,13 @@
         "validation": "malformed permissions -> 400 INVALID_KEY_REQUEST with details[]"
       },
       "expiry": "optional expires_at is an integer epoch-ms timestamp in the future (<= 2100-01-01) at issue; key views report expires_at/expired and active=false once expired or revoked; expired keys no longer block pinned-version guards/retirement",
-      "rate_limit": "optional rate_limit_per_minute integer 1..100000; accepted (non-rejected) calls for the key in the trailing 60s count; exceeding calls -> 429 KEY_RATE_LIMITED with Retry-After seconds and details key_id/limit_per_minute/retry_after_secs, recorded as rejected; rejected attempts never consume quota"
+      "rate_limit": "optional rate_limit_per_minute integer 1..100000; accepted (non-rejected) calls for the key in the trailing 60s count; exceeding calls -> 429 KEY_RATE_LIMITED with Retry-After seconds and details key_id/limit_per_minute/retry_after_secs, recorded as rejected; rejected attempts never consume quota",
+      "rotation": {
+        "endpoint": "POST /api/fleet/v1/workloads/:id/keys/:keyId/rotate",
+        "body": "optional {revoke_old?: boolean (default true), expires_at?: epoch-ms future | null, rate_limit_per_minute?: integer 1..100000 | null}; unknown fields -> 400 INVALID_KEY_REQUEST",
+        "semantics": "issues a successor key inheriting label/tenant/pinned_version/permissions and (unless overridden) expires_at/rate_limit_per_minute; new key rotated_from=source key_id; revoke_old!==false revokes the source key; audit records key_created (rotated from source) and key_revoked (rotated to new key); response 201 {rotated_from, revoked_old, key:{...key view, key: raw secret}, previous_key: key view}",
+        "errors": "unknown key/wrong workload -> 404 KEY_NOT_FOUND; revoked source -> 409 KEY_NOT_ROTATABLE; retired workload -> 409 WORKLOAD_RETIRED; expired source without a new future expires_at/null -> 400 INVALID_KEY_REQUEST"
+      }
     },
     "caller_kinds": [
       "platform",
@@ -665,7 +685,8 @@
         "updated_by",
         "last_attempt_at",
         "last_status",
-        "last_error"
+        "last_error",
+        "secret_rotated_at"
       ],
       "sources": "budget alerts (warning|exceeded), managed-infra degradations (status unhealthy|unreachable), v10 workload quality signals for online workloads (workload_health, sla_breach), and v12 managed-infra thresholds: managed_sla_breach / managed_cost_threshold only when thresholds are declared AND the matching sla/cost reading state=ok and contains a valid availability (0..1) / cost_usd (>=0, period matching if present); undeclared thresholds or no_data/invalid readings never alert; paused/retired workloads and no-call windows never alert",
       "alert_key": "budget:<scope>:<id>:<level>, managed_infra:<id>:<status>, managed_sla_breach:<id>, managed_cost_threshold:<id>:<period>, workload_health:<id>:<health_status> or sla_breach:<id>:<window_hours>h; cooldown is per (webhook, alert_key) so an escalation has a new key and is delivered immediately",
@@ -719,7 +740,10 @@
         "replay": "POST /api/fleet/v1/alert-deliveries/:id/replay: only dead_letter/failed rows; delivered => 409 ALERT_DELIVERY_NOT_REPLAYABLE, retrying => 409 ALERT_DELIVERY_RETRY_PENDING, unknown => 404 ALERT_DELIVERY_NOT_FOUND, missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND; creates a new job with fresh id and replay_of=original job id, re-signs, and records the first replay attempt",
         "batch_replay": "POST /api/fleet/v1/alert-webhooks/:id/replay-dead-letters {limit? 1..100 default 20}: replays unreplayed dead letters for the webhook oldest first; skips dead letters that already spawned a replay job (replay_of) so repeated calls never duplicate sends; returns {generated_at, webhook_id, found, replayed, failed, jobs:[{delivery_id, replayed_from, job_id, state}], failures:[]}; missing/disabled webhook => 404 ALERT_WEBHOOK_NOT_FOUND, bad limit => 400 INVALID_REPLAY_REQUEST",
         "batch_replay_console": "POST /api/wanxing/v1/console/alert-webhooks/:id/replay-dead-letters"
-      }
+      },
+      "update": "PATCH /api/fleet/v1/alert-webhooks/:id with at least one of label/url/events/cooldown_secs(0..86400 integer)/enabled(boolean); unknown fields rejected -> 400 INVALID_ALERT_WEBHOOK with details; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; no-op edits do not overwrite updated_at/updated_by; response webhook view + changed; signing secret is never returned or cleared by an edit",
+      "rotate_secret": "POST /api/fleet/v1/alert-webhooks/:id/rotate-secret generates a new whsec_ secret, sets secret_rotated_at=now, returns the webhook view with secret ONCE; missing -> 404 ALERT_WEBHOOK_NOT_FOUND; old secret is invalid immediately for tests, retries and replays; list views expose secret_rotated_at but never the secret",
+      "disabled_retries": "fresh alerts filter enabled webhooks; due retries of a disabled webhook stay scheduled (dispatch summary.skipped increments, not dead_lettered) and resume after re-enable; removed webhooks dead-letter pending retries as webhook_removed; replay endpoints treat disabled webhooks as not found (404)"
     },
     "tenant_quota_console": "POST /api/wanxing/v1/console/tenants/:tenant/quota forwards PUT /api/fleet/v1/tenants/:tenant/quota with the console identity as actor; omitted fields keep the existing configured value / deployment default; POST .../tenants/:tenant/quota/reset forwards DELETE and records actor=console",
     "tenant_audit": {
@@ -792,5 +816,19 @@
       ],
       "auto_promote": "optional policy auto_promote_after_secs 30..86400 + auto_promote_min_calls 0..100000 (default 1; requires after_secs); after due_at and only when abort checks pass, promotes only if candidate health=healthy, candidate-only 24h calls >= min_calls (>=1 when sla_target declared), and availability >= sla_target when declared; actor=system, auto_promoted=true, audit action rollout_promoted with auto (source) reason; no target/no calls never promoted on SLA by inference"
     }
+  },
+  "workload_limits": {
+    "endpoint": "PUT /api/fleet/v1/workloads/:id/limits",
+    "fields": [
+      "max_concurrent_leases",
+      "max_calls_per_minute"
+    ],
+    "ranges": {
+      "max_concurrent_leases": "integer 1..100000 or null",
+      "max_calls_per_minute": "integer 1..1000000 or null"
+    },
+    "semantics": "optional per-workload capacity ceilings stored on runtime_workloads (NULL = no workload-level limit); PUT replaces both fields (omitted field = null); at least one field required; unknown field / out-of-range -> 400 INVALID_WORKLOAD_LIMITS; retired workload -> 409 WORKLOAD_RETIRED; unchanged -> changed=false with no audit write; audit action limits_set",
+    "enforcement": "checked in acquireLease after admission/budget/tenant-budget and before tenant quotas: active leases for workload >= max_concurrent_leases -> 429 WORKLOAD_QUOTA_EXCEEDED with Retry-After: 1 and details {workload_id, active, limit, retry_after_ms: 1000}; leases created in trailing 60s >= max_calls_per_minute -> 429 WORKLOAD_RATE_LIMITED with Retry-After: 1 and details {workload_id, used_last_minute, limit, retry_after_ms: 1000}; entry rejections are recorded as rejected traces without lease or charge",
+    "response": "{workload_id, changed, limits:{max_concurrent_leases, max_calls_per_minute}, workload}; workload view includes limits"
   }
 }
