@@ -16,7 +16,8 @@ The **standalone Constellation-line product** among FindData's five lines (Yizuo
 | fleet observation (event spine + rollup + observation API) | `services/fleet-observer/` |
 | managed infra plane (契约纳管 v0: register + read-only health/capacity/usage probes) | `services/fleet-observer/managed-infra.js` · `/api/fleet/v1/managed-infra` · [docs](docs/managed-infra-plane.md) |
 | stats-collector (local harness consumption collector) | `services/stats-collector/` (runs on the user's machine, no server deployment — by design) |
-| wanxing-web (public catalogue + deployer console + docs facade) | `wanxing-web/` (wanxing.finddatatech.cloud, Leichi → Caddy → NodePort 31880) |
+| wanxing-web (public catalogue + docs facade + embed/conversation) | `wanxing-web/` (wanxing.finddatatech.cloud, Leichi → Caddy → NodePort 31880); the protected Console SPA remains as fallback while the deployer read surface moves to the `wanxing-console` Facet pack |
+| 萬星运行台 (`wanxing-console` Facet pack) | Pack-native read-only dashboard (`facet pack · wanxing-console`, served same-origin by the Yizuo cell at `/api/pack-dashboard/<packId>/ops-overview/`); consumes `GET /api/wanxing/v1/ops/overview`; write surface is MCP / contracts with the protected console as fallback |
 | agent-runner (multi-tenant runtime) | **paas borrowed boundary** (2026-11-06 ruling: formally a borrowed contract, not migrated in; see [ADR-0005](docs/adr/0005-agent-runner-is-a-borrowed-contract.md)) |
 
 Deploy source of truth: the GitOps repo `fd-infra-deploy` (all-services/prod/) + ArgoCD `all-services-prod`, see [deploy/README](deploy/README.md).
