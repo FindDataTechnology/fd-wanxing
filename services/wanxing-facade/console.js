@@ -489,6 +489,9 @@ export function registerConsoleRoutes(app, {
     app.get("/api/fleet/v1/budget-alerts", fleetForward(() => "/api/fleet/v1/budget-alerts"));
     app.get("/api/fleet/v1/tenant-budgets", fleetForward(() => "/api/fleet/v1/tenant-budgets"));
     app.get("/api/fleet/v1/tenants/:tenant/budget", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`));
+    // Runtime plane v22: tenant operating overview (fleet + console gate).
+    app.get("/api/fleet/v1/tenants/:tenant/overview", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/overview${new URL(req.originalUrl, "http://local").search}`));
+    app.get("/api/wanxing/v1/console/tenants/:tenant/overview", fleetForward((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/overview${new URL(req.originalUrl, "http://local").search}`));
     app.post("/api/wanxing/v1/console/tenants/:tenant/budget", express.json({ limit: "4kb" }),
       workloadConsolePost((req) => `/api/fleet/v1/tenants/${encodeURIComponent(req.params.tenant)}/budget`, "PUT"));
     app.post("/api/wanxing/v1/console/tenants/:tenant/budget/clear", express.json({ limit: "4kb" }),
@@ -544,6 +547,46 @@ export function registerConsoleRoutes(app, {
       return res.send(body);
     });
     app.get("/api/fleet/v1/tenant-audit", fleetForward((req) => `/api/fleet/v1/tenant-audit${new URL(req.originalUrl, "http://local").search}`));
+    // Runtime plane v22: tenant audit CSV export through the console gate;
+    // pass filename/count headers through verbatim and keep BOM bytes intact.
+    app.get("/api/wanxing/v1/console/tenant-audit/export", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/tenant-audit/export${new URL(req.originalUrl, "http://local").search}`);
+      } catch (e) {
+        const status = Number.isInteger(e?.status) ? e.status : 502;
+        return res.status(status === 503 ? 503 : 502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.status(r.status);
+      res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
+      for (const h of ["content-disposition", "x-wanxing-tenant-audit-total", "x-wanxing-tenant-audit-shown", "x-wanxing-tenant-audit-limit"]) {
+        const v = r.headers.get(h);
+        if (v) res.set(h, v);
+      }
+      return res.send(body);
+    });
+    // Runtime plane v22: settlement detail CSV export through the console
+    // gate; keep filename, count headers and BOM bytes intact.
+    app.get("/api/wanxing/v1/console/workloads/:id/settlements/:settlementId/export", async (req, res) => {
+      if (!(await gate(req, res))) return;
+      let r;
+      try {
+        r = await observerFetch(`/api/fleet/v1/workloads/${encodeURIComponent(req.params.id)}/settlements/${encodeURIComponent(req.params.settlementId)}/export${new URL(req.originalUrl, "http://local").search}`);
+      } catch (e) {
+        const status = Number.isInteger(e?.status) ? e.status : 502;
+        return res.status(status === 503 ? 503 : 502).json({ error: `fleet observer unavailable: ${e?.message || e}` });
+      }
+      const body = Buffer.from(await r.arrayBuffer());
+      res.status(r.status);
+      res.set("Content-Type", r.headers.get("content-type") || "text/csv; charset=utf-8");
+      for (const h of ["content-disposition", "x-wanxing-settlement-items-total", "x-wanxing-settlement-items-shown", "x-wanxing-settlement-items-limit"]) {
+        const v = r.headers.get(h);
+        if (v) res.set(h, v);
+      }
+      return res.send(body);
+    });
     app.get("/api/fleet/v1/alert-webhooks", fleetForward(() => "/api/fleet/v1/alert-webhooks"));
     app.get("/api/fleet/v1/alert-silences", fleetForward((req) => `/api/fleet/v1/alert-silences${new URL(req.originalUrl, "http://local").search}`));
     app.get("/api/fleet/v1/alert-deliveries/stats", fleetForward((req) => `/api/fleet/v1/alert-deliveries/stats${new URL(req.originalUrl, "http://local").search}`));

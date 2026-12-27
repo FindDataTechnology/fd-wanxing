@@ -229,6 +229,16 @@ export function OpsView() {
   // budget set/clear), alongside the workload audit above.
   const [tenantAudit, setTenantAudit] = useState(null); // {events,total,shown}
   const [tenantAuditErr, setTenantAuditErr] = useState("");
+  // Runtime plane v22: tenant operating overview + tenant audit / settlement
+  // detail CSV export.
+  const [tenantOverviewDraft, setTenantOverviewDraft] = useState({ tenant: "", window_hours: "24" });
+  const [tenantOverview, setTenantOverview] = useState(null);
+  const [tenantOverviewBusy, setTenantOverviewBusy] = useState(false);
+  const [tenantOverviewErr, setTenantOverviewErr] = useState("");
+  const [tenantAuditExportBusy, setTenantAuditExportBusy] = useState(false);
+  const [tenantAuditExportErr, setTenantAuditExportErr] = useState("");
+  const [settlementExportBusy, setSettlementExportBusy] = useState(null); // `${workloadId}:${settlementId}`
+  const [settlementExportErr, setSettlementExportErr] = useState("");
   const [declareOpen, setDeclareOpen] = useState(false);
   const [declareBusy, setDeclareBusy] = useState(false);
   const [declareErr, setDeclareErr] = useState("");
@@ -960,6 +970,59 @@ export function OpsView() {
       setTenantAuditErr("");
     } catch (err) {
       setTenantAuditErr(String(err?.message || err));
+    }
+  };
+
+  const downloadCsvBlob = async (r, fallbackName) => {
+    if (!r.ok) {
+      const d = await r.json().catch(() => null);
+      throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+    }
+    const blob = await r.blob();
+    const cd = r.headers?.get?.("content-disposition") || "";
+    const match = /filename="?([^";]+)"?/.exec(cd);
+    const filename = match ? match[1] : fallbackName;
+    if (typeof document !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const loadTenantOverview = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    setTenantOverviewBusy(true);
+    setTenantOverviewErr("");
+    try {
+      const tenant = String(tenantOverviewDraft.tenant ?? "").trim();
+      if (!tenant) throw new Error("请填写租户 ID");
+      const hours = String(tenantOverviewDraft.window_hours ?? "24").trim() || "24";
+      const r = await authFetch(`/api/wanxing/v1/console/tenants/${encodeURIComponent(tenant)}/overview?window_hours=${encodeURIComponent(hours)}`);
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.error?.message || d?.error || `HTTP ${r.status}`);
+      setTenantOverview(d);
+    } catch (err) {
+      setTenantOverviewErr(String(err?.message || err));
+    } finally {
+      setTenantOverviewBusy(false);
+    }
+  };
+
+  const exportTenantAuditCsv = async () => {
+    setTenantAuditExportBusy(true);
+    setTenantAuditExportErr("");
+    try {
+      const r = await authFetch("/api/wanxing/v1/console/tenant-audit/export?limit=5000");
+      await downloadCsvBlob(r, "wanxing-tenant-audit.csv");
+    } catch (err) {
+      setTenantAuditExportErr(String(err?.message || err));
+    } finally {
+      setTenantAuditExportBusy(false);
     }
   };
 
@@ -2172,6 +2235,20 @@ export function OpsView() {
     }
   };
 
+  const exportSettlementCsv = async (id, settlementId) => {
+    const key = `${id}:${settlementId}`;
+    setSettlementExportBusy(key);
+    setSettlementExportErr("");
+    try {
+      const r = await authFetch(`/api/wanxing/v1/console/workloads/${encodeURIComponent(id)}/settlements/${encodeURIComponent(settlementId)}/export?limit=5000`);
+      await downloadCsvBlob(r, `wanxing-settlement-${settlementId}.csv`);
+    } catch (err) {
+      setSettlementExportErr(String(err?.message || err));
+    } finally {
+      setSettlementExportBusy(null);
+    }
+  };
+
   const disputeWorkloadInvocation = async (id, invocationId) => {
     setWorkloadBillingBusy(`${id}:dispute:${invocationId}`);
     setWorkloadBillingErr("");
@@ -2832,6 +2909,58 @@ export function OpsView() {
             </div>
           </div>
         )}
+        <div data-testid="tenant-overview-panel" className="rounded-lg border border-slate-100 dark:border-slate-900 p-2 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium">租户运行总览</span>
+            <span className="text-xs text-slate-400">只读汇总该租户有效配额、预算、工作负载状态/健康、活跃租约与时间窗调用（默认 24h，范围 1–720h）</span>
+          </div>
+          <form onSubmit={loadTenantOverview} data-testid="tenant-overview-form" className="flex flex-wrap gap-2 items-end">
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">租户 ID *</span>
+              <input
+                data-testid="tenant-overview-tenant"
+                className={wInputCls}
+                value={tenantOverviewDraft.tenant}
+                placeholder="例如 tenant-a"
+                onChange={(e) => setTenantOverviewDraft((d) => ({ ...d, tenant: e.target.value }))}
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="block text-slate-500">时间窗（小时，1–720）</span>
+              <input
+                data-testid="tenant-overview-window"
+                className={wInputCls}
+                value={tenantOverviewDraft.window_hours}
+                placeholder="24"
+                onChange={(e) => setTenantOverviewDraft((d) => ({ ...d, window_hours: e.target.value }))}
+              />
+            </label>
+            <button
+              type="submit"
+              data-testid="tenant-overview-load"
+              disabled={tenantOverviewBusy}
+              className="px-2 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs disabled:opacity-50"
+            >{tenantOverviewBusy ? "加载中…" : "查看租户总览"}</button>
+          </form>
+          {tenantOverviewErr && <div data-testid="tenant-overview-error" className="text-xs text-rose-600 dark:text-rose-400">总览加载失败：{tenantOverviewErr}</div>}
+          {tenantOverview && (
+            <div data-testid="tenant-overview-summary" className="rounded border border-slate-100 dark:border-slate-900 p-2 text-xs space-y-1">
+              <div data-testid="tenant-overview-workloads">
+                租户 <b className="font-mono">{tenantOverview.tenant}</b>{tenantOverview.known ? "" : "（暂无配置/负载记录）"} · 工作负载共 <b>{tenantOverview.workloads?.total ?? 0}</b>（在线 {tenantOverview.workloads?.online ?? 0} / 暂停 {tenantOverview.workloads?.paused ?? 0} / 退役 {tenantOverview.workloads?.retired ?? 0}）· 健康 健康 {tenantOverview.health?.healthy ?? 0} / 异常 {tenantOverview.health?.unhealthy ?? 0} / 不可达 {tenantOverview.health?.unreachable ?? 0} / 未知 {tenantOverview.health?.unknown ?? 0} / 无数据 {tenantOverview.health?.no_data ?? 0}
+              </div>
+              <div data-testid="tenant-overview-calls">
+                最近 {tenantOverview.window_hours}h 调用：总计 <b>{tenantOverview.calls?.total ?? 0}</b> · 已受理 {tenantOverview.calls?.accepted ?? 0}（成功 {tenantOverview.calls?.ok ?? 0} / 失败 {tenantOverview.calls?.failed ?? 0} / 进行中 {tenantOverview.calls?.pending ?? 0}）· 已拒绝 {tenantOverview.calls?.rejected ?? 0} · 可用率 {tenantOverview.calls?.availability == null ? "—" : `${Math.round(tenantOverview.calls.availability * 10000) / 100}%`}
+              </div>
+              <div data-testid="tenant-overview-leases">活跃租约 <b>{tenantOverview.leases?.active ?? 0}</b></div>
+              <div data-testid="tenant-overview-quota">
+                有效配额：并发 {tenantOverview.quota?.max_concurrent_leases ?? "—"} · 每分钟 {tenantOverview.quota?.max_calls_per_minute ?? "—"}（{tenantOverview.quota?.source === "configured" ? "租户覆盖" : "部署默认"}）
+              </div>
+              <div data-testid="tenant-overview-budget">
+                租户预算：{tenantOverview.budget?.configured ? `已用 $${tenantOverview.budget.spent_usd} / $${tenantOverview.budget.limit_usd} · 剩余 $${tenantOverview.budget.remaining_usd} · ${tenantOverview.budget.calls_in_period} 次 · ${tenantOverview.budget.period === "daily" ? "每日" : "每月"} UTC` : "未配置（不设租户级花费上限）"}
+              </div>
+            </div>
+          )}
+        </div>
         <div data-testid="tenant-budget-panel" className="rounded-lg border border-slate-100 dark:border-slate-900 p-2 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium">租户级花费预算</span>
@@ -4295,6 +4424,19 @@ export function OpsView() {
                             </tbody>
                           </table>
                         </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid={`workload-settlement-export-${w.id}-${detail.settlement.id}`}
+                            disabled={settlementExportBusy === `${w.id}:${detail.settlement.id}`}
+                            onClick={() => exportSettlementCsv(w.id, detail.settlement.id)}
+                            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+                          >{settlementExportBusy === `${w.id}:${detail.settlement.id}` ? "导出中…" : "导出明细 CSV"}</button>
+                          <span className="text-[11px] text-slate-400">UTF-8 BOM · 19 列 · 快照成本 + 实时争议状态</span>
+                        </div>
+                        {settlementExportErr && (
+                          <div data-testid={`workload-settlement-export-error-${w.id}`} className="text-xs text-rose-600 dark:text-rose-400">导出失败：{settlementExportErr}</div>
+                        )}
                         <div className="text-xs text-slate-500" data-testid={`workload-settlement-reconcile-${w.id}`}>
                           明细对账：明细 {detail.reconciliation.item_count} 条合计 <b>${detail.reconciliation.items_total_usd}</b> {detail.reconciliation.matches_amount ? "=" : "≠"} 结算金额 <b>${detail.reconciliation.amount_usd}</b> {detail.reconciliation.matches_amount ? "✓" : "（不一致）"}
                         </div>
@@ -5035,13 +5177,23 @@ export function OpsView() {
           <div className="font-semibold">
             租户配置审计 <span className="text-xs font-normal text-slate-400">（配额 / 租户预算变更 · 最近 20 条）</span>
           </div>
-          <button
-            type="button"
-            data-testid="tenant-audit-refresh"
-            onClick={() => loadTenantAuditEvents()}
-            className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
-          >刷新租户审计</button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="tenant-audit-export"
+              disabled={tenantAuditExportBusy}
+              onClick={() => exportTenantAuditCsv()}
+              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs disabled:opacity-50"
+            >{tenantAuditExportBusy ? "导出中…" : "导出 CSV"}</button>
+            <button
+              type="button"
+              data-testid="tenant-audit-refresh"
+              onClick={() => loadTenantAuditEvents()}
+              className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-xs"
+            >刷新租户审计</button>
+          </div>
         </div>
+        {tenantAuditExportErr && <div data-testid="tenant-audit-export-error" className="text-xs text-rose-600 dark:text-rose-400">导出失败：{tenantAuditExportErr}</div>}
         {tenantAuditErr && <div data-testid="tenant-audit-error" className="text-xs text-rose-600 dark:text-rose-400">租户审计加载失败：{tenantAuditErr}</div>}
         {!tenantAudit && !tenantAuditErr && <div className="text-xs text-slate-400">暂无租户审计读数（需要控制台只读会话）。</div>}
         {tenantAudit && (tenantAudit.events ?? []).length === 0 && <div className="text-xs text-slate-400">尚无租户级配置变更审计事件。</div>}

@@ -1375,6 +1375,18 @@ export function createObserver({
     res.send(result.csv);
   });
 
+  app.get("/api/fleet/v1/tenant-audit/export", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.exportTenantAuditEvents(req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.set("X-Wanxing-Tenant-Audit-Total", String(result.total));
+    res.set("X-Wanxing-Tenant-Audit-Shown", String(result.shown));
+    res.set("X-Wanxing-Tenant-Audit-Limit", String(result.limit));
+    res.send(result.csv);
+  });
+
   // Runtime plane v10: tenant-level config audit (quota set/reset + tenant
   // budget set/clear), same capability and credential gate as the global audit.
   app.get("/api/fleet/v1/tenant-audit", capGate("workloads"), (req, res) => {
@@ -1582,6 +1594,19 @@ export function createObserver({
     res.json(result.body);
   });
 
+  // Runtime plane v22: CSV export of one settlement snapshot's line items.
+  app.get("/api/fleet/v1/workloads/:id/settlements/:settlementId/export", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.exportSettlementCsv(req.params.id, req.params.settlementId, req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.set("Content-Type", "text/csv; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="${result.filename}"`);
+    res.set("X-Wanxing-Settlement-Items-Total", String(result.total));
+    res.set("X-Wanxing-Settlement-Items-Shown", String(result.shown));
+    res.set("X-Wanxing-Settlement-Items-Limit", String(result.limit));
+    res.send(result.csv);
+  });
+
   app.post("/api/fleet/v1/workloads/:id/invocations/:invocationId/dispute", capGate("workloads"), (req, res) => {
     if (!requireToken(req, res)) return;
     const result = workloadPlane.disputeInvocation(req.params.id, req.params.invocationId, req.body, { actor: actorFrom(req) });
@@ -1727,6 +1752,15 @@ export function createObserver({
   app.get("/api/fleet/v1/budget-alerts", capGate("admission_budgets"), (req, res) => {
     if (!requireToken(req, res)) return;
     res.json(workloadPlane.budgetAlerts());
+  });
+
+  // Runtime plane v22: tenant operating overview (quota + budget + workload
+  // counts/health + active leases + trailing-window call summary).
+  app.get("/api/fleet/v1/tenants/:tenant/overview", capGate("workloads"), (req, res) => {
+    if (!requireToken(req, res)) return;
+    const result = workloadPlane.tenantOverview(req.params.tenant, req.query ?? {});
+    if (!result.ok) return res.status(result.status).json(result.error);
+    res.json(result.body);
   });
 
   app.get("/api/fleet/v1/tenants/:tenant/budget", capGate("admission_budgets"), (req, res) => {

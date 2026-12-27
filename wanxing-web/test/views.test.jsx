@@ -1741,3 +1741,45 @@ test("runtime plane v21: OpsView exposes alert delivery filters, 24h health stat
     assert.ok(src.includes(needle), `OpsView.jsx should contain v21 marker: ${needle}`);
   }
 });
+
+// ── runtime plane v22: tenant overview + tenant audit export + settlement CSV ─
+test("runtime plane v22: OpsView exposes tenant overview, tenant audit export and settlement detail CSV export", async () => {
+  const fs = await import("node:fs");
+  const src = fs.readFileSync(new URL("../src/views/console/OpsView.jsx", import.meta.url), "utf8");
+  for (const needle of [
+    "tenant-overview-panel",
+    "tenant-overview-tenant",
+    "tenant-overview-window",
+    "tenant-overview-load",
+    "tenant-overview-error",
+    "tenant-overview-summary",
+    "tenant-overview-workloads",
+    "tenant-overview-calls",
+    "tenant-overview-leases",
+    "tenant-overview-quota",
+    "tenant-overview-budget",
+    "tenantOverviewDraft",
+    "tenantOverviewBusy",
+    "tenantOverviewErr",
+    "loadTenantOverview",
+    "/api/wanxing/v1/console/tenants/",
+    "租户运行总览",
+    "tenant-audit-export",
+    "tenant-audit-export-error",
+    "tenantAuditExportBusy",
+    "tenantAuditExportErr",
+    "exportTenantAuditCsv",
+    "/api/wanxing/v1/console/tenant-audit/export?limit=5000",
+    "workload-settlement-export-",
+    "workload-settlement-export-error-",
+    "settlementExportBusy",
+    "settlementExportErr",
+    "exportSettlementCsv",
+    "downloadCsvBlob",
+    "/settlements/${encodeURIComponent(settlementId)}/export?limit=5000",
+    "导出明细 CSV",
+    "导出 CSV",
+  ]) {
+    assert.ok(src.includes(needle), `OpsView.jsx should contain v22 marker: ${needle}`);
+  }
+});

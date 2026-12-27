@@ -2064,6 +2064,26 @@ export function createEventStore({ file, pgUri } = {}) {
       }));
     },
 
+    // Runtime plane v22: cross-workload invocation counts for one tenant over
+    // a trailing window (tenant overview). Rejected traces are counted
+    // separately and never folded into accepted calls.
+    runtimeTenantInvocationSummary(tenant, sinceMs, untilMs) {
+      const r = db.prepare(`SELECT COUNT(*) AS total,
+          SUM(CASE WHEN outcome = 'ok' THEN 1 ELSE 0 END) AS ok,
+          SUM(CASE WHEN outcome = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN outcome = 'pending' THEN 1 ELSE 0 END) AS pending,
+          SUM(CASE WHEN outcome = 'rejected' THEN 1 ELSE 0 END) AS rejected
+        FROM runtime_invocations
+        WHERE tenant = ? AND started_at >= ? AND started_at <= ?`)
+        .get(String(tenant), Number(sinceMs), Number(untilMs));
+      const total = Number(r?.total) || 0;
+      const ok = Number(r?.ok) || 0;
+      const failed = Number(r?.failed) || 0;
+      const pending = Number(r?.pending) || 0;
+      const rejected = Number(r?.rejected) || 0;
+      return { total, ok, failed, pending, rejected };
+    },
+
     runtimeTenantAcceptedByWorkload(tenant, sinceMs, untilMs) {
       return db.prepare(`SELECT workload_id, COUNT(*) AS n FROM runtime_invocations
         WHERE tenant = ? AND outcome != 'rejected' AND started_at >= ? AND started_at < ?

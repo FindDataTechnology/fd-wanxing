@@ -198,6 +198,17 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
             },
           }), { headers: { "Content-Type": "application/json" } });
         }
+        if (url.startsWith("https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements/stl_1/export")) {
+          return new Response("\ufeffsettlement_id,invocation_id,workload_id,tenant,started_at,ended_at,outcome,http_status,error_code,caller,caller_kind,key_id,version,holder,method,path,duration_ms,cost_usd,dispute_status\r\nstl_1,inv-1,wx-demo,platform,2027-01-01T00:00:00.000Z,2027-01-01T00:00:00.100Z,ok,200,,console-caller,platform,,v1,h1,GET,/ok,100,0.01,disputed\r\n", {
+            headers: {
+              "Content-Type": "text/csv; charset=utf-8",
+              "Content-Disposition": 'attachment; filename="wanxing-settlement-stl_1-1000.csv"',
+              "X-Wanxing-Settlement-Items-Total": "1",
+              "X-Wanxing-Settlement-Items-Shown": "1",
+              "X-Wanxing-Settlement-Items-Limit": "5000",
+            },
+          });
+        }
         if (url.includes("/settlements/stl_1")) {
           return new Response(JSON.stringify({
             workload_id: "wx-demo",
@@ -534,6 +545,20 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           budgets: [{ tenant: "tenant-a", configured: true, period: "daily", limit_usd: 1, spent_usd: 0.8, remaining_usd: 0.2, alert: { level: "warning", threshold_percent: 80, percent_used: 80 } }],
         }), { headers: { "Content-Type": "application/json" } });
       }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/tenants/tenant-v22/overview")) {
+        const hours = Number(new URL(url).searchParams.get("window_hours")) || 24;
+        return new Response(JSON.stringify({
+          contract: "wanxing-runtime.v1", generated_at: 100, tenant: "tenant-v22", known: true,
+          window_hours: hours,
+          window: { since: 100 - hours * 3600000, until: 100 },
+          quota: { tenant: "tenant-v22", max_concurrent_leases: 12, max_calls_per_minute: 300, source: "configured" },
+          budget: { tenant: "tenant-v22", configured: true, period: "monthly", limit_usd: 5, spent_usd: 0.006, remaining_usd: 4.994, calls_in_period: 3 },
+          workloads: { total: 4, online: 2, paused: 1, retired: 1 },
+          health: { healthy: 2, unhealthy: 0, unreachable: 0, unknown: 0, no_data: 1 },
+          leases: { active: 1 },
+          calls: { total: 4, accepted: 3, ok: 2, failed: 1, pending: 0, rejected: 1, availability: 0.6667 },
+        }), { headers: { "Content-Type": "application/json" } });
+      }
       if (url.startsWith("https://obs.internal/api/fleet/v1/tenants/") && url.endsWith("/budget")) {
         if ((init.method || "GET") === "GET") {
           return new Response(JSON.stringify({
@@ -571,6 +596,17 @@ function harness({ deploymentRows = rows, registryFails = false, disabledEntry =
           tenant: "tenant-a", max_concurrent_leases: 8, max_calls_per_minute: 240,
           source: "default", reset: true, updated_by: init.headers?.["x-wanxing-actor"] || "service",
         }), { headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://obs.internal/api/fleet/v1/tenant-audit/export")) {
+        return new Response("\ufeffid,at,tenant,action,actor,reason\r\ntevt_1,2027-01-01T00:00:00.000Z,tenant-a,quota_set,console,changed\r\n", {
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="wanxing-tenant-audit-1000.csv"',
+            "X-Wanxing-Tenant-Audit-Total": "1",
+            "X-Wanxing-Tenant-Audit-Shown": "1",
+            "X-Wanxing-Tenant-Audit-Limit": "5000",
+          },
+        });
       }
       if (url.startsWith("https://obs.internal/api/fleet/v1/tenant-audit")) {
         return new Response(JSON.stringify({
@@ -2827,6 +2863,76 @@ test("runtime plane v21: console gate forwards alert delivery filters, stats and
     // Error status must pass through without leaking stale CSV headers.
     const unauthExport = await fetch(`${base}/api/wanxing/v1/console/alert-deliveries/export`, { headers: { authorization: "Bearer wrong" } });
     assert.equal(unauthExport.status, 401);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((res) => srv.close(res));
+    packsSrv.closeAllConnections?.();
+    await new Promise((res) => packsSrv.close(res));
+  }
+});
+
+// ── runtime plane v22: tenant overview, tenant audit export, settlement export ──
+test("runtime plane v22: console gate forwards tenant overview plus tenant-audit and settlement CSV exports with headers and BOM", async () => {
+  const { srv, base, packsSrv, obsCalls } = await harness();
+  try {
+    for (const p of [
+      "/api/wanxing/v1/console/tenants/tenant-v22/overview?window_hours=12",
+      "/api/fleet/v1/tenants/tenant-v22/overview?window_hours=12",
+      "/api/wanxing/v1/console/tenant-audit/export?tenant=tenant-a&limit=5000",
+      "/api/wanxing/v1/console/workloads/wx-demo/settlements/stl_1/export?limit=5000",
+    ]) {
+      assert.equal((await fetch(`${base}${p}`)).status, 401, `GET ${p} requires console gate`);
+    }
+
+    for (const p of [
+      "/api/wanxing/v1/console/tenants/tenant-v22/overview?window_hours=12",
+      "/api/fleet/v1/tenants/tenant-v22/overview?window_hours=12",
+    ]) {
+      const r = await fetch(`${base}${p}`, { headers: H });
+      assert.equal(r.status, 200, await r.clone().text());
+      const j = await r.json();
+      assert.equal(j.contract, "wanxing-runtime.v1");
+      assert.equal(j.tenant, "tenant-v22");
+      assert.equal(j.window_hours, 12);
+      assert.equal(j.workloads.online, 2);
+      assert.equal(j.calls.accepted, 3);
+      assert.equal(j.leases.active, 1);
+      const c = obsCalls.at(-1);
+      assert.equal(c.url, "https://obs.internal/api/fleet/v1/tenants/tenant-v22/overview?window_hours=12");
+      assert.equal(c.method, "GET");
+    }
+
+    const auditExp = await fetch(`${base}/api/wanxing/v1/console/tenant-audit/export?tenant=tenant-a&limit=5000`, { headers: H });
+    assert.equal(auditExp.status, 200);
+    assert.match(auditExp.headers.get("content-type") || "", /^text\/csv;\s*charset=utf-8/i);
+    assert.equal(auditExp.headers.get("content-disposition"), 'attachment; filename="wanxing-tenant-audit-1000.csv"');
+    assert.equal(auditExp.headers.get("x-wanxing-tenant-audit-total"), "1");
+    assert.equal(auditExp.headers.get("x-wanxing-tenant-audit-shown"), "1");
+    assert.equal(auditExp.headers.get("x-wanxing-tenant-audit-limit"), "5000");
+    const auditBuf = Buffer.from(await auditExp.arrayBuffer());
+    assert.deepEqual([...auditBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf], "tenant audit BOM preserved through console forward");
+    const auditText = auditBuf.subarray(3).toString("utf8");
+    assert.ok(auditText.startsWith("id,at,tenant,action,actor,reason\r\n"));
+    assert.match(auditText, /tevt_1,2027-01-01T00:00:00\.000Z,tenant-a,quota_set,console,changed/);
+    const ac = obsCalls.at(-1);
+    assert.equal(ac.url, "https://obs.internal/api/fleet/v1/tenant-audit/export?tenant=tenant-a&limit=5000");
+    assert.equal(ac.method, "GET");
+
+    const stlExp = await fetch(`${base}/api/wanxing/v1/console/workloads/wx-demo/settlements/stl_1/export?limit=5000`, { headers: H });
+    assert.equal(stlExp.status, 200);
+    assert.match(stlExp.headers.get("content-type") || "", /^text\/csv;\s*charset=utf-8/i);
+    assert.equal(stlExp.headers.get("content-disposition"), 'attachment; filename="wanxing-settlement-stl_1-1000.csv"');
+    assert.equal(stlExp.headers.get("x-wanxing-settlement-items-total"), "1");
+    assert.equal(stlExp.headers.get("x-wanxing-settlement-items-shown"), "1");
+    assert.equal(stlExp.headers.get("x-wanxing-settlement-items-limit"), "5000");
+    const stlBuf = Buffer.from(await stlExp.arrayBuffer());
+    assert.deepEqual([...stlBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf], "settlement BOM preserved through console forward");
+    const stlText = stlBuf.subarray(3).toString("utf8");
+    assert.ok(stlText.startsWith("settlement_id,invocation_id,workload_id,tenant,started_at,ended_at,outcome,http_status,error_code,caller,caller_kind,key_id,version,holder,method,path,duration_ms,cost_usd,dispute_status\r\n"));
+    assert.match(stlText, /stl_1,inv-1,wx-demo,platform,2027-01-01T00:00:00\.000Z,2027-01-01T00:00:00\.100Z,ok,200,,console-caller,platform,,v1,h1,GET,\/ok,100,0\.01,disputed/);
+    const sc = obsCalls.at(-1);
+    assert.equal(sc.url, "https://obs.internal/api/fleet/v1/workloads/wx-demo/settlements/stl_1/export?limit=5000");
+    assert.equal(sc.method, "GET");
   } finally {
     srv.closeAllConnections?.();
     await new Promise((res) => srv.close(res));

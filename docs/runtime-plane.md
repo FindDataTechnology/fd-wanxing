@@ -478,6 +478,27 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 - 固定 18 列：`id, webhook_id, event, alert_key, level, state, status, http_status, error, attempted_at, duration_ms, attempt_number, max_attempts, retry_state, next_attempt_at, dead_lettered_at, replay_of, job_id`；时间为 ISO-8601 或空。UTF-8 BOM + RFC 4180 引号 + 公式注入防护；响应头 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-alert-deliveries-<ms>.csv"`、`X-Wanxing-Alert-Deliveries-Total/Shown/Limit`；控制台代理保留文件名、计数头与 BOM 字节。
 - 契约 `contracts/wanxing-runtime.v1.json` 的 `endpoints` 与 `audit_and_alert_webhooks.alert_webhooks` 新增 `delivery_stats / delivery_export` 并更新 `deliveries`；`OpsView` 告警面板新增 24h 投递健康摘要（`alert-delivery-stats-*`）、事件/状态/Webhook 筛选（`alert-delivery-filter-*`）与「导出投递 CSV」按钮（`alert-delivery-export-*`）。
 
+### 2.21 租户运行总览、租户审计导出与结算明细导出（v22）
+
+**租户运行总览（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/tenants/:tenant/overview?window_hours=`，控制台经 `GET /api/wanxing/v1/console/tenants/:tenant/overview` 与 `GET /api/fleet/v1/tenants/:tenant/overview` 两条代理同参数转发。`tenant` 须匹配 `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`；`window_hours` 默认 24，须为 1..720 的整数；非法统一 `400 INVALID_QUERY`。
+- 返回 `{contract,generated_at,tenant,known,window_hours,window:{since,until},quota,budget,workloads,health,leases,calls}`：`quota` 为有效租户配额（`source=configured|default`）；`budget` 为完整 `tenantBudgetView`（含当前周期 `calls`/`spend`/`by_workload`，未配置时 `configured:false`）；`workloads` 为该租户全部工作负载按 `online/paused/retired` 与 `total` 计数；`health` 对非退役工作负载计 `healthy/unhealthy/unreachable/unknown/no_data`；`leases.active` 先 sweep 过期租约后统计该租户活跃未到期租约；`calls` 汇总 `[now-window_hours*3600s, now]` 内该租户调用轨迹 `total/accepted/ok/failed/pending/rejected`，`accepted=total-rejected`，`availability=round4(ok/(ok+failed))`（无已完成调用为 `null`）。未知租户返回零计数与默认配额/未配置预算（`known:false`），不虚构数据。
+- 契约 `tenant_overview` 段与 `contracts/wanxing-runtime.v1.json` 同步；`OpsView` 新增「租户运行总览」面板（`tenant-overview-panel`、`tenant-overview-tenant`、`tenant-overview-window`、`tenant-overview-load`、`tenant-overview-error`、`tenant-overview-summary`、`tenant-overview-workloads`、`tenant-overview-calls`、`tenant-overview-leases`、`tenant-overview-quota`、`tenant-overview-budget`）。
+
+**租户配置审计 CSV 导出（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/tenant-audit/export?tenant=&action=&since=&until=&limit=`，控制台经 `GET /api/wanxing/v1/console/tenant-audit/export` 代理；过滤与校验复用 `GET /tenant-audit`（`since/until` 支持 epoch 毫秒或 ISO-8601，`since<=until`，非法/时间反转 `400 INVALID_QUERY`）。`limit` 默认 1000、上限 5000；`total` 为截断前匹配总数。
+- 固定 6 列：`id, at, tenant, action, actor, reason`；`at` 为 ISO-8601；UTF-8 BOM + RFC 4180 引号 + 公式注入防护；响应头 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-tenant-audit-<ms>.csv"`、`X-Wanxing-Tenant-Audit-Total/Shown/Limit`；控制台代理保留文件名、计数头与 BOM 字节。
+- 契约 `tenant_audit_export` 段同步；`OpsView` 租户审计面板新增「导出 CSV」按钮（`tenant-audit-export`）与错误提示（`tenant-audit-export-error`），导出沿用当前封装的租户/动作筛选可扩展参数（面板默认最近 500 条导出）。
+
+**结算明细 CSV 导出（能力 `workloads`）**
+
+- 新端点 `GET /api/fleet/v1/workloads/:id/settlements/:settlementId/export?limit=`，控制台经 `GET /api/wanxing/v1/console/workloads/:id/settlements/:settlementId/export` 代理。未知 workload `404 WORKLOAD_NOT_FOUND`，未知 settlement `404 SETTLEMENT_NOT_FOUND`；`limit` 默认 1000、上限 5000（非法/小于 1 回落默认值），`total` 为结算项总数、`shown` 为导出行数。
+- 固定 19 列：`settlement_id, invocation_id, workload_id, tenant, started_at, ended_at, outcome, http_status, error_code, caller, caller_kind, key_id, version, holder, method, path, duration_ms, cost_usd, dispute_status`；时间 ISO-8601 或空；`cost_usd` 取结算快照值（round6），`dispute_status` 取该调用实时争议状态；UTF-8 BOM + RFC 4180 引号 + 公式注入防护；响应头 `Content-Type: text/csv; charset=utf-8`、`Content-Disposition: attachment; filename="wanxing-settlement-<settlementId>-<ms>.csv"`、`X-Wanxing-Settlement-Items-Total/Shown/Limit`；控制台代理保留文件名、计数头与 BOM 字节。
+- 契约 `settlement_export` 段同步；`OpsView` 结算明细面板新增「导出明细 CSV」按钮（`workload-settlement-export-<workloadId>-<settlementId>`）与错误提示（`workload-settlement-export-error-<workloadId>`）。
+- v22 无新表/列，沿用 v15 基线 schema。
+
 ## 3. 租约与配额公平（us-wx-lease-fair）
 
 租约 API（observer service credential）：
@@ -569,3 +590,6 @@ ANY /api/fleet/v1/workloads/:id/entry[/subpath]
 | `us-wx-alert-delivery-filter` | 告警投递列表支持 webhook_id/event/state/since/until 过滤：event 含 test，state 为派生状态并在截断 limit 前过滤，since/until 支持 epoch 毫秒或 ISO-8601，非法 400 INVALID_QUERY；返回 filters 与状态汇总；OpsView 提供事件/状态/Webhook 筛选与刷新 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-filter-*`；生产实测见 change tasks |
 | `us-wx-alert-delivery-stats` | 告警投递健康统计：`GET /alert-deliveries/stats?window_hours=1..720&webhook_id=`（默认 24，非法 400）返回 window/summary 含 delivery_rate、by_event 与 by_webhook 前 20（附 label）及截断前组数；控制台两条只读代理均可访问；OpsView 展示 24h 摘要 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-stats-*`；生产实测见 change tasks |
 | `us-wx-alert-delivery-csv-export` | 告警投递可按 webhook_id/event/state/时间窗导出 CSV（默认 1000、上限 5000）：固定 18 列、ISO-8601、UTF-8 BOM、RFC 4180 转义、公式注入防护、文件名与三计数响应头；非法过滤 400 INVALID_QUERY；控制台代理保留头与 BOM，OpsView 可导出 | 本文件 §2.20；`scripts/test-runtime-v21.mjs`；`test-wanxing-console.mjs`；`OpsView` `alert-delivery-export-*`；生产实测见 change tasks |
+| `us-wx-tenant-runtime-overview` | `GET /tenants/:tenant/overview?window_hours=1..720` 汇总有效配额、租户预算、工作负载状态/健康计数、活跃租约与窗口调用摘要（accepted/availability），非法租户/窗口 400 INVALID_QUERY，未知租户零计数；控制台两条代理可访问，OpsView 租户运行总览面板可见 | 本文件 §2.21；`scripts/test-runtime-v22.mjs`；`test-wanxing-console.mjs`；`OpsView` `tenant-overview-*`；生产实测见 change tasks |
+| `us-wx-tenant-audit-csv-export` | 租户审计可按 tenant/action/时间窗导出 CSV（默认 1000、上限 5000）：固定 6 列、ISO-8601 at、UTF-8 BOM、RFC 4180 转义、公式注入防护、文件名与三计数响应头；非法时间 400 INVALID_QUERY；控制台代理保留头与 BOM，OpsView 租户审计面板可导出 | 本文件 §2.21；`scripts/test-runtime-v22.mjs`；`test-wanxing-console.mjs`；`OpsView` `tenant-audit-export`；生产实测见 change tasks |
+| `us-wx-settlement-csv-export` | 结算明细可导出 CSV（默认 1000、上限 5000）：固定 19 列（快照 cost_usd、实时 dispute_status、ISO-8601 时间）、UTF-8 BOM、RFC 4180 转义、公式注入防护、文件名与三计数响应头；未知 workload/settlement 404；控制台代理保留头与 BOM，OpsView 结算明细面板可导出 | 本文件 §2.21；`scripts/test-runtime-v22.mjs`；`test-wanxing-console.mjs`；`OpsView` `workload-settlement-export-*`；生产实测见 change tasks |

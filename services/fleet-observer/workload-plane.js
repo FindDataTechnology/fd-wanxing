@@ -92,6 +92,15 @@ export const CALLER_KEY_EXPIRING_ALERT_HOURS = 168;
 export const LEASE_STALE_DEFAULT_SECS = 90;
 export const LEASE_STALE_MIN_SECS = 10;
 export const LEASE_STALE_MAX_SECS = 3600;
+// Runtime plane v22: tenant overview and export ceilings.
+export const TENANT_OVERVIEW_DEFAULT_HOURS = 24;
+export const TENANT_OVERVIEW_MIN_HOURS = 1;
+export const TENANT_OVERVIEW_MAX_HOURS = 720;
+export const TENANT_AUDIT_EXPORT_LIMIT_DEFAULT = 1000;
+export const TENANT_AUDIT_EXPORT_LIMIT_MAX = 5000;
+export const SETTLEMENT_EXPORT_LIMIT_DEFAULT = 1000;
+export const SETTLEMENT_EXPORT_LIMIT_MAX = 5000;
+export const TENANT_OVERVIEW_HEALTH_KEYS = ["healthy", "unhealthy", "unreachable", "unknown", "no_data"];
 const BUDGET_EPSILON = 1e-9;
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/;
@@ -721,6 +730,37 @@ export function createWorkloadPlane({
         error_limit: 20,
         fields: ["workload_id", "generated_at", "window_hours", "window", "filters", "summary", "by_caller_total", "by_caller", "by_error_total", "by_error"],
         semantics: "aggregates a workload's invocation trace over [now - window_hours*3600s, now] (optional tenant filter): summary counts total/ok/failed/pending/rejected; by_caller groups by caller+caller_kind+key_id with counts, last_call_at, top_error_code/top_error_count, sorted by total desc then caller/caller_kind/key_id asc, top 20; by_error groups non-empty error_code counts sorted by count desc then error_code asc, top 20; malformed window_hours or tenant >100 chars -> 400 INVALID_QUERY, unknown workload 404 WORKLOAD_NOT_FOUND; list and export accept caller (<=200 chars) and key_id (<=100 chars) exact-match filters alongside outcome/tenant/since/until",
+      },
+      tenant_overview: {
+        endpoint: "GET /api/fleet/v1/tenants/:tenant/overview",
+        console_endpoint: "GET /api/wanxing/v1/console/tenants/:tenant/overview",
+        window_hours_default: TENANT_OVERVIEW_DEFAULT_HOURS,
+        window_hours_min: TENANT_OVERVIEW_MIN_HOURS,
+        window_hours_max: TENANT_OVERVIEW_MAX_HOURS,
+        fields: ["contract", "generated_at", "tenant", "known", "window_hours", "window", "quota", "budget", "workloads", "health", "leases", "calls"],
+        workload_statuses: [...WORKLOAD_STATUSES],
+        health_statuses: [...TENANT_OVERVIEW_HEALTH_KEYS],
+        semantics: "read-only tenant-level overview across workloads: quota is the effective tenant quota (source configured|default), budget is tenantBudgetView (configured=false when none, includes current-period calls/spend/by_workload), workloads counts by status, health counts non-retired workloads, leases.active counts active unexpired tenant leases after sweeping expired rows, calls summarizes tenant invocation traces in [now-window_hours*3600s, now] with accepted=total-rejected and availability=round4(ok/(ok+failed)) or null when no finished calls; invalid tenant or window_hours (integer 1..720) -> 400 INVALID_QUERY; unknown tenant returns zeroed counts and defaults honestly",
+      },
+      tenant_audit_export: {
+        endpoint: "GET /api/fleet/v1/tenant-audit/export",
+        console_endpoint: "GET /api/wanxing/v1/console/tenant-audit/export",
+        query: ["tenant", "action", "since", "until", "limit"],
+        limit_default: TENANT_AUDIT_EXPORT_LIMIT_DEFAULT,
+        limit_max: TENANT_AUDIT_EXPORT_LIMIT_MAX,
+        content_type: "text/csv; charset=utf-8",
+        columns: ["id", "at", "tenant", "action", "actor", "reason"],
+        semantics: "same tenant/action/since/until filters and time validation as GET /api/fleet/v1/tenant-audit; limit defaults to 1000 and clamps to 5000; returns UTF-8 CSV with BOM and RFC 4180 quoting, at as ISO-8601, cells beginning with = + - @ or tab prefixed with an apostrophe; filename wanxing-tenant-audit-<ms>.csv; headers X-Wanxing-Tenant-Audit-Total/Shown/Limit; malformed since/until or since > until is 400 INVALID_QUERY",
+      },
+      settlement_export: {
+        endpoint: "GET /api/fleet/v1/workloads/:id/settlements/:settlementId/export",
+        console_endpoint: "GET /api/wanxing/v1/console/workloads/:id/settlements/:settlementId/export",
+        query: ["limit"],
+        limit_default: SETTLEMENT_EXPORT_LIMIT_DEFAULT,
+        limit_max: SETTLEMENT_EXPORT_LIMIT_MAX,
+        content_type: "text/csv; charset=utf-8",
+        columns: ["settlement_id", "invocation_id", "workload_id", "tenant", "started_at", "ended_at", "outcome", "http_status", "error_code", "caller", "caller_kind", "key_id", "version", "holder", "method", "path", "duration_ms", "cost_usd", "dispute_status"],
+        semantics: "exports one settlement snapshot's immutable line items as UTF-8 CSV with BOM and RFC 4180 quoting, timestamps as ISO-8601, cost_usd rounded to 6 decimals and dispute_status from the live invocation dispute; limit defaults to 1000 and clamps to 5000; filename wanxing-settlement-<settlementId>-<ms>.csv; headers X-Wanxing-Settlement-Items-Total/Shown/Limit; unknown workload 404 WORKLOAD_NOT_FOUND, unknown settlement 404 SETTLEMENT_NOT_FOUND",
       },
       status: {
         workload: WORKLOAD_STATUSES,
@@ -4020,6 +4060,117 @@ export function createWorkloadPlane({
     };
   }
 
+  // Runtime plane v22: CSV export of the tenant-level config audit read face.
+  // Same filters/validation as listTenantAuditEvents with a larger ceiling;
+  // reuses the audit export CSV safety rules (BOM, RFC 4180, formula guard).
+  function exportTenantAuditEvents(query = {}) {
+    const since = parseTimeMs(query.since);
+    const until = parseTimeMs(query.until);
+    if (Number.isNaN(since) || Number.isNaN(until)) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since/until must be epoch milliseconds or an ISO-8601 timestamp") };
+    }
+    if (since != null && until != null && since > until) {
+      return { ok: false, status: 400, error: errorBody("INVALID_QUERY", "since must be <= until") };
+    }
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.min(Math.floor(limitRaw), TENANT_AUDIT_EXPORT_LIMIT_MAX)
+      : TENANT_AUDIT_EXPORT_LIMIT_DEFAULT;
+    const tenant = query.tenant ? String(query.tenant).trim() : null;
+    const action = query.action ? String(query.action).trim() : null;
+    const { total, events } = store.runtimeTenantEvents({ limit, tenant, action, since, until });
+    const header = ["id", "at", "tenant", "action", "actor", "reason"];
+    const lines = [header.join(",")];
+    for (const ev of events) {
+      lines.push([
+        ev.id,
+        ev.at == null ? "" : new Date(Number(ev.at)).toISOString(),
+        ev.tenant,
+        ev.action,
+        ev.actor,
+        ev.reason,
+      ].map(csvCellText).join(","));
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      csv: `\ufeff${lines.join("\r\n")}\r\n`,
+      filename: `wanxing-tenant-audit-${t}.csv`,
+      total,
+      shown: events.length,
+      limit,
+      filters: { tenant, action, since, until, limit },
+    };
+  }
+
+  // Runtime plane v22: read-only tenant operating overview. Composes the
+  // existing effective quota, tenant budget view, workload status/health
+  // counts, active tenant lease count and a trailing-window call summary.
+  function tenantOverview(tenantRaw, query = {}) {
+    const tenant = typeof tenantRaw === "string" ? tenantRaw.trim() : "";
+    if (!TENANT_RE.test(tenant)) {
+      return {
+        ok: false, status: 400,
+        error: errorBody("INVALID_QUERY", "tenant must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"),
+      };
+    }
+    let hours = TENANT_OVERVIEW_DEFAULT_HOURS;
+    if (query.window_hours !== undefined && query.window_hours !== null && String(query.window_hours).trim() !== "") {
+      const raw = String(query.window_hours).trim();
+      if (!/^\d+$/.test(raw)) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `window_hours must be an integer ${TENANT_OVERVIEW_MIN_HOURS}..${TENANT_OVERVIEW_MAX_HOURS}`) };
+      }
+      hours = Number(raw);
+      if (hours < TENANT_OVERVIEW_MIN_HOURS || hours > TENANT_OVERVIEW_MAX_HOURS) {
+        return { ok: false, status: 400, error: errorBody("INVALID_QUERY", `window_hours must be an integer ${TENANT_OVERVIEW_MIN_HOURS}..${TENANT_OVERVIEW_MAX_HOURS}`) };
+      }
+    }
+    const t = now();
+    store.runtimeLeaseSweepExpired(t);
+    const since = t - hours * 3600 * 1000;
+    const until = t;
+    const rows = store.runtimeWorkloadList().filter((w) => w.tenant === tenant);
+    const workloads = { total: rows.length, online: 0, paused: 0, retired: 0 };
+    const health = Object.fromEntries(TENANT_OVERVIEW_HEALTH_KEYS.map((k) => [k, 0]));
+    for (const w of rows) {
+      if (workloads[w.status] !== undefined) workloads[w.status] += 1;
+      if (w.status === "retired") continue;
+      const hs = TENANT_OVERVIEW_HEALTH_KEYS.includes(w.health_status) ? w.health_status : "no_data";
+      health[hs] += 1;
+    }
+    const summary = store.runtimeTenantInvocationSummary(tenant, since, until);
+    const finished = summary.ok + summary.failed;
+    const calls = {
+      total: summary.total,
+      accepted: summary.total - summary.rejected,
+      ok: summary.ok,
+      failed: summary.failed,
+      pending: summary.pending,
+      rejected: summary.rejected,
+      availability: finished > 0 ? round4(summary.ok / finished) : null,
+    };
+    const known = rows.length > 0
+      || store.runtimeTenantBudgetGet(tenant) != null
+      || store.runtimeTenantQuotaGet(tenant) != null;
+    return {
+      ok: true, status: 200,
+      body: {
+        contract: RUNTIME_CONTRACT,
+        generated_at: t,
+        tenant,
+        known,
+        window_hours: hours,
+        window: { since, until },
+        quota: effectiveQuota(tenant),
+        budget: tenantBudgetView(tenant, t),
+        workloads,
+        health,
+        leases: { active: store.runtimeLeaseCountActive(tenant, t) },
+        calls,
+      },
+    };
+  }
+
   // Runtime plane v19: caller/key_id are exact-match trace filters (caller
   // max 200 chars, key_id max 100 chars); malformed values are 400 INVALID_QUERY.
   function parseCallerKeyQuery(query = {}) {
@@ -4291,6 +4442,47 @@ export function createWorkloadPlane({
   // Create a settlement statement: snapshot every billable invocation in the
   // period and its call-priced cost. The line items are immutable, so the
   // settlement amount always equals the sum of its original invocations.
+  // Runtime plane v22: CSV export of a settlement's immutable snapshot line
+  // items. Reuses the settlement detail join (invocations + lease holder) and
+  // the audit/invocation CSV safety rules (BOM, RFC 4180, formula guard).
+  function exportSettlementCsv(workloadId, settlementId, query = {}) {
+    const row = store.runtimeWorkloadGet(workloadId);
+    if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
+    const stl = store.runtimeSettlementGet(workloadId, settlementId);
+    if (!stl) return { ok: false, status: 404, error: errorBody("SETTLEMENT_NOT_FOUND", `unknown settlement: ${settlementId}`) };
+    const limitRaw = Number(query.limit);
+    const limit = Number.isFinite(limitRaw) && limitRaw > 0
+      ? Math.min(Math.floor(limitRaw), SETTLEMENT_EXPORT_LIMIT_MAX)
+      : SETTLEMENT_EXPORT_LIMIT_DEFAULT;
+    const items = store.runtimeSettlementItems(workloadId, settlementId);
+    const slice = items.slice(0, limit);
+    const header = [
+      "settlement_id", "invocation_id", "workload_id", "tenant", "started_at", "ended_at",
+      "outcome", "http_status", "error_code", "caller", "caller_kind", "key_id", "version",
+      "holder", "method", "path", "duration_ms", "cost_usd", "dispute_status",
+    ];
+    const iso = (ms) => (ms == null ? "" : new Date(Number(ms)).toISOString());
+    const lines = [header.join(",")];
+    for (const inv of slice) {
+      lines.push([
+        settlementId, inv.id, inv.workload_id, inv.tenant, iso(inv.started_at), iso(inv.ended_at),
+        inv.outcome, inv.http_status, inv.error_code, inv.caller, inv.caller_kind, inv.key_id, inv.version,
+        inv.holder, inv.method, inv.path, inv.duration_ms, round6(inv.cost_usd), inv.dispute?.status ?? "none",
+      ].map(csvCellText).join(","));
+    }
+    const t = now();
+    return {
+      ok: true, status: 200,
+      csv: `\ufeff${lines.join("\r\n")}\r\n`,
+      filename: `wanxing-settlement-${settlementId}-${t}.csv`,
+      total: items.length,
+      shown: slice.length,
+      limit,
+      settlement: settlementView(stl),
+      filters: { limit },
+    };
+  }
+
   function createSettlement(workloadId, input, { actor = "service" } = {}) {
     const row = store.runtimeWorkloadGet(workloadId);
     if (!row) return { ok: false, status: 404, error: errorBody("WORKLOAD_NOT_FOUND", `unknown workload: ${workloadId}`) };
@@ -4963,6 +5155,8 @@ export function createWorkloadPlane({
     listAuditEvents,
     exportAuditEvents,
     listTenantAuditEvents,
+    exportTenantAuditEvents,
+    tenantOverview,
     alertSignals,
     listInvocations,
     exportInvocationsCsv,
@@ -4970,6 +5164,7 @@ export function createWorkloadPlane({
     slaFor,
     listSettlements,
     getSettlement,
+    exportSettlementCsv,
     createSettlement,
     disputeInvocation,
     recordEntryRejection,

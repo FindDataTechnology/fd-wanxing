@@ -140,7 +140,13 @@
     "keys_expiring": "GET /api/fleet/v1/workloads/:id/keys/expiring?within_hours=1..720 (default 168)",
     "console_keys_expiring": "GET /api/wanxing/v1/console/workloads/:id/keys/expiring?within_hours=1..720 (default 168)",
     "leases_stale": "GET /api/fleet/v1/leases/stale?threshold_secs=10..3600&workload_id= (default 90)",
-    "console_leases_stale": "GET /api/wanxing/v1/console/leases/stale?threshold_secs=10..3600&workload_id= (default 90)"
+    "console_leases_stale": "GET /api/wanxing/v1/console/leases/stale?threshold_secs=10..3600&workload_id= (default 90)",
+    "tenant_overview": "GET /api/fleet/v1/tenants/:tenant/overview?window_hours=1..720 (default 24)",
+    "console_tenant_overview": "GET /api/wanxing/v1/console/tenants/:tenant/overview (console gate; also GET /api/fleet/v1/tenants/:tenant/overview)",
+    "tenant_audit_export": "GET /api/fleet/v1/tenant-audit/export?tenant=&action=&since=&until=&limit= (default 1000, max 5000)",
+    "console_tenant_audit_export": "GET /api/wanxing/v1/console/tenant-audit/export (console gate; text/csv attachment)",
+    "settlement_export": "GET /api/fleet/v1/workloads/:id/settlements/:settlementId/export?limit= (default 1000, max 5000)",
+    "console_settlement_export": "GET /api/wanxing/v1/console/workloads/:id/settlements/:settlementId/export (console gate; text/csv attachment)"
   },
   "declaration": {
     "required": [
@@ -1131,5 +1137,99 @@
       "by_error"
     ],
     "semantics": "aggregates one workload's invocation trace over [now - window_hours*3600s, now] with optional tenant filter: summary counts total/ok/failed/pending/rejected; by_caller groups by caller+caller_kind+key_id with counts, last_call_at, top_error_code/top_error_count sorted by total desc then caller/caller_kind/key_id asc (top 20); by_error groups non-empty error_code counts sorted by count desc then error_code asc (top 20); malformed window_hours or tenant >100 chars -> 400 INVALID_QUERY; unknown workload -> 404 WORKLOAD_NOT_FOUND"
+  },
+  "tenant_overview": {
+    "endpoint": "GET /api/fleet/v1/tenants/:tenant/overview",
+    "console_endpoint": "GET /api/wanxing/v1/console/tenants/:tenant/overview",
+    "window_hours_default": 24,
+    "window_hours_min": 1,
+    "window_hours_max": 720,
+    "fields": [
+      "contract",
+      "generated_at",
+      "tenant",
+      "known",
+      "window_hours",
+      "window",
+      "quota",
+      "budget",
+      "workloads",
+      "health",
+      "leases",
+      "calls"
+    ],
+    "health_statuses": [
+      "healthy",
+      "unhealthy",
+      "unreachable",
+      "unknown",
+      "no_data"
+    ],
+    "semantics": "read-only tenant overview composing the effective tenant quota, tenant budget view (including current-period calls/spend/by_workload), workload status counts, non-retired workload health counts, active unexpired tenant lease count after sweeping expired rows, and a trailing-window tenant invocation summary with accepted=total-rejected and availability=round4(ok/(ok+failed)) or null when no finished calls; invalid tenant or window_hours (integer 1..720) -> 400 INVALID_QUERY; unknown tenant returns zeroed counts and defaults honestly"
+  },
+  "tenant_audit_export": {
+    "endpoint": "GET /api/fleet/v1/tenant-audit/export",
+    "console_endpoint": "GET /api/wanxing/v1/console/tenant-audit/export",
+    "query": [
+      "tenant",
+      "action",
+      "since",
+      "until",
+      "limit"
+    ],
+    "limit_default": 1000,
+    "limit_max": 5000,
+    "content_type": "text/csv; charset=utf-8",
+    "columns": [
+      "id",
+      "at",
+      "tenant",
+      "action",
+      "actor",
+      "reason"
+    ],
+    "headers": [
+      "X-Wanxing-Tenant-Audit-Total",
+      "X-Wanxing-Tenant-Audit-Shown",
+      "X-Wanxing-Tenant-Audit-Limit"
+    ],
+    "semantics": "same tenant/action/since/until filters and time validation as GET /api/fleet/v1/tenant-audit; limit default 1000 max 5000; UTF-8 CSV with BOM, RFC 4180 quoting, ISO-8601 at and spreadsheet formula protection; filename wanxing-tenant-audit-<ms>.csv"
+  },
+  "settlement_export": {
+    "endpoint": "GET /api/fleet/v1/workloads/:id/settlements/:settlementId/export",
+    "console_endpoint": "GET /api/wanxing/v1/console/workloads/:id/settlements/:settlementId/export",
+    "query": [
+      "limit"
+    ],
+    "limit_default": 1000,
+    "limit_max": 5000,
+    "content_type": "text/csv; charset=utf-8",
+    "columns": [
+      "settlement_id",
+      "invocation_id",
+      "workload_id",
+      "tenant",
+      "started_at",
+      "ended_at",
+      "outcome",
+      "http_status",
+      "error_code",
+      "caller",
+      "caller_kind",
+      "key_id",
+      "version",
+      "holder",
+      "method",
+      "path",
+      "duration_ms",
+      "cost_usd",
+      "dispute_status"
+    ],
+    "headers": [
+      "X-Wanxing-Settlement-Items-Total",
+      "X-Wanxing-Settlement-Items-Shown",
+      "X-Wanxing-Settlement-Items-Limit"
+    ],
+    "semantics": "exports one settlement snapshot's immutable line items as UTF-8 CSV with BOM, RFC 4180 quoting, ISO-8601 timestamps, cost_usd rounded to 6 decimals and live dispute_status; limit default 1000 max 5000; filename wanxing-settlement-<settlementId>-<ms>.csv; unknown workload 404 WORKLOAD_NOT_FOUND, unknown settlement 404 SETTLEMENT_NOT_FOUND"
   }
 }
