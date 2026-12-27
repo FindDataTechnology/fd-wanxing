@@ -37,6 +37,7 @@ Public read surfaces this repo **lends** (others depend on Wanxing — changing 
 
 - `GET /api/wanxing/v1/agents` — Facet supply spine, Wanxing ops MCP
 - `GET /api/wanxing/v1/ops/usage` — Yizuo owner cross-line view
+- `GET /api/wanxing/v1/ops/overview` — anonymous, sanitized, read-only Runtime Plane + fleet + managed-infra overview (`wanxing.ops-overview/v1`); consumed by the `wanxing-console` Facet pack dashboard. No credentials, owners, tenants, upstream URLs or audit payloads; CORS `GET, OPTIONS`; served `no-store`
 - `GET /api/fleet/v1/board` — Yizuo ops-console, Wanxing web console
 - `GET /api/wanxing/v1/collections` — public collection discovery (public summaries only, no credentials, no owner); consumed by the Wanxing web collections page
 - `POST /api/wanxing/v1/a2a/<slug>` — Wire ticket direct connect, Wanxing ops MCP, data-factory ticket chain

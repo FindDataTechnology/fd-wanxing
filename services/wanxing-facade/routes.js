@@ -23,6 +23,7 @@ import { createBookkeepingCache, diffDeployments } from "./bookkeeping.js";
 import { createFleetReporter } from "./fleet-report.js";
 import { fetchWithTimeout, timeoutFromEnv, OUTBOUND_TIMEOUT_DEFAULTS } from "./lib/fetchWithTimeout.js";
 import { registerConsoleRoutes } from "./console.js";
+import { registerOpsOverviewRoute } from "./ops-overview.js";
 import { createDeviceFace } from "./devices.js";
 import { createMailboxFace, newTaskId } from "./mailbox.js";
 import { createWorkspaceSeam } from "./workspace.js";
@@ -213,6 +214,23 @@ export function registerWanxingRoutes(app, {
   // same way so the console reads ONE registry list instead of one read per
   // deployment.
   let entrySnapshotRef = null;
+  // Fleet-read forwarding (add-console-session-continuity): the browser face
+  // brings an identity, the facade swaps in the observer service credential.
+  // The same seam now also feeds the public sanitized ops overview consumed by
+  // the wanxing-console Facet pack dashboard (ops-overview.js).
+  const observerFetch = (() => {
+    const observerUrl = () => resolveBase("facade", "observer", env).value ?? "";
+    const observerToken = () => resolve("facade", "observer", env).token ?? "";
+    return async (p, init = {}) => {
+      const base = observerUrl();
+      const tok = observerToken();
+      if (!base || !tok) throw Object.assign(new Error("observer url/token not configured"), { status: 503 });
+      return (fetchImpl ?? fetch)(`${base}${p}`, {
+        ...init,
+        headers: { ...(init.headers ?? {}), ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+      });
+    };
+  })();
   registerConsoleRoutes(app, {
     requireToken: (req) => {
       const t = consoleToken();
@@ -237,21 +255,7 @@ export function registerWanxingRoutes(app, {
     // packs surface's status codes (403/400 MODEL_LANE_REJECTED/503) reach
     // the browser verbatim.
     packsInternalFetch: packsInternalCall,
-    // Fleet-read forwarding (add-console-session-continuity): the browser face
-    // brings an identity, the facade swaps in the observer service credential.
-    observerFetch: (() => {
-      const observerUrl = () => resolveBase("facade", "observer", env).value ?? "";
-      const observerToken = () => resolve("facade", "observer", env).token ?? "";
-      return async (p, init = {}) => {
-        const base = observerUrl();
-        const tok = observerToken();
-        if (!base || !tok) throw Object.assign(new Error("observer url/token not configured"), { status: 503 });
-        return (fetchImpl ?? fetch)(`${base}${p}`, {
-          ...init,
-          headers: { ...(init.headers ?? {}), ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
-        });
-      };
-    })(),
+    observerFetch,
     // Fleet-memory platform seam (add-memory-visibility-console): the browser
     // brings a verified identity, the facade swaps in the fd-memory platform
     // credential. Null when unconfigured — the console memory faces then
@@ -277,6 +281,14 @@ export function registerWanxingRoutes(app, {
     resolveLineState: (line) =>
       chatFaceRef ? chatFaceRef.lineState(line) : Promise.resolve({ state: "closed", reason: "facade_not_ready" }),
     log: logOpt ?? ((m) => console.log(`[wanxing:console] ${m}`)),
+  });
+  // Public, anonymous, sanitized read plane for the wanxing-console Facet
+  // pack dashboard. No credential is forwarded to the browser; only aggregate
+  // counts and sanitized workload / managed-object readings are published.
+  registerOpsOverviewRoute(app, {
+    observerFetch,
+    publicBaseUrl: env.WANXING_PUBLIC_BASE_URL || "https://wanxing.finddatatech.cloud",
+    log: logOpt ?? ((m) => console.log(`[wanxing:ops-overview] ${m}`)),
   });
 
   // ── Desktop seat pairing (add-desktop-fleet-runner ③) ─────────────────────
