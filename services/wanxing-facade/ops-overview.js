@@ -332,16 +332,19 @@ export function registerOpsOverviewRoute(
     return inflight;
   }
 
-  // fleet-observer 的 board 聚合读全量近 24h 事件，实测 ~11s；缓存并在后台
-  // 刷新，避免每个 ops 请求都撞 8s 超时（此前 wanxing ops 503 的根因）。
+  // fleet-observer 的 board 聚合读全量近 24h 事件，实测 ~11s；首次请求时取数并
+  // 缓存，之后后台定时刷新，避免每个 ops 请求都撞超时（此前 wanxing ops 503
+  // 的根因）。不在注册时预取：console/fleet 路由本身不依赖 board，避免无谓负载。
   const warm = () => {
     refresh().catch(() => {});
   };
-  if (typeof observerFetch === "function") {
-    warm();
+  let timerStarted = false;
+  const ensureTimer = () => {
+    if (timerStarted) return;
+    timerStarted = true;
     const timer = setInterval(warm, cacheTtlMs);
     if (typeof timer.unref === "function") timer.unref();
-  }
+  };
 
   app.options(OPS_OVERVIEW_PATH, (_req, res) => {
     setCorsAndCache(res);
@@ -353,6 +356,7 @@ export function registerOpsOverviewRoute(
     if (typeof observerFetch !== "function") {
       return res.status(503).json({ error: "ops_overview_unavailable", code: "OBSERVER_UNCONFIGURED" });
     }
+    ensureTimer();
     if (cachedBody && now() - cachedAt <= cacheTtlMs) {
       return res.status(200).json(cachedBody);
     }
