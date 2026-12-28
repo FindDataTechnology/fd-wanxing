@@ -271,18 +271,22 @@ function setCorsAndCache(res) {
  */
 export function registerOpsOverviewRoute(
   app,
-  { observerFetch = null, publicBaseUrl = DEFAULT_PUBLIC_BASE, now = Date.now, log = () => {}, timeoutMs = 8000 } = {},
+  {
+    observerFetch = null,
+    publicBaseUrl = DEFAULT_PUBLIC_BASE,
+    now = Date.now,
+    log = () => {},
+    timeoutMs = 30000,
+    cacheTtlMs = 60000,
+  } = {},
 ) {
-  app.options(OPS_OVERVIEW_PATH, (_req, res) => {
-    setCorsAndCache(res);
-    res.status(204).end();
-  });
+  let cachedBody = null;
+  let cachedAt = 0;
+  let inflight = null;
 
-  app.get(OPS_OVERVIEW_PATH, async (_req, res) => {
-    setCorsAndCache(res);
-    if (typeof observerFetch !== "function") {
-      return res.status(503).json({ error: "ops_overview_unavailable", code: "OBSERVER_UNCONFIGURED" });
-    }
+  const codedError = (status, body) => Object.assign(new Error(body.code || body.error), { opsStatus: status, opsBody: body });
+
+  async function fetchFresh() {
     let upstream;
     try {
       const signal = typeof AbortSignal !== "undefined" && AbortSignal.timeout
@@ -292,13 +296,13 @@ export function registerOpsOverviewRoute(
     } catch (e) {
       const unconfigured = e?.status === 503;
       log(`ops overview observer fetch failed: ${e?.message ?? e}`);
-      return res.status(unconfigured ? 503 : 502).json({
+      throw codedError(unconfigured ? 503 : 502, {
         error: unconfigured ? "ops_overview_unavailable" : "ops_overview_upstream_unavailable",
         code: unconfigured ? "OBSERVER_UNCONFIGURED" : (e?.name === "TimeoutError" ? "OBSERVER_TIMEOUT" : "OBSERVER_UNREACHABLE"),
       });
     }
     if (!upstream || !upstream.ok) {
-      return res.status(502).json({
+      throw codedError(502, {
         error: "ops_overview_upstream_failed",
         code: "OBSERVER_HTTP_ERROR",
         upstream_status: upstream?.status ?? null,
@@ -309,8 +313,61 @@ export function registerOpsOverviewRoute(
       board = await upstream.json();
     } catch (e) {
       log(`ops overview observer JSON unreadable: ${e?.message ?? e}`);
-      return res.status(502).json({ error: "ops_overview_upstream_failed", code: "OBSERVER_BAD_JSON" });
+      throw codedError(502, { error: "ops_overview_upstream_failed", code: "OBSERVER_BAD_JSON" });
     }
-    return res.status(200).json(buildOpsOverview(board, { now, publicBaseUrl }));
+    return buildOpsOverview(board, { now, publicBaseUrl });
+  }
+
+  function refresh() {
+    if (inflight) return inflight;
+    inflight = fetchFresh()
+      .then((body) => {
+        cachedBody = body;
+        cachedAt = now();
+        return body;
+      })
+      .finally(() => {
+        inflight = null;
+      });
+    return inflight;
+  }
+
+  // fleet-observer 的 board 聚合读全量近 24h 事件，实测 ~11s；缓存并在后台
+  // 刷新，避免每个 ops 请求都撞 8s 超时（此前 wanxing ops 503 的根因）。
+  const warm = () => {
+    refresh().catch(() => {});
+  };
+  if (typeof observerFetch === "function") {
+    warm();
+    const timer = setInterval(warm, cacheTtlMs);
+    if (typeof timer.unref === "function") timer.unref();
+  }
+
+  app.options(OPS_OVERVIEW_PATH, (_req, res) => {
+    setCorsAndCache(res);
+    res.status(204).end();
+  });
+
+  app.get(OPS_OVERVIEW_PATH, async (_req, res) => {
+    setCorsAndCache(res);
+    if (typeof observerFetch !== "function") {
+      return res.status(503).json({ error: "ops_overview_unavailable", code: "OBSERVER_UNCONFIGURED" });
+    }
+    if (cachedBody && now() - cachedAt <= cacheTtlMs) {
+      return res.status(200).json(cachedBody);
+    }
+    if (cachedBody) {
+      // 过期但仍可用：立刻返回旧值，同时后台刷新（stale-while-revalidate）。
+      if (!inflight) refresh().catch(() => {});
+      return res.status(200).json(cachedBody);
+    }
+    try {
+      const body = await refresh();
+      return res.status(200).json(body);
+    } catch (e) {
+      return res.status(e.opsStatus || 502).json(
+        e.opsBody || { error: "ops_overview_upstream_unavailable", code: "OBSERVER_UNREACHABLE" },
+      );
+    }
   });
 }
