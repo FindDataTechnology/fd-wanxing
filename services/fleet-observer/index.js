@@ -17,6 +17,10 @@ const observer = createObserver({
   rollupIntervalMs: num(process.env.FLEET_ROLLUP_SECS, 60) * 1000,
   retentionMs: num(process.env.FLEET_RETENTION_DAYS, 14) * 24 * 3600_000,
   managedInfraIntervalMs: num(process.env.FLEET_MANAGED_INFRA_PROBE_SECS, 300) * 1000,
+  // Facet /api/health 在事件循环长任务期间会短暂 >5s；单次 5s 超时会把它误判为
+  // unreachable（wanxing eval managed_infra 翻红）。等待上限与 workload 探测对齐
+  // 到 15s，仍保留有界超时；不改变“读不到就是不可达”的语义。
+  managedInfraProbeTimeoutMs: num(process.env.FLEET_MANAGED_INFRA_TIMEOUT_MS, 15000),
   // Runtime plane (AI 运行面 v1): deployment mode/capabilities + lease/quota
   // knobs. Defaults keep public-cloud with every capability on; a private
   // deployment can disable a capability explicitly (501, never fake success).
@@ -27,6 +31,7 @@ const observer = createObserver({
   leaseDefaultTtlMs: num(process.env.FLEET_LEASE_TTL_MS, 15000),
   leaseSweepIntervalMs: num(process.env.FLEET_LEASE_SWEEP_SECS, 5) * 1000,
   workloadHealthIntervalMs: num(process.env.FLEET_WORKLOAD_HEALTH_SECS, 60) * 1000,
+  workloadHealthTimeoutMs: num(process.env.FLEET_WORKLOAD_HEALTH_TIMEOUT_MS, 10000),
   log: (m) => console.log(`[fleet-observer] ${m}`),
   // Stats plane (add-stats-plane-v1): collector token env-provision (hash at
   // boot), sub2api read-only pull credentials.
