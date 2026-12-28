@@ -233,8 +233,9 @@ async function readEndpoint(fetchImpl, url, timeoutMs) {
 /**
  * Derive the object-level status from the three readings. Health is the only
  * authority for healthy/unhealthy; an unreachable health endpoint is
- * `unreachable`; a health payload without a boolean `ok` is `unknown` — never
- * assumed healthy.
+ * `unreachable`; a health payload without a boolean `ok` (or an explicit
+ * `status: "ok"`, the shape fd-memory / sub2api already serve) is `unknown` —
+ * never assumed healthy.
  */
 export function evaluateStatus(readings) {
   const h = readings?.health;
@@ -247,6 +248,12 @@ export function evaluateStatus(readings) {
       status: "unhealthy",
       reason: typeof data.reason === "string" && data.reason ? data.reason : "health reported ok=false",
     };
+  }
+  // Compatibility for existing managed services that report liveness as
+  // `{status: "ok"}` instead of `{ok: true}`: an explicit affirmative status
+  // string is still a machine-readable health verdict, not an assumption.
+  if (data && data.ok === undefined && data.status === "ok") {
+    return { status: "healthy", reason: null };
   }
   return { status: "unknown", reason: 'health response has no boolean "ok"' };
 }

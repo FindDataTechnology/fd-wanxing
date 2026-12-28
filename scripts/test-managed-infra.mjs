@@ -367,6 +367,7 @@ test("managed-infra: pure helpers — declaration validation and status derivati
   // health is the only authority; no readings → no_data, never healthy
   assert.equal(evaluateStatus({ health: { state: "no_data", reason: "not_probed_yet" } }).status, "no_data");
   assert.equal(evaluateStatus({ health: { state: "ok", data: { ok: true } } }).status, "healthy");
+  assert.equal(evaluateStatus({ health: { state: "ok", data: { status: "ok" } } }).status, "healthy");
   assert.equal(evaluateStatus({ health: { state: "ok", data: { ok: "yes" } } }).status, "unknown");
   assert.equal(evaluateStatus({ health: { state: "unreachable", reason: "timeout" } }).status, "unreachable");
 });
