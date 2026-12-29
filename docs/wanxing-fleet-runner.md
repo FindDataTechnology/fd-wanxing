@@ -214,3 +214,12 @@ node --test scripts/test-fleet-runner.mjs
 - **npm**：`@finddatatechnology/facet@0.5.6` 已为 `latest` 且 registry 可下载；临时目录 `npm install @finddatatechnology/facet@0.5.6` 后 `node node_modules/@finddatatechnology/facet/dist/facet.js fleet --help` 正常列出 `init/doctor/status/up/node`。
 - **镜像**：images workflow run `52571905553`（head `e096b44`）全绿；hkccr `yizuo/fleet-observer:fleet-runner-main` 与 `fleet-runner-sha-e096b44` 经 relay 同步到 ccr 同名标签；cheap9 `docker pull` 后在容器内实测 `node -v` = `v22.24.0`、`facet fleet --help` 与 `node services/fleet-runner/index.mjs --help` 均正常。
 - **调度器可见面**：生产 `GET /api/wanxing/v1/console/fleet-runners` 返回 4 个 runner：`mac-fleet-controller`（controller）与 `win-xinru2`、`win-xinru3`、`win-chengsi`（node），全部 `reachable=true`、`httpStatus=200`、`state=running`、`restarts=0`；未鉴权访问返回 401。
+
+2026-12-30 调度账本可见面迭代验证（`fd-wanxing@4202451`、`fd-infra-deploy@daffe24d`）：
+
+- **测试**：`node --test scripts/test-fleet-runner.mjs` 10/10 通过；`wanxing-web` 前端测试 191/191 通过、`vite build` 成功。新增覆盖 `summarizeFleetStatus` 投影边界、controller 定时轮询 `facet fleet status --json`（含停止后不再轮询）、node-only 不轮询。
+- **镜像**：images workflow run `52579633596`（head `4202451`）全绿；hkccr 产出 `wanxing-web:sha-4202451`、`wanxing-facade:sha-4202451`、`fleet-observer:sha-4202451` 与 `fleet-observer:fleet-runner-sha-4202451`，relay 已全部同步到 ccr 同名 tag（`fleet-runner-sha-4202451` 迁移 145s）。
+- **生产 Web**：ArgoCD `all-services-prod` 将 `fd-prod/wanxing-web` 滚动到 `ccr.ccs.tencentyun.com/yizuo/wanxing-web:sha-4202451`（generation 146，2/2 Ready）；公网站点 `https://wanxing.finddatatech.cloud/assets/ConsoleView-CVqaOWa1.js` 200 且包含「调度账本总览」及 `fleet-overview*` 测试标记。
+- **生产调度摘要**：`mac-fleet-controller` 的 `/status.fleetStatus` 为 `wanxing-fleet-status-summary/1`、`ok=true`：goals 9（paused 6 / completed 3）、work 458（pending 393 / committed 38 / predicate_failed 23 / not_executed 2 / abandoned 2）、nodes 6（online 4 / stale 2，在线为 `mac-steward-duty`、`win-xinru2`、`win-xinru3`、`win-chengsi`）；生产 facade 接口 4 个 runner 全部 `reachable=true`、`httpStatus=200`、`state=running`、`restarts=0`。
+- **Windows 同步**：三台 Windows 节点的 `C:\facet\fleet-runner\runner.js` / `index.mjs` 已同步到 `4202451` 并重启 `FacetWorkNode`（xinru2 pid 2560、xinru3 pid 14476、chengsi pid 5544）；node-only 角色不轮询 `fleetStatus`（快照为 `null`），各节点 `lastTick.ok=true`、`trigger=interval`。
+
