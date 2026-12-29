@@ -3,7 +3,7 @@
 # replicates to ccr (≤5min). Cluster references use the ccr prefix after the
 # relay lands the tag.
 #
-#   hkccr.ccs.tencentyun.com/yizuo/{wanxing-facade,fleet-observer,wanxing-web}
+#   hkccr.ccs.tencentyun.com/yizuo/{wanxing-facade,fleet-observer,wanxing-web,wanxing-fleet-runner}
 #   → ccr.ccs.tencentyun.com/yizuo/… (relay)
 #
 # Secrets (per-repo — org-level secrets do NOT apply to private repos):
@@ -60,6 +60,12 @@ jobs:
           - service: web
             image: wanxing-web
             context: wanxing-web
+          # Runner image bakes the published FACET CLI (fleet subcommand) and
+          # runs `node services/fleet-runner/index.mjs` under FLEET_ENTRY.
+          - service: fleet-runner
+            image: wanxing-fleet-runner
+            context: .
+            facet_cli_version: "0.5.6"
     permissions:
       contents: read
     steps:
@@ -89,6 +95,7 @@ jobs:
           context: ${{ matrix.context }}
           build-args: |
             SERVICE=${{ matrix.service }}
+            FACET_CLI_VERSION=${{ matrix.facet_cli_version || '' }}
           push: true
           # 硬约束：开了 attestation，同内容两次构建 digest 必然不同，闸门永久失效。
           provenance: false
