@@ -117,7 +117,7 @@ export function parseIntent(id) {
 
 // ── SSE dispatch ───────────────────────────────────────────────────────────
 // The host owns the bytes (below); each decoded `{ event, doc }` frame is
-// folded by fd-conversation-kit's A2A adapter, which mirrors the shipped 萬星
+// folded by fd-conversation-kit's A2A adapter, which mirrors the shipped 万星
 // semantics: cumulative text, `ask` opens an inquiry card, an `error` event or
 // payload marks the turn failed without killing the transcript.
 //

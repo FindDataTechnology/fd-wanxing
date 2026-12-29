@@ -421,7 +421,7 @@ export function DeployWizard({ packs, loadMyPacks, authFetch }) {
               )}
               {(dirPacks?.packs ?? []).filter((p) => p.deployable).map((p) => (
                 <div key={p.id} className="flex gap-2 items-center flex-wrap">
-                  {p.featured && <span className="text-amber-500" title="谦面策展精选">★</span>}
+                  {p.featured && <span className="text-amber-500" title="千面策展精选">★</span>}
                   {p.category && <span className="px-1.5 py-0.5 rounded font-mono bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">{p.category}</span>}
                   {p.deployed ? (
                     <span className="text-left text-slate-500" title="已在役——升级/重部署走作者侧（「我的 pack」），本面不接管在役部署">

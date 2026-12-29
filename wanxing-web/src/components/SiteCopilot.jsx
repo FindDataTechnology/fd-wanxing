@@ -1,4 +1,4 @@
-// 萬星站点自己的接待副驾（line-reception-teams 2.3）：一行 loader，绑 `wanxing`。
+// 万星站点自己的接待副驾（line-reception-teams 2.3）：一行 loader，绑 `wanxing`。
 //
 // 站点是 hash 路由的四页（介绍/目录/文档/控制台），所以页面上下文递「当前
 // hash 视图」而不是 pathname——产品介绍团队靠它知道访客在看哪一页。
@@ -20,7 +20,7 @@ function allowed(to) {
 export function SiteCopilot({ viewKey }) {
   useEffect(() => {
     const api = (window.WanxingCopilot = window.WanxingCopilot || {});
-    api.context = () => ({ line: "萬星", page: window.location.hash || "#/", intent: "产品介绍" });
+    api.context = () => ({ line: "万星", page: window.location.hash || "#/", intent: "产品介绍" });
     api.intents = {
       navigate: (arg) => {
         const to = String(arg ?? "");

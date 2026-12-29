@@ -1,15 +1,12 @@
-# 萬星（Wanxing）
+# 万星 Constellation（Wanxing）
 
-> **属于 [寻数·萬星 Constellation 线](https://www.finddatatech.cloud/products/constellation)** — 以智能体相连的人——常驻、可达、可计量的服务。
+> **寻数三大平台支柱之一 · [万星 Constellation](https://www.finddatatech.cloud/products/constellation)** — 把 Agent 部署到云端，持续运行，并与人和其它 Agent 交互。
 >
 > [English](README.md) · [简体中文](README.zh-CN.md)
 
-寻数五线（壹座/识律/柏讯/谦面/萬星）中 **constellation 线的独立产品**：Agent 服务的
-对外运行与服务平台——部署、驻留、门面、计费与机群观测。
+万星（Constellation）是寻数（FindData）三大平台支柱（壹座 Base、千面 FACET、万星 Constellation）之一，定位是 **Agent 云端平台**：让个人和组织把自己的 Agent 部署到云端、持续运行，并与人和其它 Agent 交互。万星规划承载大规模 Agent 的运行与交互、Agent 相关基础设施的部署与持续完善，以及模型训练与 Ability 强关联等方向；万星词元是万星内部的模型接入与计费子模块。
 
-2026-10-04 定案：萬星从 paas（壹座+谦面所在仓）**分阶段独立**为本项目。定位与阶梯
-见 [ADR-0001](docs/adr/0001-wanxing-is-an-independent-project.md)；推进计划见
-[program 文档](docs/program/wanxing-independence.md)。
+2026-10-04 定案：万星从 paas（壹座 + 千面所在仓）**分阶段独立**为本项目。历史背景见 [ADR-0001](docs/adr/0001-wanxing-is-an-independent-project.md)；推进计划见 [program 文档](docs/program/wanxing-independence.md)。
 
 ## 本仓现在有什么
 
@@ -25,22 +22,22 @@
 
 ## 借用契约（不归本仓，经显式契约访问）
 
-本仓**借出**的能力（萬星依赖别人）：
+本仓**借出**的能力（万星依赖别人）：
 
-- **謙面 registry**（运行时真相+路由；paas ADR-0015）与 **packs 部署台账**（packs internal API，env 可重指）
+- **千面 registry**（运行时真相+路由；paas ADR-0015）与 **packs 部署台账**（packs internal API，env 可重指）
 - **sub2api 计费面**（调用键/部署键/结算）
 - **agent-runner**（多租户运行时；2026-11-06 起正式列为借用边界）
-- **谦面 packs 面（部署者自助）**：`FACET_BASE_URL` / `FACET_INTERNAL_TOKEN`，以转发身份调用
+- **千面 packs 面（部署者自助）**：`FACET_BASE_URL` / `FACET_INTERNAL_TOKEN`，以转发身份调用
 - **共享工作区服务**（多 agent 共享盘 + 认领租约；paas `shared-agent-workspace` 能力，HTTP 服务 `fd-workspace-service`）：`WORKSPACE_SERVICE_URL` / `WORKSPACE_SERVICE_TOKEN`，缺则显式降级不认领；禁直连其目录/数据库
 - **副驾技能**：正式源是两个外部仓——源文在 `finddata-skills`（gitee），registry 条目只是它的投影；见 [ADR-0006](docs/adr/0006-copilot-skills-source-of-truth.md)
 
-本仓**被借**的公开读面（别人依赖萬星——改形状要升契约修订号）：
+本仓**被借**的公开读面（别人依赖万星——改形状要升契约修订号）：
 
-- `GET /api/wanxing/v1/agents` — 谦面供给脊柱、萬星运维 MCP
+- `GET /api/wanxing/v1/agents` — 千面供给脊柱、万星运维 MCP
 - `GET /api/wanxing/v1/ops/usage` — 壹座主人跨线视图
-- `GET /api/fleet/v1/board` — 壹座 ops-console、萬星 web 控制台
-- `GET /api/wanxing/v1/collections` — 公开套装发现面（只列 public 摘要，无凭据、无 owner）；萬星 web 集合页消费
-- `POST /api/wanxing/v1/a2a/<slug>` — 柏讯工单直连、萬星运维 MCP、数据工厂工单链
+- `GET /api/fleet/v1/board` — 壹座 ops-console、万星 web 控制台
+- `GET /api/wanxing/v1/collections` — 公开套装发现面（只列 public 摘要，无凭据、无 owner）；万星 web 集合页消费
+- `POST /api/wanxing/v1/a2a/<slug>` — 柏讯工单直连、万星运维 MCP、数据工厂工单链
 - `GET /copilot.js`（源文件 `wanxing-web/public/copilot.js`）+ `wx-copilot-*` 宿主协议 — 识律控制台副驾。宿主引 URL 用 `/copilot.js`；写成 `/public/copilot.js` 会 404（2026-11-13 前它是 200 的 index.html，`<script>` 收到 HTML 就静默死）
 
 对兄弟线只经 HTTP 契约访问、env 可重指——这条纪律守住，L3（对外私有交付）才有得谈。
@@ -91,6 +88,6 @@ agent-runner 没有自己的地址：它经 registry 代理调用（表里标 `p
 
 ## 相关
 
-- 母仓：`paas`（壹座 platform + 谦面 marketplace；其 `gateway/wanxing/` 为 platform 域 twin 面，摘挂计划见 change `unify-wanxing-a2a-face`）
-- 品牌与五线语言：`~/finddata/CONTEXT.md`
+- 母仓：`paas`（壹座 Base + 千面 FACET；其 `gateway/wanxing/` 为 platform 域 twin 面，摘挂计划见 change `unify-wanxing-a2a-face`）
+- 品牌与平台语言：`~/finddata/CONTEXT.md`
 - 对接一页纸（调用侧）：`docs/wanxing-serving-api.md`

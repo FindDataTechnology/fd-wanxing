@@ -492,7 +492,7 @@ export function EmbedView({ focusSlug } = {}) {
         } catch (e) {
           if (e instanceof EmbedAuthError && (e.code === "ANON_NOT_OPEN" || e.body?.error?.loginUpgrade)) {
             setLoginNeeded(true);
-            sysMsg(shown, "本助手未开放匿名对话——登录萬星后继续。");
+            sysMsg(shown, "本助手未开放匿名对话——登录万星后继续。");
             return;
           }
           if (e instanceof EmbedAuthError && e.code === "EMBED_ORIGIN_NOT_ALLOWED") {
@@ -503,7 +503,7 @@ export function EmbedView({ focusSlug } = {}) {
         }
         if (!resolved.bearer) {
           setLoginNeeded(true);
-          sysMsg(shown, "需要登录萬星后才能对话。");
+          sysMsg(shown, "需要登录万星后才能对话。");
           return;
         }
         setTier(resolved.tier);
@@ -532,7 +532,7 @@ export function EmbedView({ focusSlug } = {}) {
         const code = d?.error?.code ?? `HTTP ${r.status}`;
         if (code === "ANON_ALLOWANCE_EXHAUSTED" || code === "ANON_NOT_OPEN" || d?.error?.loginUpgrade) {
           setLoginNeeded(true);
-          sysMsg(shown, code === "ANON_NOT_OPEN" ? "本助手未开放匿名对话——登录萬星后继续。" : "今日匿名额度已用完——登录萬星后以完整额度继续。");
+          sysMsg(shown, code === "ANON_NOT_OPEN" ? "本助手未开放匿名对话——登录万星后继续。" : "今日匿名额度已用完——登录万星后以完整额度继续。");
         } else if (code === "CHAT_ALLOWANCE_EXHAUSTED") {
           setExhausted(true);
           sysMsg(shown, "免费额度已用完——可粘贴自己的调用键继续对话。");
@@ -700,7 +700,7 @@ export function EmbedView({ focusSlug } = {}) {
       >
         {messages.length === 0 && (
           <p className={`text-xs ${subtle}`}>
-            {config?.anonymous ? "可直接提问，无需登录。" : "登录萬星后开始对话。"}
+            {config?.anonymous ? "可直接提问，无需登录。" : "登录万星后开始对话。"}
             {config?.agent?.description ? ` ${config.agent.description}` : ""}
           </p>
         )}
@@ -744,8 +744,8 @@ export function EmbedView({ focusSlug } = {}) {
               arrived from a product-line page must never be asked, invisibly,
               to sign into a product they did not open. A host relaying its own
               identity (loader `identify()`) never reaches this bar. */}
-          <span>登录萬星后继续对话（完整额度，跨设备记录）。</span>
-          <Button variant="bare" type="button" onClick={startLogin} className="ml-2 rounded px-2 py-0.5 text-white" style={{ background: accent }}>登录萬星</Button>
+          <span>登录万星后继续对话（完整额度，跨设备记录）。</span>
+          <Button variant="bare" type="button" onClick={startLogin} className="ml-2 rounded px-2 py-0.5 text-white" style={{ background: accent }}>登录万星</Button>
           {loginFallbackUrl && (
             <a className="ml-2 underline" href={loginFallbackUrl} target="_blank" rel="opener">弹窗被拦截？在新窗口打开登录</a>
           )}

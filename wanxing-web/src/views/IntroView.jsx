@@ -73,8 +73,8 @@ export function IntroView() {
     <div className="space-y-10 text-sm leading-relaxed">
       <section className="space-y-6 py-6">
         <div className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">Agent 服务的对外运行与服务平台</h1>
-          <p className="text-slate-600 dark:text-slate-400">部署 · 驻留 · 门面 · 计费与机群观测</p>
+          <h1 className="text-2xl font-semibold tracking-tight">把 Agent 部署到云端，让它们持续运行并彼此交互</h1>
+          <p className="text-slate-600 dark:text-slate-400">Agent 云端平台 · 部署 · 驻留 · 门面 · 计费与机群观测</p>
         </div>
         <LandingReadouts />
         <LandingAgents />
@@ -102,7 +102,7 @@ export function IntroView() {
       <section>
         <h2 className="font-semibold mb-2">工作原理</h2>
         <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 p-4 text-xs font-mono text-slate-600 dark:text-slate-400">
-          <p>调用方 → 萬星门面（A2A API + 幂等键）→ runner → agent 回合</p>
+          <p>调用方 → 万星门面（A2A API + 幂等键）→ runner → agent 回合</p>
           <p className="mt-1">门面侧计量记账，按调用者账户结算</p>
         </div>
       </section>
@@ -185,12 +185,13 @@ export function IntroView() {
       </section>
 
       <section>
-        <h2 className="font-semibold mb-2">关于萬星</h2>
+        <h2 className="font-semibold mb-2">关于万星</h2>
         <p className="text-slate-600 dark:text-slate-400">
-          萬星（Constellation）是寻数（FindData）五条产品线中的智能体服务线：把已经建好的
-          Agent 变成对外可调用的服务——部署、驻留、门面、计费与机群观测都由它承担。
-          它运行在寻数自有的机群上，与壹座（团队执行平台）、谦面（工作流搭建）、柏讯（数据智能）、
-          识律（法律智能）互通：任何一条线上的 agent 都可以经萬星对外服务。
+          万星（Constellation）是寻数（FindData）的三大平台支柱之一，定位是 Agent 云端平台：
+          让用户把自己的 Agent 部署到云端，持续运行，并与人和其它 Agent 交互。
+          万星承载的不只是托管——未来大量 Agent 的运行与交互，以及 Agent 相关基础设施的部署与持续完善，
+          都会在这里发生。模型训练与 Ability 强关联（让专用 Agent 在特定任务上比通用大模型更有竞争力）
+          也在规划之中。万星词元是万星内部的模型接入与计费子模块。
         </p>
         <p className="mt-2 text-slate-600 dark:text-slate-400">
           运营方：寻数科技（FindData）。问题与合作：见页脚联系方式。

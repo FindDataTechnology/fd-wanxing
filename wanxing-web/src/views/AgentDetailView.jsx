@@ -241,7 +241,7 @@ function curlFor(slug) {
 // binding (data-line), not by slug — so a slug-addressed snippet would be a
 // lie. The direct iframe route is the one契约 that is per-agent today (see
 // docs: "直连 …/#/embed/<agentSlug> 仍然可用"), so that is what we print.
-const embedFor = (slug) => `<iframe src="${WANXING_BASE}/#/embed/${slug}"\n        style="width:380px;height:560px;border:0" title="萬星助手"></iframe>`;
+const embedFor = (slug) => `<iframe src="${WANXING_BASE}/#/embed/${slug}"\n        style="width:380px;height:560px;border:0" title="万星助手"></iframe>`;
 
 // turns7d is null when the usage ledger could not be read — an unknown count,
 // not a zero. Never let `?? 0` fabricate an honest-looking number.

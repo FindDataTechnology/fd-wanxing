@@ -1,6 +1,6 @@
 // 跨面状态事实（unify-wanxing-surface-language D1/D2）
 //
-// 萬星对「一个 agent 现在是什么状态」有三套说法，说的是同一组事实：
+// 万星对「一个 agent 现在是什么状态」有三套说法，说的是同一组事实：
 //   · 门面 statusFor()（services/wanxing-facade/core.js:46）发 paused|unknown|serving|idle，
 //     其中 serving 的真意是「近 7 天有人调用」、idle 是「近 7 天零调用」——不是进程在跑/待命；
 //   · 观测面 health 用 ok|silent|paused|degraded|failing（外加 stalled）；
