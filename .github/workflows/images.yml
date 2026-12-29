@@ -6,13 +6,13 @@
 #   hkccr.ccs.tencentyun.com/yizuo/{wanxing-facade,fleet-observer,wanxing-web}
 #   → ccr.ccs.tencentyun.com/yizuo/… (relay)
 #
-#   wanxing-fleet-runner: hkccr 个人版仓库数已满(100)，无法新建同名仓，
-#   由 matrix.registry 直推 ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner
-#   （cluster 拉取源，不经 relay）。
+#   wanxing-fleet-runner: hkccr 个人版仓库数已满(100)，无法新建 wanxing-fleet-runner 仓；
+#   复用同族 yizuo/fleet-observer 仓，用 fleet-runner- 前缀 tag 区分
+#   （hkccr:yizuo/fleet-observer:fleet-runner-main -> relay -> ccr 同名 tag）。
 #
 # Secrets (per-repo — org-level secrets do NOT apply to private repos):
-#   TCR_USERNAME / TCR_PASSWORD  (TCR 账号凭据，hkccr/ccr 通用)
-# relay 节点 /etc/tcr-relay/repos.conf must list each hkccr-backed <namespace>/<repo>.
+#   TCR_USERNAME / TCR_PASSWORD  (hkccr push credential)
+# relay 节点 /etc/tcr-relay/repos.conf must list each <namespace>/<repo>.
 name: images
 
 # 出片就在本仓（FindDataTechnology/fd-wanxing，公开仓，免费无限线）：
@@ -69,11 +69,14 @@ jobs:
             registry: hkccr.ccs.tencentyun.com
           # Runner image bakes the published FACET CLI (fleet subcommand) and
           # runs `node services/fleet-runner/index.mjs` under FLEET_ENTRY.
-          # hkccr 个人版仓库数已满(100)，本镜像直推可建仓的 ccr（集群拉取源）。
+          # hkccr 个人版仓库数已满(100)：复用同族 yizuo/fleet-observer 仓，
+          # tag 加 fleet-runner- 前缀（fleet-runner-main / fleet-runner-sha-<7>），
+          # 由 relay 回灌 ccr；不与 observer 的 main / sha-* 冲突。
           - service: fleet-runner
-            image: wanxing-fleet-runner
+            image: fleet-observer
             context: .
-            registry: ccr.ccs.tencentyun.com
+            registry: hkccr.ccs.tencentyun.com
+            tag_prefix: "fleet-runner-"
             facet_cli_version: "0.5.6"
     permissions:
       contents: read
@@ -93,10 +96,11 @@ jobs:
         name: 读 main 当前 digest（内容基线）
         run: |
           img="${{ matrix.registry || env.REGISTRY }}/$NAMESPACE/${{ matrix.image }}"
-          cur=$(docker buildx imagetools inspect "$img:main" \
+          tag_main="${{ matrix.tag_prefix || '' }}main"
+          cur=$(docker buildx imagetools inspect "$img:$tag_main" \
                 --format '{{.Manifest.Digest}}' 2>/dev/null || true)
           echo "digest=$cur" >> "$GITHUB_OUTPUT"
-          echo "${{ matrix.image }} main 当前 digest: ${cur:-<不存在，本次为首次构建>}"
+          echo "${{ matrix.image }} $tag_main 当前 digest: ${cur:-<不存在，本次为首次构建>}"
 
       - id: build
         uses: docker/build-push-action@v6
@@ -109,9 +113,9 @@ jobs:
           # 硬约束：开了 attestation，同内容两次构建 digest 必然不同，闸门永久失效。
           provenance: false
           tags: |
-            ${{ matrix.registry || env.REGISTRY }}/${{ env.NAMESPACE }}/${{ matrix.image }}:main
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+            ${{ matrix.registry || env.REGISTRY }}/${{ env.NAMESPACE }}/${{ matrix.image }}:${{ matrix.tag_prefix || '' }}main
+          cache-from: type=gha,scope=${{ matrix.tag_prefix || '' }}${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.tag_prefix || '' }}${{ matrix.image }},mode=max
 
       # 内容闸门：digest 变了才铸 sha-<commit>，让「同内容多 tag」结构上不可能。
       - name: 内容变了才铸不可变 tag
@@ -119,6 +123,7 @@ jobs:
           NEW: ${{ steps.build.outputs.digest }}
           OLD: ${{ steps.prev.outputs.digest }}
           IMAGE: ${{ matrix.image }}
+          TAG_PREFIX: ${{ matrix.tag_prefix || '' }}
         run: |
           set -euo pipefail
           img="${{ matrix.registry || env.REGISTRY }}/$NAMESPACE/${{ matrix.image }}"
@@ -128,14 +133,14 @@ jobs:
             {
               echo "### 内容未变，未产出新 tag"
               echo ""
-              echo "本次构建与 \`main\` 当前指向完全一致。"
+              echo "本次构建与 \`${TAG_PREFIX}main\` 当前指向完全一致。"
               echo ""
               echo "- 可直接 pin：\`$img@$NEW\`"
-              echo "- 滚动引用：\`$img:main\`"
+              echo "- 滚动引用：\`$img:${TAG_PREFIX}main\`"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          tag="sha-${GITHUB_SHA::7}"
+          tag="${TAG_PREFIX}sha-${GITHUB_SHA::7}"
           docker buildx imagetools create -t "$img:$tag" "$img@$NEW"
           echo "已铸 $tag → $NEW"
           {
