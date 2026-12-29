@@ -186,3 +186,9 @@ node --test scripts/test-fleet-runner.mjs
 ```
 
 测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`--check` 命令行；Windows 入口守卫（`pathToFileURL` 路径匹配）；facade 状态探测、坏配置容错、token 不泄漏。
+
+2026-12-30 生产验证记录：
+
+- **npm**：`@finddatatechnology/facet@0.5.6` 已为 `latest` 且 registry 可下载；临时目录 `npm install @finddatatechnology/facet@0.5.6` 后 `node node_modules/@finddatatechnology/facet/dist/facet.js fleet --help` 正常列出 `init/doctor/status/up/node`。
+- **镜像**：images workflow run `52571905553`（head `e096b44`）全绿；hkccr `yizuo/fleet-observer:fleet-runner-main` 与 `fleet-runner-sha-e096b44` 经 relay 同步到 ccr 同名标签；cheap9 `docker pull` 后在容器内实测 `node -v` = `v22.24.0`、`facet fleet --help` 与 `node services/fleet-runner/index.mjs --help` 均正常。
+- **调度器可见面**：生产 `GET /api/wanxing/v1/console/fleet-runners` 返回 4 个 runner：`mac-fleet-controller`（controller）与 `win-xinru2`、`win-xinru3`、`win-chengsi`（node），全部 `reachable=true`、`httpStatus=200`、`state=running`、`restarts=0`；未鉴权访问返回 401。
