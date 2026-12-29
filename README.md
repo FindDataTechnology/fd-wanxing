@@ -16,6 +16,7 @@ Constellation (万星) is one of FindData's three platform pillars (Base / FACET
 | fleet observation (event spine + rollup + observation API) | `services/fleet-observer/` |
 | managed infra plane (契约纳管 v0: register + read-only health/capacity/usage probes) | `services/fleet-observer/managed-infra.js` · `/api/fleet/v1/managed-infra` · [docs](docs/managed-infra-plane.md) |
 | stats-collector (local harness consumption collector) | `services/stats-collector/` (runs on the user's machine, no server deployment — by design) |
+| fleet-runner (Wanxing-managed FACET Fleet controller/node supervisor) | `services/fleet-runner/` (supervises `facet fleet up` / `fleet node up`; does not reimplement scheduling — see [docs/wanxing-fleet-runner.md](docs/wanxing-fleet-runner.md)) |
 | wanxing-web (public catalogue + deployer console + docs facade) | `wanxing-web/` (wanxing.finddatatech.cloud, Leichi → Caddy → NodePort 31880) |
 | agent-runner (multi-tenant runtime) | **paas borrowed boundary** (2026-11-06 ruling: formally a borrowed contract, not migrated in; see [ADR-0005](docs/adr/0005-agent-runner-is-a-borrowed-contract.md)) |
 

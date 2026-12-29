@@ -51,5 +51,11 @@ ENV WANXING_DATA_ROOT=/data FLEET_DATA_ROOT=/data
 RUN mkdir -p /data
 
 ARG SERVICE=facade
+# Optional: bake a published FACET CLI into the image for SERVICE=fleet-runner.
+# Empty default keeps existing facade/observer builds unchanged; pass a published
+# version once the fleet CLI package is released.
+ARG FACET_CLI_VERSION=""
+RUN if [ -n "$FACET_CLI_VERSION" ]; then npm install -g --no-fund --no-audit "@finddatatechnology/facet@${FACET_CLI_VERSION}"; fi
+
 ENV FLEET_ENTRY=${SERVICE}
-CMD ["sh", "-c", "case \"$FLEET_ENTRY\" in facade) exec node services/wanxing-facade/index.js;; observer) exec node services/fleet-observer/index.js;; *) echo \"unknown SERVICE=$FLEET_ENTRY\"; exit 2;; esac"]
+CMD ["sh", "-c", "case \"$FLEET_ENTRY\" in facade) exec node services/wanxing-facade/index.js;; observer) exec node services/fleet-observer/index.js;; fleet-runner) exec node services/fleet-runner/index.mjs;; *) echo \"unknown SERVICE=$FLEET_ENTRY\"; exit 2;; esac"]
