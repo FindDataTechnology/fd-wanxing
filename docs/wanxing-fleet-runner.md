@@ -148,10 +148,44 @@ docker run --rm \
 
 `FACET_CLI_VERSION` 为空（默认）时不安装额外包，不影响原有 facade/observer 镜像构建。CADvisor/K8s 可直接用 `/healthz` 做 liveness/readiness 探针；`/status` 通过 token 供 facade 读取。
 
+### 6.1 CI 镜像构建与 relay
+
+镜像由 `.github/workflows/images.yml` 的 `fleet-runner` matrix 项构建（`service=fleet-runner`、`image=wanxing-fleet-runner`、`context=.`、`facet_cli_version="0.5.6"`），`build-args` 传入 `SERVICE` 与 `FACET_CLI_VERSION`：
+
+```bash
+gh workflow run images.yml --repo FindDataTechnology/fd-wanxing --ref main
+gh run list --repo FindDataTechnology/fd-wanxing --workflow images.yml --limit 3
+```
+
+- 构建产物先推 `hkccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner:main`；内容相对上一版 `main` digest 变化时铸不可变 tag `sha-<commit7>`。
+- relay 真源 `fd-infra-deploy/tools/relay/repos.conf` 已登记 `yizuo/wanxing-fleet-runner`（节点 `/etc/tcr-relay/repos.conf` 由 `tools/deploy-relay.sh` 派生）。登记后 `tcr-relay-sync.sh` 每轮回灌到 `ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner`；首次手动补同步：
+
+```bash
+ssh cheap9 'export TCR_LOCK=/tmp/tcr-relay-wanxing-fleet.lock; /usr/local/bin/tcr-relay-sync.sh yizuo/wanxing-fleet-runner <tag>'
+```
+
+- `FACET_CLI_VERSION=0.5.6` 依赖 npm 已发布可见的 `@finddatatechnology/facet@0.5.6`（含 `fleet` 子命令）；改版本时同步更新 matrix 的 `facet_cli_version` 并验证 `facet fleet --help`。
+
+### 6.2 Windows 工作节点（Task Scheduler）
+
+三台 Windows 节点复用同一套 `services/fleet-runner` 源码，以原生进程方式挂在 Windows 计划任务下，不依赖 Docker：
+
+- 远端文件：`C:\facet\fleet-runner\{runner.js,index.mjs}`、`C:\facet\fleet-node.cmd`（wrapper）、配置 `C:\facet\fleet.json`、日志 `C:\facet\logs\fleet-node.log`。
+- 计划任务 `FacetWorkNode` 以 Administrator 身份循环执行 wrapper；wrapper 设置 `PATH`（含 `C:\facet\git\cmd`）、`ACP_TURN_STALL_MS=900000`、`WANXING_NODE_BIN=C:\facet\node\node.exe`、`WANXING_FACET_CLI=C:\facet\facet-app\node_modules\@finddatatechnology\facet\dist\facet.js`、状态端口/监听地址与 token 后执行：
+
+```bat
+"C:\facet\node\node.exe" C:\facet\fleet-runner\index.mjs --config C:\facet\fleet.json --role node >> C:\facet\logs\fleet-node.log 2>&1
+```
+
+- 节点监听：`win-xinru2`、`win-xinru3` 绑定各自 tailnet IP 的 `3201`，防火墙仅允许 `100.64.0.0/10` 入站；`win-chengsi` 未登录 tailnet，绑定 `127.0.0.1:3201`，由 Mac 的 SSH 隧道 `100.64.0.2:3203 → 127.0.0.1:3201` 暴露给集群（`fleet-git/chengsi-tunnel.sh`，launchd `com.finddata.chengsi-facet-tunnel`）。
+- 凭据：每节点生成独立 `WANXING_FLEET_RUNNER_STATUS_TOKEN`，只写入节点本地 wrapper（600/受限 ACL）与生产 Secret `fd-prod/wanxing-fleet` 的 `win_xinru2_status_token` / `win_xinru3_status_token` / `win_chengsi_status_token`；facade 清单通过 `secretKeyRef` 注入 `WANXING_FLEET_RUNNER_STATUS_TOKEN_WIN_<NODE>`，再在 `WANXING_FLEET_RUNNERS` profile 的 `tokenEnv` 引用，明文不出现于 GitOps 清单。
+- 重启周期：`schtasks.exe /End /TN FacetWorkNode` → 清理 `fleet-node.cmd`、`facet.js fleet node up`、`fleet-runner\index.mjs` 残留进程 → `schtasks.exe /Run /TN FacetWorkNode`。
+- Windows 入口守卫使用 `pathToFileURL(path.resolve(process.argv[1])).href`（不能用 `file://${argv[1]}` 比较，Windows 盘符路径永不相等会让计划任务下的 supervisor 静默退出）。
+
 ## 7. 验证
 
 ```bash
 node --test scripts/test-fleet-runner.mjs
 ```
 
-测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`--check` 命令行；facade 状态探测、坏配置容错、token 不泄漏。
+测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`--check` 命令行；Windows 入口守卫（`pathToFileURL` 路径匹配）；facade 状态探测、坏配置容错、token 不泄漏。
