@@ -148,17 +148,19 @@ docker run --rm \
 
 `FACET_CLI_VERSION` 为空（默认）时不安装额外包，不影响原有 facade/observer 镜像构建。CADvisor/K8s 可直接用 `/healthz` 做 liveness/readiness 探针；`/status` 通过 token 供 facade 读取。
 
-### 6.1 CI 镜像构建（直推 ccr）
+### 6.1 CI 镜像构建（复用 fleet-observer 仓 + 前缀 tag）
 
-镜像由 `.github/workflows/images.yml` 的 `fleet-runner` matrix 项构建（`service=fleet-runner`、`image=wanxing-fleet-runner`、`context=.`、`facet_cli_version="0.5.6"`），`build-args` 传入 `SERVICE` 与 `FACET_CLI_VERSION`：
+镜像由 `.github/workflows/images.yml` 的 `fleet-runner` matrix 项构建（`service=fleet-runner`、`context=.`、`facet_cli_version="0.5.6"`），`build-args` 传入 `SERVICE` 与 `FACET_CLI_VERSION`：
 
 ```bash
 gh workflow run images.yml --repo FindDataTechnology/fd-wanxing --ref main
 gh run list --repo FindDataTechnology/fd-wanxing --workflow images.yml --limit 3
 ```
 
-- 产物直推集群拉取源 `ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner:main`；内容相对上一版 `main` digest 变化时铸不可变 tag `sha-<commit7>`。
-- 直推原因：`hkccr` 个人版仓库数已达上限 100，新仓 `yizuo/wanxing-fleet-runner` 无法在 hkccr 创建（push 报 `reached its limit(100)`）；`ccr` 仍可建仓，因此 matrix 通过 `registry: ccr.ccs.tencentyun.com` 为该镜像单独指定目标，其余三个镜像继续走 `hkccr → relay → ccr`，`tools/relay/repos.conf` 不登记本仓。
+- 产物走 `hkccr → relay → ccr` 标准线，但复用同族仓库 `yizuo/fleet-observer`，以 `fleet-runner-` tag 前缀与 observer 镜像区分：
+  - 滚动：`ccr.ccs.tencentyun.com/yizuo/fleet-observer:fleet-runner-main`
+  - 不可变：`ccr.ccs.tencentyun.com/yizuo/fleet-observer:fleet-runner-sha-<commit7>`（内容相对上一版 digest 变化时才铸）
+- 复用原因：`hkccr` 个人版仓库数已达上限 100，新仓 `yizuo/wanxing-fleet-runner` 无法创建（push 报 `reached its limit(100)`）；`ccr` 虽然可建仓，但从 GitHub Actions 直推 ccr 跨洋链路极慢/不可用，因此不新增仓库，而是在已登记 relay 的 `yizuo/fleet-observer` 仓内加前缀 tag，observer 自身的 `main` / `sha-*` 不受影响。
 - `FACET_CLI_VERSION=0.5.6` 依赖 npm 已发布可见的 `@finddatatechnology/facet@0.5.6`（含 `fleet` 子命令）；改版本时同步更新 matrix 的 `facet_cli_version` 并验证 `facet fleet --help`。
 
 ### 6.2 Windows 工作节点（Task Scheduler）
