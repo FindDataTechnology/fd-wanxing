@@ -3,12 +3,16 @@
 # replicates to ccr (≤5min). Cluster references use the ccr prefix after the
 # relay lands the tag.
 #
-#   hkccr.ccs.tencentyun.com/yizuo/{wanxing-facade,fleet-observer,wanxing-web,wanxing-fleet-runner}
+#   hkccr.ccs.tencentyun.com/yizuo/{wanxing-facade,fleet-observer,wanxing-web}
 #   → ccr.ccs.tencentyun.com/yizuo/… (relay)
 #
+#   wanxing-fleet-runner: hkccr 个人版仓库数已满(100)，无法新建同名仓，
+#   由 matrix.registry 直推 ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner
+#   （cluster 拉取源，不经 relay）。
+#
 # Secrets (per-repo — org-level secrets do NOT apply to private repos):
-#   TCR_USERNAME / TCR_PASSWORD  (hk push credential)
-# relay 节点 /etc/tcr-relay/repos.conf must list each <namespace>/<repo>.
+#   TCR_USERNAME / TCR_PASSWORD  (TCR 账号凭据，hkccr/ccr 通用)
+# relay 节点 /etc/tcr-relay/repos.conf must list each hkccr-backed <namespace>/<repo>.
 name: images
 
 # 出片就在本仓（FindDataTechnology/fd-wanxing，公开仓，免费无限线）：
@@ -54,17 +58,22 @@ jobs:
           - service: facade
             image: wanxing-facade
             context: .
+            registry: hkccr.ccs.tencentyun.com
           - service: observer
             image: fleet-observer
             context: .
+            registry: hkccr.ccs.tencentyun.com
           - service: web
             image: wanxing-web
             context: wanxing-web
+            registry: hkccr.ccs.tencentyun.com
           # Runner image bakes the published FACET CLI (fleet subcommand) and
           # runs `node services/fleet-runner/index.mjs` under FLEET_ENTRY.
+          # hkccr 个人版仓库数已满(100)，本镜像直推可建仓的 ccr（集群拉取源）。
           - service: fleet-runner
             image: wanxing-fleet-runner
             context: .
+            registry: ccr.ccs.tencentyun.com
             facet_cli_version: "0.5.6"
     permissions:
       contents: read
@@ -75,7 +84,7 @@ jobs:
 
       - uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ${{ matrix.registry || env.REGISTRY }}
           username: ${{ secrets.TCR_USERNAME }}
           password: ${{ secrets.TCR_PASSWORD }}
 
@@ -83,7 +92,7 @@ jobs:
       - id: prev
         name: 读 main 当前 digest（内容基线）
         run: |
-          img="$REGISTRY/$NAMESPACE/${{ matrix.image }}"
+          img="${{ matrix.registry || env.REGISTRY }}/$NAMESPACE/${{ matrix.image }}"
           cur=$(docker buildx imagetools inspect "$img:main" \
                 --format '{{.Manifest.Digest}}' 2>/dev/null || true)
           echo "digest=$cur" >> "$GITHUB_OUTPUT"
@@ -100,7 +109,7 @@ jobs:
           # 硬约束：开了 attestation，同内容两次构建 digest 必然不同，闸门永久失效。
           provenance: false
           tags: |
-            ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ matrix.image }}:main
+            ${{ matrix.registry || env.REGISTRY }}/${{ env.NAMESPACE }}/${{ matrix.image }}:main
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
 
@@ -112,7 +121,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
-          img="$REGISTRY/$NAMESPACE/${{ matrix.image }}"
+          img="${{ matrix.registry || env.REGISTRY }}/$NAMESPACE/${{ matrix.image }}"
           [ -n "$NEW" ] || { echo "::error::构建未产出 digest"; exit 1; }
           if [ "$NEW" = "$OLD" ]; then
             echo "内容未变（${NEW}）：不铸新 tag"
