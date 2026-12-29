@@ -148,7 +148,7 @@ docker run --rm \
 
 `FACET_CLI_VERSION` 为空（默认）时不安装额外包，不影响原有 facade/observer 镜像构建。CADvisor/K8s 可直接用 `/healthz` 做 liveness/readiness 探针；`/status` 通过 token 供 facade 读取。
 
-### 6.1 CI 镜像构建与 relay
+### 6.1 CI 镜像构建（直推 ccr）
 
 镜像由 `.github/workflows/images.yml` 的 `fleet-runner` matrix 项构建（`service=fleet-runner`、`image=wanxing-fleet-runner`、`context=.`、`facet_cli_version="0.5.6"`），`build-args` 传入 `SERVICE` 与 `FACET_CLI_VERSION`：
 
@@ -157,13 +157,8 @@ gh workflow run images.yml --repo FindDataTechnology/fd-wanxing --ref main
 gh run list --repo FindDataTechnology/fd-wanxing --workflow images.yml --limit 3
 ```
 
-- 构建产物先推 `hkccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner:main`；内容相对上一版 `main` digest 变化时铸不可变 tag `sha-<commit7>`。
-- relay 真源 `fd-infra-deploy/tools/relay/repos.conf` 已登记 `yizuo/wanxing-fleet-runner`（节点 `/etc/tcr-relay/repos.conf` 由 `tools/deploy-relay.sh` 派生）。登记后 `tcr-relay-sync.sh` 每轮回灌到 `ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner`；首次手动补同步：
-
-```bash
-ssh cheap9 'export TCR_LOCK=/tmp/tcr-relay-wanxing-fleet.lock; /usr/local/bin/tcr-relay-sync.sh yizuo/wanxing-fleet-runner <tag>'
-```
-
+- 产物直推集群拉取源 `ccr.ccs.tencentyun.com/yizuo/wanxing-fleet-runner:main`；内容相对上一版 `main` digest 变化时铸不可变 tag `sha-<commit7>`。
+- 直推原因：`hkccr` 个人版仓库数已达上限 100，新仓 `yizuo/wanxing-fleet-runner` 无法在 hkccr 创建（push 报 `reached its limit(100)`）；`ccr` 仍可建仓，因此 matrix 通过 `registry: ccr.ccs.tencentyun.com` 为该镜像单独指定目标，其余三个镜像继续走 `hkccr → relay → ccr`，`tools/relay/repos.conf` 不登记本仓。
 - `FACET_CLI_VERSION=0.5.6` 依赖 npm 已发布可见的 `@finddatatechnology/facet@0.5.6`（含 `fleet` 子命令）；改版本时同步更新 matrix 的 `facet_cli_version` 并验证 `facet fleet --help`。
 
 ### 6.2 Windows 工作节点（Task Scheduler）
