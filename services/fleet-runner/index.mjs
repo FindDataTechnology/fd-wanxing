@@ -11,6 +11,7 @@
 
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { checkFleetConfig, createFleetRunner, resolveFacetInvocation } from "./runner.js";
 
 const USAGE = [
@@ -203,7 +204,19 @@ async function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare via pathToFileURL: `file://${argv[1]}` never matches on Windows
+// (`C:\facet\...` vs `file:///C:/facet/...`), so the supervisor silently exited
+// 0 without starting any role under Task Scheduler (measured 2026-12-29).
+export function isMainModule(metaUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  try {
+    return metaUrl === pathToFileURL(path.resolve(argv1)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url)) {
   main()
     .then((code) => { process.exitCode = code; })
     .catch((err) => {

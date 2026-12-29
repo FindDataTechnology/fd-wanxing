@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "express";
 import { test } from "node:test";
 
@@ -30,6 +30,7 @@ const {
   createFleetRunner,
 } = await import("../services/fleet-runner/runner.js");
 const { parseFleetRunnerProfiles, createFleetRunnersFace } = await import("../services/wanxing-facade/fleet-runners.js");
+const { isMainModule } = await import("../services/fleet-runner/index.mjs");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER_ENTRY = path.resolve(HERE, "..", "services", "fleet-runner", "index.mjs");
@@ -394,4 +395,12 @@ test("facade fleet-runners face parses profiles, probes live status, hides token
   assert.equal(down.reachable, false);
   assert.equal(down.status, null);
   assert.equal(JSON.stringify(body).includes("secret-runner-token"), false, "runner token must never reach the browser");
+});
+
+test("entrypoint guard uses pathToFileURL so Windows paths run the supervisor", () => {
+  const self = fileURLToPath(import.meta.url);
+  const url = pathToFileURL(self).href;
+  assert.equal(isMainModule(url, self), true);
+  assert.equal(isMainModule(url, `${self}.other`), false);
+  assert.equal(isMainModule(url, ""), false);
 });
