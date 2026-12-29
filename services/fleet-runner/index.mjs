@@ -65,6 +65,13 @@ function parseArgs(argv) {
   return flags;
 }
 
+function parseMsEnv(env, name, fallback) {
+  const raw = typeof env?.[name] === "string" ? env[name].trim() : "";
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 function parsePort(value, fallback) {
   if (value === undefined || value === null || value === "") return fallback;
   const n = Number(value);
@@ -165,6 +172,7 @@ async function main(argv = process.argv.slice(2)) {
       facet,
       env,
       skipDoctor: Boolean(flags["skip-doctor"]),
+      fleetStatusIntervalMs: parseMsEnv(env, "WANXING_FLEET_RUNNER_FLEET_STATUS_MS", 30_000),
       log: (line) => console.log(line),
       errLog: (line) => console.error(line),
     });

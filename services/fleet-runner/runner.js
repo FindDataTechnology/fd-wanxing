@@ -20,11 +20,12 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
-import { spawn as spawnDefault } from "node:child_process";
+import { execFile as execFileDefault, spawn as spawnDefault } from "node:child_process";
 
 export const FLEET_RUNNER_SCHEMA = "wanxing-fleet-runner/1";
 export const FLEET_CONFIG_SCHEMA = "facet-fleet/1";
 export const FLEET_RUNNER_ROLES = Object.freeze(["controller", "node"]);
+export const FLEET_STATUS_SUMMARY_SCHEMA = "wanxing-fleet-status-summary/1";
 
 function runnerError(code, message, details = undefined) {
   return Object.assign(new Error(message), {
@@ -134,6 +135,96 @@ export function roleArgs(role, configFile) {
 
 export function doctorArgs(role, configFile) {
   return ["fleet", "doctor", "--config", configFile, "--role", role];
+}
+
+export function fleetStatusArgs(configFile) {
+  return ["fleet", "status", "--config", configFile, "--json"];
+}
+
+function fleetStatusError(code, message, at) {
+  return {
+    schema: FLEET_STATUS_SUMMARY_SCHEMA,
+    ok: false,
+    fetchedAt: at,
+    error: { code, message },
+  };
+}
+
+/**
+ * Reduce `facet fleet status --json` (fleet-status/1) to the small, bounded
+ * read-face summary embedded in the runner /status payload. The scheduler
+ * remains FACET's; this only projects ledger counts and node liveness for the
+ * Wanxing console and deliberately drops the 50-task sample.
+ */
+export function summarizeFleetStatus(payload, { at = Date.now() } = {}) {
+  const fetchedAt = Number.isFinite(Number(at)) ? Number(at) : Date.now();
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return fleetStatusError("FLEET_STATUS_INVALID", "fleet status payload must be an object", fetchedAt);
+  }
+  if (payload.schema !== "fleet-status/1" || payload.ok !== true) {
+    return fleetStatusError(
+      "FLEET_STATUS_INVALID",
+      `unexpected fleet status payload (schema=${payload.schema ?? "missing"}, ok=${String(payload.ok)})`,
+      fetchedAt,
+    );
+  }
+  const goals = Array.isArray(payload.goals) ? payload.goals : [];
+  const goalsByStatus = {};
+  for (const goal of goals) {
+    const status = typeof goal?.status === "string" && goal.status.trim() ? goal.status.trim() : "unknown";
+    goalsByStatus[status] = (goalsByStatus[status] ?? 0) + 1;
+  }
+  const rawStates = payload.work?.states && typeof payload.work.states === "object" && !Array.isArray(payload.work.states)
+    ? payload.work.states
+    : {};
+  const workStates = {};
+  for (const [key, value] of Object.entries(rawStates)) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 0) workStates[String(key)] = Math.floor(n);
+  }
+  const nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+  let online = 0;
+  let stale = 0;
+  const onlineNodes = [];
+  for (const node of nodes) {
+    if (!node || typeof node !== "object") continue;
+    const status = typeof node.status === "string" ? node.status : "unknown";
+    if (status === "online") {
+      online += 1;
+      const lastSeenAgoMs = Number(node.lastSeenAgoMs);
+      onlineNodes.push({
+        nodeId: String(node.nodeId ?? "unknown"),
+        harness: typeof node.harness === "string" && node.harness ? node.harness : null,
+        projects: Array.isArray(node.projects) ? node.projects.map(String).slice(0, 8) : [],
+        capabilities: Array.isArray(node.capabilities) ? node.capabilities.map(String).slice(0, 8) : [],
+        lastSeenAgoMs: Number.isFinite(lastSeenAgoMs) ? Math.max(0, Math.round(lastSeenAgoMs)) : null,
+      });
+    } else if (status === "stale") {
+      stale += 1;
+    }
+  }
+  onlineNodes.sort((a, b) => a.nodeId.localeCompare(b.nodeId));
+  const workCount = Number(payload.work?.count);
+  return {
+    schema: FLEET_STATUS_SUMMARY_SCHEMA,
+    ok: true,
+    fetchedAt,
+    space: typeof payload.space === "string" && payload.space ? payload.space : null,
+    goals: {
+      total: goals.length,
+      byStatus: goalsByStatus,
+    },
+    work: {
+      count: Number.isFinite(workCount) && workCount >= 0 ? Math.floor(workCount) : 0,
+      states: workStates,
+    },
+    nodes: {
+      total: nodes.length,
+      online,
+      stale,
+      onlineNodes: onlineNodes.slice(0, 20),
+    },
+  };
 }
 
 export function restartDelay(attempt, { baseMs = 1000, maxMs = 30_000 } = {}) {
@@ -300,6 +391,9 @@ export function createFleetRunner({
   maxBackoffMs = 30_000,
   stopGraceMs = 5000,
   startupStableMs = 60_000,
+  fleetStatusIntervalMs = 30_000,
+  fleetStatusInitialDelayMs = 2000,
+  fleetStatusTimeoutMs = 10_000,
   now = Date.now,
   log = (line) => console.log(line),
   errLog = (line) => console.error(line),
@@ -338,12 +432,16 @@ export function createFleetRunner({
     startedAt: null,
     stoppedAt: null,
     updatedAt: now(),
+    fleetStatus: null,
   };
 
   let started = false;
   let stopping = false;
   const children = new Map();
   const restartTimers = new Map();
+  let fleetStatusTimer = null;
+  let fleetStatusInFlight = false;
+  let lastFleetStatusError = null;
   let statusServer = null;
   let statusAddress = null;
 
@@ -541,6 +639,93 @@ export function createFleetRunner({
     child.on("close", (code, signal) => finish(code, signal));
   }
 
+  function clearFleetStatusTimer() {
+    if (fleetStatusTimer) clearTimeout(fleetStatusTimer);
+    fleetStatusTimer = null;
+  }
+
+  function scheduleFleetStatus(delayMs = fleetStatusIntervalMs) {
+    if (stopping || fleetStatusTimer || !selected.includes("controller")) return;
+    const interval = Number(fleetStatusIntervalMs);
+    if (!(interval > 0)) return;
+    const delay = Number.isFinite(Number(delayMs)) && Number(delayMs) >= 0 ? Number(delayMs) : interval;
+    const timer = setTimeout(() => {
+      fleetStatusTimer = null;
+      void refreshFleetStatus();
+    }, delay);
+    timer.unref?.();
+    fleetStatusTimer = timer;
+  }
+
+  async function refreshFleetStatus() {
+    if (stopping || fleetStatusInFlight || !selected.includes("controller")) return;
+    const interval = Number(fleetStatusIntervalMs);
+    if (!(interval > 0)) return;
+    fleetStatusInFlight = true;
+    const startedAt = now();
+    try {
+      const stdout = await new Promise((resolve, reject) => {
+        const args = [...(facetInv.baseArgs ?? []), ...fleetStatusArgs(info.file)];
+        execFileDefault(facetInv.command, args, {
+          env,
+          encoding: "utf8",
+          timeout: Math.max(1000, Number(fleetStatusTimeoutMs) || 10_000),
+          maxBuffer: 8 * 1024 * 1024,
+          windowsHide: true,
+        }, (err, out, errOut) => {
+          if (err) {
+            const timedOut = err.killed === true || err.code === "ETIMEDOUT";
+            const detail = String(errOut || err.message || err).trim().split(/\r?\n/).pop().slice(0, 200);
+            reject(runnerError(
+              timedOut ? "FLEET_RUNNER_STATUS_TIMEOUT" : "FLEET_RUNNER_STATUS_FAILED",
+              `fleet status failed: ${detail || `exit ${err.code ?? "unknown"}`}`,
+            ));
+            return;
+          }
+          resolve(String(out || ""));
+        });
+      });
+      if (stopping) return;
+      const parsed = lastJsonLine(stdout);
+      if (!parsed) {
+        throw runnerError("FLEET_RUNNER_STATUS_INVALID", "fleet status did not print a JSON payload");
+      }
+      const summary = summarizeFleetStatus(parsed, { at: now() });
+      state.fleetStatus = summary;
+      if (summary.ok) {
+        lastFleetStatusError = null;
+        emit("fleet_status_refreshed", {
+          space: summary.space,
+          goals: summary.goals,
+          work: summary.work,
+          nodes: { total: summary.nodes.total, online: summary.nodes.online, stale: summary.nodes.stale },
+          durationMs: Math.max(0, now() - startedAt),
+        });
+      } else {
+        const message = summary.error?.message || "invalid fleet status payload";
+        if (message !== lastFleetStatusError) {
+          lastFleetStatusError = message;
+          emit("fleet_status_invalid", { message });
+        }
+      }
+    } catch (err) {
+      if (stopping) return;
+      const code = err?.code ?? "FLEET_RUNNER_STATUS_FAILED";
+      const message = String(err?.message || err);
+      state.fleetStatus = fleetStatusError(code, message, now());
+      if (message !== lastFleetStatusError) {
+        lastFleetStatusError = message;
+        emit("fleet_status_failed", { code, message });
+      }
+    } finally {
+      fleetStatusInFlight = false;
+      if (!stopping) {
+        state.updatedAt = now();
+        scheduleFleetStatus(fleetStatusIntervalMs);
+      }
+    }
+  }
+
   async function start() {
     if (started) return snapshot();
     if (stopping) throw runnerError("FLEET_RUNNER_STOPPING", "runner is stopping");
@@ -590,6 +775,9 @@ export function createFleetRunner({
       spawnRole(role);
     }
     refreshState();
+    if (selected.includes("controller") && Number(fleetStatusIntervalMs) > 0) {
+      scheduleFleetStatus(fleetStatusInitialDelayMs);
+    }
     return snapshot();
   }
 
@@ -600,6 +788,7 @@ export function createFleetRunner({
     state.state = "stopping";
     state.updatedAt = now();
     emit("runner_stopping");
+    clearFleetStatusTimer();
     for (const role of selected) {
       clearRestartTimer(role);
       const rs = state.roles[role];

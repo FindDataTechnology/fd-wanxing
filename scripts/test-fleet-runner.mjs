@@ -25,6 +25,8 @@ const {
   resolveFacetInvocation,
   roleArgs,
   doctorArgs,
+  fleetStatusArgs,
+  summarizeFleetStatus,
   restartDelay,
   checkFleetConfig,
   createFleetRunner,
@@ -48,6 +50,31 @@ const role = args.includes("doctor")
 const record = (entry) => {
   if (env.FAKE_FACET_RECORD) fs.appendFileSync(env.FAKE_FACET_RECORD, JSON.stringify(entry) + "\\n");
 };
+if (args[0] === "fleet" && args[1] === "status") {
+  record({ kind: "status", args });
+  if (env.FAKE_STATUS_FAIL === "1") {
+    console.error("fake fleet status failure");
+    process.exit(1);
+  }
+  console.log(JSON.stringify({
+    ok: true,
+    schema: "fleet-status/1",
+    action: "fleet_status",
+    space: "tide",
+    goals: [
+      { goalId: "goal-active", status: "active" },
+      { goalId: "goal-done", status: "completed" },
+      { goalId: "goal-paused", status: "paused" },
+    ],
+    work: { count: 9, states: { pending: 4, committed: 3, predicate_failed: 2 }, tasks: [] },
+    nodes: [
+      { nodeId: "win-xinru2", status: "online", capabilities: ["windows"], projects: ["facet"], harness: "doubao-cdp", lastSeenAgoMs: 1200 },
+      { nodeId: "mac-boss", status: "online", capabilities: ["steward-duty"], projects: ["facet"], harness: "doubao-acp", lastSeenAgoMs: 300 },
+      { nodeId: "old-node", status: "stale", capabilities: [], projects: [], harness: null, lastSeenAgoMs: 999999 },
+    ],
+  }));
+  process.exit(0);
+}
 if (args[0] === "fleet" && args[1] === "doctor") {
   record({ kind: "doctor", role, args, store: env.FACET_WORK_STORE_URL ?? null });
   if (env.FAKE_DOCTOR_FAIL === role || env.FAKE_DOCTOR_FAIL === "all") {
@@ -279,6 +306,99 @@ test("unexpected child exit restarts with backoff and surfaces lastExit", async 
   assert.equal(snap.roles.node.lastExit.code, 7);
   assert.equal(snap.state, "running");
   assert.ok(logs.some((line) => line.includes('"event":"role_exited"') && line.includes('"role":"node"')));
+  await runner.stop();
+});
+
+test("fleet status summary projection is bounded and keeps ledger counters", () => {
+  assert.deepEqual(fleetStatusArgs("/x/fleet.json"), ["fleet", "status", "--config", "/x/fleet.json", "--json"]);
+  const summary = summarizeFleetStatus({
+    ok: true,
+    schema: "fleet-status/1",
+    space: "tide",
+    goals: [{ status: "active" }, { status: "active" }, { status: "completed" }],
+    work: { count: 12, states: { pending: 7, committed: 4, predicate_failed: 1 } },
+    nodes: [
+      { nodeId: "win-b", status: "online", harness: "doubao-cdp", projects: ["facet"], capabilities: ["windows"], lastSeenAgoMs: 20 },
+      { nodeId: "win-a", status: "online", harness: "marvis-cdp", projects: ["fd-wire"], capabilities: ["windows"], lastSeenAgoMs: 10 },
+      { nodeId: "stale-1", status: "stale" },
+    ],
+  }, { at: 1700000000000 });
+  assert.equal(summary.schema, "wanxing-fleet-status-summary/1");
+  assert.equal(summary.ok, true);
+  assert.equal(summary.fetchedAt, 1700000000000);
+  assert.deepEqual(summary.goals, { total: 3, byStatus: { active: 2, completed: 1 } });
+  assert.deepEqual(summary.work, { count: 12, states: { pending: 7, committed: 4, predicate_failed: 1 } });
+  assert.equal(summary.nodes.total, 3);
+  assert.equal(summary.nodes.online, 2);
+  assert.equal(summary.nodes.stale, 1);
+  assert.deepEqual(summary.nodes.onlineNodes.map((n) => n.nodeId), ["win-a", "win-b"]);
+  assert.equal(JSON.stringify(summary).includes("tasks"), false);
+
+  const bad = summarizeFleetStatus({ schema: "nope" }, { at: 5 });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, "FLEET_STATUS_INVALID");
+  assert.equal(bad.fetchedAt, 5);
+});
+
+test("controller runner polls facet fleet status into /status without touching the scheduler", async () => {
+  const file = makeConfig("status", { controller: true, node: false });
+  const recordFile = path.join(tmp, "status.log");
+  const env = {
+    ...process.env,
+    WANXING_FACET_CLI: FAKE_CLI,
+    FAKE_FACET_RECORD: recordFile,
+  };
+  const logs = [];
+  const runner = createFleetRunner({
+    configFile: file,
+    env,
+    fleetStatusIntervalMs: 60,
+    fleetStatusInitialDelayMs: 10,
+    fleetStatusTimeoutMs: 2000,
+    log: (line) => logs.push(line),
+    errLog: () => {},
+  });
+  await runner.start();
+  await waitFor(() => {
+    const snap = runner.snapshot();
+    return snap.fleetStatus?.ok === true && snap.fleetStatus.fetchedAt > 0;
+  });
+  const status = runner.snapshot().fleetStatus;
+  assert.equal(status.schema, "wanxing-fleet-status-summary/1");
+  assert.equal(status.space, "tide");
+  assert.equal(status.goals.total, 3);
+  assert.equal(status.goals.byStatus.active, 1);
+  assert.equal(status.work.count, 9);
+  assert.equal(status.work.states.pending, 4);
+  assert.equal(status.nodes.online, 2);
+  assert.equal(status.nodes.stale, 1);
+  assert.equal(status.nodes.onlineNodes[0].nodeId, "mac-boss");
+  assert.ok(logs.some((line) => line.includes('"event":"fleet_status_refreshed"')));
+  const records = readRecords(recordFile);
+  const statusRecord = records.find((r) => r.kind === "status");
+  assert.deepEqual(statusRecord.args, ["fleet", "status", "--config", file, "--json"]);
+  await runner.stop();
+  const countAfterStop = readRecords(recordFile).filter((r) => r.kind === "status").length;
+  await new Promise((resolve) => setTimeout(resolve, 180));
+  assert.equal(readRecords(recordFile).filter((r) => r.kind === "status").length, countAfterStop, "status polling stops with the runner");
+});
+
+test("node-only runner never polls fleet status", async () => {
+  const file = makeConfig("status-node-only", { controller: false, node: true });
+  const recordFile = path.join(tmp, "status-node-only.log");
+  const runner = createFleetRunner({
+    configFile: file,
+    env: { ...process.env, WANXING_FACET_CLI: FAKE_CLI, FAKE_FACET_RECORD: recordFile },
+    fleetStatusIntervalMs: 30,
+    fleetStatusInitialDelayMs: 5,
+    log: () => {},
+    errLog: () => {},
+  });
+  await runner.start();
+  await waitFor(() => runner.snapshot().roles.node.lastTickAt);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(runner.snapshot().fleetStatus, null);
+  assert.equal(readRecords(recordFile).some((r) => r.kind === "status"), false);
   await runner.stop();
 });
 

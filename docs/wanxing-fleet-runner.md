@@ -60,6 +60,7 @@ node services/fleet-runner/index.mjs --config ./node-fleet.json --role node --fa
 | `--status-port` / `WANXING_FLEET_RUNNER_STATUS_PORT` | 默认 `3201`；`0` 为临时端口；`--no-status` 关闭 |
 | `--status-token` / `WANXING_FLEET_RUNNER_STATUS_TOKEN` | `/status` 的 Bearer 凭据；非本机监听时必须设置 |
 | `WANXING_NODE_BIN` | 可选，指定运行 `WANXING_FACET_CLI` 的 node 二进制 |
+| `WANXING_FLEET_RUNNER_FLEET_STATUS_MS` | 可选，controller 角色轮询 `facet fleet status --json` 的间隔（毫秒，默认 `30000`；`0` 关闭）；node-only 节点不轮询 |
 
 子进程继承启动环境，因此数据库连接串等敏感配置仍可放部署 Secret/环境变量（例如 `FACET_WORK_STORE_URL`、`FACET_GOAL_DATABASE_URL`），不需要写入 `fleet.json`；`runner` 的状态快照和日志不会输出环境变量。
 
@@ -103,6 +104,27 @@ node services/fleet-runner/index.mjs --config ./node-fleet.json --role node --fa
 
 `state`：`idle` → `starting` → `running` / `degraded` → `stopping` → `stopped`（预检失败为 `failed`）。角色 `state`：`pending` / `doctor` / `starting` / `running` / `backoff` / `stopping` / `stopped` / `failed`。快照只包含配置路径、节点/空间名与进程观测值，不包含连接串、环境变量或状态 token。
 
+controller 角色还会周期性只读调用 `facet fleet status --config <file> --json`（子进程，不 import FACET 源码），把 `fleet-status/1` 投影为受控大小的 `fleetStatus` 摘要写入 `/status`，供控制台展示 Goal / Work 账本与跨机器节点情况（`fleet-status/1` 里最多 50 条的任务样本不会进入 runner 快照）：
+
+```json
+"fleetStatus": {
+  "schema": "wanxing-fleet-status-summary/1",
+  "ok": true,
+  "fetchedAt": 1798557000000,
+  "space": "tide",
+  "goals": { "total": 2, "byStatus": { "active": 1, "completed": 1 } },
+  "work": { "count": 458, "states": { "pending": 393, "committed": 38, "predicate_failed": 23 } },
+  "nodes": {
+    "total": 6, "online": 4, "stale": 2,
+    "onlineNodes": [
+      { "nodeId": "win-xinru2", "harness": "doubao-cdp", "projects": ["facet"], "capabilities": ["windows", "doubao-cdp"], "lastSeenAgoMs": 1200 }
+    ]
+  }
+}
+```
+
+若控制器环境缺少数据库/CLI 配置，摘要为 `{ "schema": "wanxing-fleet-status-summary/1", "ok": false, "error": { "code", "message" } }`，不影响 runner 角色进程本身；摘要只做投影，不参与任何调度决策。
+
 ## 5. 接入万星控制台与 facade
 
 facade 通过环境变量发现 Fleet Runner（静态配置，不在 facade 持久化 runner 状态）：
@@ -121,7 +143,7 @@ WANXING_FLEET_RUNNER_ADMINS="ops@example.com"
 facade 新增只读接口：
 
 - `GET /api/wanxing/v1/console/fleet-runners` — 需服务凭据或允许列表内的 Logto 身份；并发探测每个 runner 的 `/status`，返回 `wanxing-fleet-runners/1`（`runners[]` 包含 `reachable`、`httpStatus`、`status`、`error`、`checkedAt`，不会返回 `token`）。坏配置项写入 `configErrors[]`，不影响其他 runner。
-- 控制台「调度器」页签（`#/console/runners`）每 30s 拉取一次该接口，展示 runner/角色状态、pid、重启次数与最近 FACET tick。
+- 控制台「调度器」页签（`#/console/runners`）每 30s 拉取一次该接口，顶部展示来自 controller `fleetStatus` 的「调度账本总览」（活跃目标、在线节点、Work 待处理/已提交与状态分布、在线节点 harness/项目），下方展示 runner/角色状态、pid、重启次数与最近 FACET tick。
 
 ## 6. 容器化部署
 
@@ -185,7 +207,7 @@ gh run list --repo FindDataTechnology/fd-wanxing --workflow images.yml --limit 3
 node --test scripts/test-fleet-runner.mjs
 ```
 
-测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`--check` 命令行；Windows 入口守卫（`pathToFileURL` 路径匹配）；facade 状态探测、坏配置容错、token 不泄漏。
+测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`fleetStatus` 摘要投影与 controller 定时轮询（node-only 不轮询、停止后不再轮询）；`--check` 命令行；Windows 入口守卫（`pathToFileURL` 路径匹配）；facade 状态探测、坏配置容错、token 不泄漏。
 
 2026-12-30 生产验证记录：
 
