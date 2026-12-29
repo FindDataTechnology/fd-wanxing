@@ -109,12 +109,14 @@ facade 通过环境变量发现 Fleet Runner（静态配置，不在 facade 持�
 
 ```bash
 WANXING_FLEET_RUNNERS='[
-  {"id":"cloud-controller-1","label":"云控制面 1","role":"controller","statusUrl":"http://fleet-runner-controller.fd-prod:3201","token":"<status-token>"},
-  {"id":"cloud-node-1","label":"云节点 1","role":"node","node":"cloud-node-1","statusUrl":"http://fleet-runner-node-1.fd-prod:3201","token":"<status-token>"}
+  {"id":"cloud-controller-1","label":"云控制面 1","role":"controller","statusUrl":"http://fleet-runner-controller.fd-prod:3201","tokenEnv":"FLEET_RUNNER_STATUS_TOKEN"},
+  {"id":"cloud-node-1","label":"云节点 1","role":"node","node":"cloud-node-1","statusUrl":"http://fleet-runner-node-1.fd-prod:3201","tokenEnv":"CLOUD_NODE_1_RUNNER_STATUS_TOKEN"}
 ]'
 # 可选：允许哪些 Logto 控制台邮箱查看该面板；服务凭据（ops token）不受此限制
 WANXING_FLEET_RUNNER_ADMINS="ops@example.com"
 ```
+
+每项可写内联 `token`，或写 `tokenEnv` 指向一个环境变量名（K8s 用 `secretKeyRef` 注入该变量，清单里不出现明文凭据；`tokenEnv` 指向空值时该行记为配置错误而不是静默匿名探测）。
 
 facade 新增只读接口：
 

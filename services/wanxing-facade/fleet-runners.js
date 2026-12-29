@@ -81,13 +81,27 @@ export function parseFleetRunnerProfiles(env = process.env) {
       return;
     }
     seen.add(id);
+    // Either an inline `token` (e.g. local/dev) or `tokenEnv` naming an env
+    // var holding the bearer token (GitOps manifests use secretKeyRef so no
+    // credential is committed). An explicit tokenEnv that resolves to an empty
+    // value is a config error rather than a silent unauthenticated probe.
+    let token = typeof item.token === "string" && item.token ? item.token : null;
+    const tokenEnv = typeof item.tokenEnv === "string" && item.tokenEnv.trim() ? item.tokenEnv.trim() : null;
+    if (!token && tokenEnv) {
+      const resolved = typeof env?.[tokenEnv] === "string" ? env[tokenEnv].trim() : "";
+      if (!resolved) {
+        errors.push(profileError("FLEET_RUNNERS_CONFIG_INVALID", `runner ${id}: tokenEnv ${tokenEnv} is empty`, { index, id }));
+        return;
+      }
+      token = resolved;
+    }
     profiles.push({
       id,
       label: String(item.label ?? "").trim() || id,
       role,
       node: String(item.node ?? "").trim() || null,
       statusUrl: urlInfo.url,
-      token: typeof item.token === "string" && item.token ? item.token : null,
+      token,
     });
   });
   return { profiles, errors };

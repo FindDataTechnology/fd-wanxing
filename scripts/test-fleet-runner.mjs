@@ -317,6 +317,17 @@ test("facade fleet-runners face parses profiles, probes live status, hides token
   });
   assert.equal(dup.profiles.length, 1);
   assert.equal(dup.errors.length, 2);
+  const tokenEnvParsed = parseFleetRunnerProfiles({
+    WANXING_FLEET_RUNNERS: JSON.stringify([
+      { id: "env-ok", statusUrl: "http://127.0.0.1:9/", tokenEnv: "RUNNER_TOKEN_A" },
+      { id: "env-empty", statusUrl: "http://127.0.0.1:9/", tokenEnv: "MISSING_TOKEN" },
+    ]),
+    RUNNER_TOKEN_A: "token-from-env",
+  });
+  assert.equal(tokenEnvParsed.profiles.length, 1);
+  assert.equal(tokenEnvParsed.profiles[0].token, "token-from-env");
+  assert.equal(tokenEnvParsed.errors.length, 1);
+  assert.match(tokenEnvParsed.errors[0].message, /MISSING_TOKEN/);
 
   // Live stub runner status endpoint requiring the profile token.
   const stub = http.createServer((req, res) => {
@@ -345,8 +356,9 @@ test("facade fleet-runners face parses profiles, probes live status, hides token
   await new Promise((resolve) => closed.close(resolve));
 
   const env = {
+    RUNNER_STATUS_TOKEN: "secret-runner-token",
     WANXING_FLEET_RUNNERS: JSON.stringify([
-      { id: "runner-ok", label: "Runner One", role: "controller", statusUrl: `http://127.0.0.1:${stubPort}`, token: "secret-runner-token" },
+      { id: "runner-ok", label: "Runner One", role: "controller", statusUrl: `http://127.0.0.1:${stubPort}`, tokenEnv: "RUNNER_STATUS_TOKEN" },
       { id: "runner-down", statusUrl: `http://127.0.0.1:${closedPort}` },
       { id: "bad-url", statusUrl: "not-a-url" },
     ]),
