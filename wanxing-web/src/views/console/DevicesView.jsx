@@ -104,7 +104,7 @@ export function DevicesView() {
         <div className="text-sm text-slate-400 py-8 text-center">读取中…</div>
       ) : devices.length === 0 ? (
         <div className="text-sm text-slate-400 py-8 text-center rounded-lg border border-dashed border-slate-300 dark:border-slate-700" data-testid="devices-empty">
-          尚无配对的桌面机位——生成配对码，在桌面 app 的萬星舰队设置里输入即可连接。
+          尚无配对的桌面机位——生成配对码，在桌面 app 的万星舰队设置里输入即可连接。
         </div>
       ) : (
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-200 dark:divide-slate-800" data-testid="devices-list">

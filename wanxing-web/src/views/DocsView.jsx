@@ -27,7 +27,7 @@ export function DocsView() {
       <section>
         <h1 className="text-xl font-semibold mb-2">对接一页纸</h1>
         <p className="text-slate-600 dark:text-slate-400">
-          以外部账号调用萬星 Agent 服务：A2A 原生（JSON-RPC 2.0 over HTTP），
+          以外部账号调用万星 Agent 服务：A2A 原生（JSON-RPC 2.0 over HTTP），
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/send</code>同步 /
           <code className="mx-1 px-1 rounded bg-slate-100 dark:bg-slate-800">message/stream</code>SSE。
           鉴权用你在计费面板自铸的调用键（Bearer），按分钟计费、分钟向上取整

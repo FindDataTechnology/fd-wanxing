@@ -2,7 +2,7 @@
 // router dependency: the face is four pages, not an app tree. The intro is
 // the default landing (`#/`); the catalog lives at `#/catalog`.
 // 页脚分域（add-console-session-continuity，grill Q1=1b）：三个内容视图渲染
-// 家族页脚（品牌区 + 联系 + 五线阶梯 + 入口 + 使命句 + 两条备案，见
+// 家族页脚（品牌区 + 联系 + 平台体系阶梯 + 入口 + 使命句 + 两条备案，见
 // upgrade-wanxing-footer）；控制台是工具面，只渲染一行合规条（© + 双备案）。
 // 导航随登录态切换（Q2=3a/Q11）：未登录 =「登录」直发 PKCE；已登录 =
 // 「控制台」+ 邮箱·退出 chip。联系与备案是事实常量，站点无 i18n。
@@ -50,6 +50,7 @@ const MPS_FILING = {
   href: "https://beian.mps.gov.cn/#/query/webSearch?code=44030002016558",
 };
 const LINE_PAGE = "https://www.finddatatech.cloud/zh/products/constellation/";
+const SOLUTIONS_PAGE = "https://www.finddatatech.cloud/zh/domains/";
 const ENTRIES = [
   { label: "介绍", href: "#/" },
   { label: "目录", href: "#/catalog" },
@@ -64,7 +65,7 @@ function ComplianceLine() {
   return (
     <footer data-testid="wanxing-compliance-line" className="border-t border-slate-200 dark:border-slate-800">
       <div className="max-w-5xl mx-auto px-4 py-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
-        <span>© 2026 寻数（FindData）· 萬星 Constellation</span>
+        <span>© 2026 寻数（FindData）· 万星 Constellation</span>
         <a className="hover:text-slate-900 dark:hover:text-slate-100" href={ICP_FILING.href} target="_blank" rel="noopener noreferrer">
           {ICP_FILING.label}
         </a>
@@ -83,11 +84,11 @@ function FamilyFooter() {
         <div className="grid gap-8 md:grid-cols-3">
           <div>
             <div className="flex items-center gap-2.5">
-              <SiteMark chars="萬星" size="lg" />
-              <span className="text-base font-semibold">萬星</span>
+              <SiteMark chars="万星" size="lg" />
+              <span className="text-base font-semibold">万星 Constellation</span>
             </div>
             <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
-              AI 原生云端基础设施：负责 AI 的线上运行
+              把 Agent 部署到云端、持续运行，并与人和其它 Agent 交互的 Agent 云端平台
             </p>
             <h3 className="mt-6 text-xs font-medium text-slate-500 dark:text-slate-400">联系</h3>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
@@ -101,7 +102,7 @@ function FamilyFooter() {
             </p>
           </div>
           <div>
-            <h3 className="text-xs font-medium text-slate-500 dark:text-slate-400">寻数产品线</h3>
+            <h3 className="text-xs font-medium text-slate-500 dark:text-slate-400">寻数平台体系</h3>
             <div className="mt-2.5">
               <LineLadder />
             </div>
@@ -117,19 +118,24 @@ function FamilyFooter() {
                 </li>
               ))}
               <li>
+                <a className={linkCls} href={SOLUTIONS_PAGE} target="_blank" rel="noopener noreferrer">
+                  官网 · 领域解决方案
+                </a>
+              </li>
+              <li>
                 <a className={linkCls} href={LINE_PAGE} target="_blank" rel="noopener noreferrer">
-                  萬星线页
+                  官网 · 万星 Constellation
                 </a>
               </li>
             </ul>
           </div>
         </div>
         <p className="mt-8 text-sm text-slate-600 dark:text-slate-400">
-          寻数科技聚焦AI时代下的文本和数据处理的基础设施建设，致力于推动信息平权，最终促进社会公平。
+          让个人和组织从现在开始构建自己的多智能体协同体系。
         </p>
         <StatusStrip />
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-200 pt-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-          <span>© 2026 寻数（FindData）· 萬星 Constellation</span>
+          <span>© 2026 寻数（FindData）· 万星 Constellation</span>
           <a className="hover:text-slate-900 dark:hover:text-slate-100" href={ICP_FILING.href} target="_blank" rel="noopener noreferrer">
             {ICP_FILING.label}
           </a>
@@ -182,10 +188,10 @@ export function App() {
       <header className="border-b border-slate-200 dark:border-slate-800">
         <div className="max-w-5xl mx-auto px-4 py-4 flex flex-wrap items-center gap-x-4 gap-y-2">
           <a href="#/" className="flex items-center gap-2.5 text-lg font-semibold tracking-wide">
-            <SiteMark chars="萬" size="md" />
-            萬星
+            <SiteMark chars="万" size="md" />
+            万星
           </a>
-          <span className="text-sm text-slate-500">AI 原生云端基础设施 · 控制台</span>
+          <span className="text-sm text-slate-500">Agent 云端平台 · 部署、运行与交互</span>
           <nav className="ml-auto flex gap-1 items-center">
             {tab("#/", "介绍")}
             {tab("#/catalog", "目录")}

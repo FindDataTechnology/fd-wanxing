@@ -1,7 +1,7 @@
 // 文本方章：站点记号一律用汉字文本渲染，不引入任何图片资源。
 // 放置规则（wanxing-web spec「The site header carries the single-character
-// site mark」）：导航栏用单字（萬），页脚品牌区与阶梯行用双字（萬星）。
-// 印章红与宋体栈与识律 SealMark、谦面 SiteMark 同款，家族记号成套。
+// site mark」）：导航栏用单字（万），页脚品牌区与阶梯行用双字（万星）。
+// 印章红与宋体栈与识律 SealMark、千面 SiteMark 同款，家族记号成套。
 const SEAL_RED = "#A6402F";
 const SEAL_SERIF = "'Noto Serif SC', 'Songti SC', 'SimSun', serif";
 

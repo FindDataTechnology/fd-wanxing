@@ -47,7 +47,7 @@ export function statusReadouts(data) {
 /** One line of readouts, for the footer strip. */
 export function statusLine(data) {
   const rows = statusReadouts(data);
-  if (!rows.length) return "萬星服务运行中";
+  if (!rows.length) return "万星服务运行中";
   return rows.map((r) => (r.label === "近 7 天回合" ? `近 7 天 ${r.value} 回合` : `${r.value} ${r.label}`)).join(" · ");
 }
 

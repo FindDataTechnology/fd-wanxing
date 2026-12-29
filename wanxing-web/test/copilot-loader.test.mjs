@@ -251,7 +251,7 @@ test("2.2 context/intent wire bytes are unchanged since before the ChatKit migra
     resolution: { line: "lex", state: "ready", agent: { slug: "packs-x-lex", name: "Lex" }, theme: {}, anonymous: "open" },
     hooks: {
       WanxingCopilot: {
-        context: () => ({ line: "萬星", page: "#/catalog", intent: "产品介绍" }),
+        context: () => ({ line: "万星", page: "#/catalog", intent: "产品介绍" }),
         identify: () => ({ token: "id-token-1" }),
         intents: { navigate: (arg) => ({ message: "已导航到 " + arg }) },
       },

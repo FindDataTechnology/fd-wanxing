@@ -1,10 +1,10 @@
-# Wanxing (萬星)
+# Constellation (万星)
 
-> **Part of the [Constellation line (寻数·萬星)](https://www.finddatatech.cloud/products/constellation)** — People connected through their agents — resident, reachable, metered services.
+> **One of FindData's three platform pillars — [Constellation](https://www.finddatatech.cloud/products/constellation)** — deploy agents to the cloud, keep them running, and let them interact with people and other agents.
 >
 > [English](README.md) · [简体中文](README.zh-CN.md)
 
-The **standalone Constellation-line product** among FindData's five lines (Yizuo / Lex / Wire / Facet / Constellation): **AI-native cloud infrastructure** — responsible for running AI online (deployment, residency, facade, scheduling, quota, metering, observability) and managing other AI-native infrastructure's online runs in the same plane.
+Constellation (万星) is one of FindData's three platform pillars (Base / FACET / Constellation): an **agent cloud platform** where individuals and organizations deploy their own agents, run them continuously, and connect them with people and other agents. Constellation is also where FindData plans to host large-scale agent operation and interaction, agent-infrastructure deployment, and model training tied to Ability. Constellation Token (万星词元) is a submodule inside Constellation.
 
 2026-10-04 decision: Wanxing **independently phases out** of paas (the repo hosting Yizuo + Facet). Positioning and ladder in [ADR-0001](docs/adr/0001-wanxing-is-an-independent-project.md); rollout plan in the [program doc](docs/program/wanxing-independence.md).
 
@@ -81,6 +81,6 @@ The consumed shape lives in [`contracts/wanxing-public-api.v1.json`](contracts/w
 
 ## Related
 
-- Mother repo: `paas` (Yizuo platform + Facet marketplace; its `gateway/wanxing/` is the platform-domain twin face, with the detach plan in change `unify-wanxing-a2a-face`)
-- Brand and five-line language: `~/finddata/CONTEXT.md`
+- Mother repo: `paas` (壹座 Base + 千面 FACET; its `gateway/wanxing/` is the platform-domain twin face, with the detach plan in change `unify-wanxing-a2a-face`)
+- Brand and platform language: `~/finddata/CONTEXT.md`
 - One-pager (caller side): `docs/wanxing-serving-api.md`

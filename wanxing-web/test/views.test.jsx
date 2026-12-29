@@ -438,7 +438,7 @@ test("详情路由在 focusSlug 白名单里", async () => {
 test("2.4 assistant bubbles render markdown; visitor bubbles stay literal", async () => {
   const history = [
     { role: "user", text: "我说 **不是重点** 看看", at: 1 },
-    { role: "assistant", text: "结论：\n\n- **壹座** 建管\n- 萬星 上线运行", at: 2 },
+    { role: "assistant", text: "结论：\n\n- **壹座** 建管\n- 万星 上线运行", at: 2 },
   ];
   localStorage.setItem("wx-chat-history:demo-agent", JSON.stringify(history));
   location.hash = "#/embed/demo-agent?open=1";
@@ -453,7 +453,7 @@ test("2.4 assistant bubbles render markdown; visitor bubbles stay literal", asyn
   }
 });
 
-// ── unify-outward-conversation-windows 4.1: the 萬星 surfaces render the same
+// ── unify-outward-conversation-windows 4.1: the 万星 surfaces render the same
 // turn/block/status/composer DOM contract as law-bench (published ChatKit),
 // not a local bubble approximation. Static render of a real local history.
 test("4.1 EmbedView DOM matches the shared ChatKit window contract", () => {
@@ -633,20 +633,20 @@ test("5.1 status readouts are derived from the aggregate honestly (catalog size 
   assert.deepEqual(statusReadouts(false), []);
   assert.deepEqual(statusReadouts(null), []);
   assert.deepEqual(statusReadouts({ agents: { value: 19, stale: true } }), []);
-  assert.equal(statusLine(false), "萬星服务运行中");
+  assert.equal(statusLine(false), "万星服务运行中");
 });
 
 test("5.2/5.3/5.4 the landing leads with readouts + agents and renders with no live data", async () => {
   const { IntroView } = await import("../src/views/IntroView.jsx");
   const html = renderOk(<IntroView />, "IntroView");
-  assert.ok(html.includes("AI 原生云端基础设施"), "定位仍在");
+  assert.ok(html.includes("把 Agent 部署到云端，让它们持续运行并彼此交互"), "定位仍在");
   assert.ok(html.includes("对接文档"), "CTA 仍在");
   // Effects do not run under static render: readouts and cards are absent, and
   // that is exactly the degraded shape — no skeleton, no error banner.
   assert.ok(!html.includes("animate-pulse"), "首屏不出现骨架抖动");
   assert.ok(!html.includes('data-testid="landing-agents-down"'), "未失败就不说失败");
   // Pricing/about are below the fold now, not the lede.
-  const readoutsIdx = html.indexOf("AI 原生云端基础设施");
+  const readoutsIdx = html.indexOf("把 Agent 部署到云端，让它们持续运行并彼此交互");
   const pricingIdx = html.indexOf("计费口径");
   assert.ok(pricingIdx > readoutsIdx, "计费口径排在首屏读数之后");
 });

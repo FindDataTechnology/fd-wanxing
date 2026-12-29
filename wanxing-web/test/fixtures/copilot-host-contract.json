@@ -16,7 +16,7 @@
     "wx-copilot-state"
   ],
   "golden": {
-    "context": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-context\",\"context\":{\"line\":\"萬星\",\"page\":\"#/catalog\",\"intent\":\"产品介绍\"}}",
+    "context": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-context\",\"context\":{\"line\":\"万星\",\"page\":\"#/catalog\",\"intent\":\"产品介绍\"}}",
     "intentSuccess": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-intent-result\",\"askId\":\"a1\",\"questionId\":\"intent:navigate:/docs\",\"ok\":true,\"message\":\"已导航到 /docs\"}",
     "intentRefusal": "{\"slug\":\"packs-x-lex\",\"type\":\"wx-copilot-intent-result\",\"askId\":\"a2\",\"questionId\":\"intent:navigate:/docs\",\"ok\":false,\"message\":\"当前页面不支持该动作\"}"
   }
