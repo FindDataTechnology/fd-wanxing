@@ -24,6 +24,7 @@ import { createFleetReporter } from "./fleet-report.js";
 import { fetchWithTimeout, timeoutFromEnv, OUTBOUND_TIMEOUT_DEFAULTS } from "./lib/fetchWithTimeout.js";
 import { registerConsoleRoutes } from "./console.js";
 import { createDeviceFace } from "./devices.js";
+import { createFleetRunnersFace } from "./fleet-runners.js";
 import { createMailboxFace, newTaskId } from "./mailbox.js";
 import { createWorkspaceSeam } from "./workspace.js";
 import { createMissionsFace } from "./missions.js";
@@ -317,6 +318,32 @@ export function registerWanxingRoutes(app, {
     log: (m) => console.log(`[wanxing:devices] ${m}`),
   });
   deviceFace.register(app);
+
+  // ── Fleet runners status face (Wanxing fleet runner) ──────────────────────
+  // Ops-managed discovery for cloud/local `wanxing-fleet-runner` processes.
+  // Profiles come from WANXING_FLEET_RUNNERS; this face only probes their
+  // /status endpoints. Service credential (ops) always passes; Logto console
+  // identities need to be listed in WANXING_FLEET_RUNNER_ADMINS so a
+  // multi-tenant deployer never sees another customer's runner topology.
+  const fleetRunnerGate = async (req, res) => {
+    if (!(await deviceGate(req, res))) return false;
+    if (!req.consoleIdentity) return true;
+    const admins = String(env.WANXING_FLEET_RUNNER_ADMINS || "")
+      .split(",")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    const email = String(req.consoleIdentity.email || "").toLowerCase();
+    if (admins.includes(email)) return true;
+    res.status(403).json({ error: "fleet runners are ops-managed; add this email to WANXING_FLEET_RUNNER_ADMINS to view them" });
+    return false;
+  };
+  const fleetRunnersFace = createFleetRunnersFace({
+    env,
+    gate: fleetRunnerGate,
+    fetchImpl,
+    log: (m) => console.log(`[wanxing:fleet-runners] ${m}`),
+  });
+  fleetRunnersFace.register(app);
 
   // ── Desktop seat mailbox (add-desktop-fleet-runner ④) ─────────────────────
   // Same per-seat credential the telemetry forward checks (the wxdesk- token

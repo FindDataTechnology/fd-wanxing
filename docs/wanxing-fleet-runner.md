@@ -1,0 +1,155 @@
+# 万星 Fleet Runner：在万星托管 FACET Fleet 控制面 / 工作节点
+
+> 定位：万星（Constellation）负责云端部署、进程生命周期、日志与状态可见面；FACET 仍是唯一调度内核（Goal Loop、Work 账本、租约、交付与验证闸门）。
+> 代码：`services/fleet-runner/`（进程监管 + 状态 HTTP）、`services/wanxing-facade/fleet-runners.js`（控制台只读状态面）、`wanxing-web` 的「调度器」页签。
+
+## 1. 架构与边界
+
+```
+Wanxing Console / K8s probes
+        │  GET /api/wanxing/v1/console/fleet-runners
+        ▼
+wanxing-facade  ──probe /status──▶  wanxing-fleet-runner (cloud/local)
+                                         │ spawn + supervise
+                                         ├─ facet fleet doctor --role controller
+                                         ├─ facet fleet up --config fleet.json
+                                         ├─ facet fleet doctor --role node
+                                         └─ facet fleet node up --config fleet.json
+                                                   │
+                                                   ▼
+                                      FACET Goal Loop / Work ledger
+                                      (single kernel — not reimplemented)
+```
+
+- **不复制状态机**：`fleet-runner` 不解析 goal/round/work 状态，不直接读写业务表；调度与状态迁移全部由 FACET CLI 里的 `fleet up` / `fleet node up` 及其背后的 Goal Loop / Work 内核完成。
+- **不 import FACET 源码**：遵守万星对兄弟线的借用契约，FACET 以子进程运行（`WANXING_FACET_CLI` 指向打包后的 `facet.js`，或 `WANXING_FACET_BIN` / `facet` 可执行文件）。
+- **Wanxing 只做外壳**：读 `facet-fleet/1` 配置确定要跑哪些角色 → 运行 `facet fleet doctor` 预检 → 按角色拉起并监管子进程 → 转发日志 → 暴露 `/healthz`、`/status` → 控制台只读展示。
+
+## 2. 快速开始（单机 / 云 Runner）
+
+前置：Node 22+；可用 `facet` CLI（含 `fleet` 子命令）；已填好的 `facet-fleet/1` 配置（`facet fleet init --file fleet.json` 生成模板）。
+
+```bash
+# 1) 配置体检（只跑 doctor，不启动常驻进程；不健康退出码 1）
+node services/fleet-runner/index.mjs \
+  --config ./fleet.json --role all --check \
+  --facet-cli /path/to/facet.js
+
+# 2) 启动：一份配置同时含 controller 与 node 时，默认两个角色都拉起
+node services/fleet-runner/index.mjs \
+  --config ./fleet.json --role all \
+  --facet-cli /path/to/facet.js \
+  --status-port 3201 --status-token "$FLEET_RUNNER_STATUS_TOKEN"
+
+# 3) 也可以只跑单个角色（一份配置拆到多台主机）
+node services/fleet-runner/index.mjs --config ./controller-fleet.json --role controller --facet-cli /path/to/facet.js
+node services/fleet-runner/index.mjs --config ./node-fleet.json --role node --facet-cli /path/to/facet.js
+```
+
+参数与环境变量：
+
+| 项 | 说明 |
+|---|---|
+| `--config <path>` | `facet-fleet/1` 配置；默认回退 `WANXING_FLEET_CONFIG` → `FACET_FLEET_CONFIG` → `~/.facet/fleet.json` |
+| `--role controller\|node\|all` | 默认 `all`（按配置里存在的段选择） |
+| `--facet-cli <file>` / `WANXING_FACET_CLI` | 运行打包后的 `facet.js`（使用当前 Node）；优先于 `--facet-bin` |
+| `--facet-bin <cmd>` / `WANXING_FACET_BIN` | 运行 `facet` 可执行文件；默认 `facet`（PATH） |
+| `--skip-doctor` | 跳过启动前 `facet fleet doctor`（不建议，仅排障） |
+| `--check` | 只跑 doctor 并输出 `wanxing-fleet-runner-check/1` JSON |
+| `--status-host` / `WANXING_FLEET_RUNNER_STATUS_HOST` | 状态服务监听地址，默认 `127.0.0.1`；容器内探针场景设 `0.0.0.0` |
+| `--status-port` / `WANXING_FLEET_RUNNER_STATUS_PORT` | 默认 `3201`；`0` 为临时端口；`--no-status` 关闭 |
+| `--status-token` / `WANXING_FLEET_RUNNER_STATUS_TOKEN` | `/status` 的 Bearer 凭据；非本机监听时必须设置 |
+| `WANXING_NODE_BIN` | 可选，指定运行 `WANXING_FACET_CLI` 的 node 二进制 |
+
+子进程继承启动环境，因此数据库连接串等敏感配置仍可放部署 Secret/环境变量（例如 `FACET_WORK_STORE_URL`、`FACET_GOAL_DATABASE_URL`），不需要写入 `fleet.json`；`runner` 的状态快照和日志不会输出环境变量。
+
+## 3. 生命周期行为
+
+- **启动预检**：默认对每个选中角色执行 `facet fleet doctor --config <file> --role <role>`；任一失败即整体 `failed`，不会拉起任何常驻子进程。
+- **角色拉起**：`controller` → `facet fleet up --config <file>`；`node` → `facet fleet node up --config <file>`。
+- **重启策略**：子进程意外退出后按指数退避重启（默认 1s 起、上限 30s；连续稳定运行 ≥60s 后失败计数重置）；显式停止（SIGTERM/SIGINT）不重启。
+- **优雅停止**：向所有子进程发 SIGTERM，等待 `stopGraceMs`（默认 5s）后 SIGKILL；随后关闭状态 HTTP 服务。
+- **日志**：FACET 子进程的 stdout/stderr 原样转发（`fleet_controller_tick` / `tick` JSON 行不改写）；runner 自身生命周期事件为 `wanxing-fleet-runner/1` JSON 行（`runner_starting` / `role_started` / `role_exited` / `runner_stopping` / `runner_stopped` / `runner_failed`）。
+
+## 4. 状态接口与 schema
+
+启动状态服务后：
+
+- `GET /healthz`（无需 token）：所有选中角色均 `running` 且 runner 状态为 `running` 时 200，否则 503。
+- `GET /status`（配置了 token 时需 `Authorization: Bearer <token>`）：返回快照 `wanxing-fleet-runner/1`：
+
+```json
+{
+  "schema": "wanxing-fleet-runner/1",
+  "service": "wanxing-fleet-runner",
+  "state": "running",
+  "configFile": "/etc/wanxing/fleet.json",
+  "node": "cloud-runner-1",
+  "space": "tide",
+  "roles": {
+    "controller": {
+      "role": "controller", "state": "running", "pid": 123,
+      "restarts": 0, "lastTickAt": 1798557000000,
+      "lastTick": { "kind": "controller", "cycle": 12, "activeGoals": 2, "driven": 2, "errors": 0 }
+    },
+    "node": {
+      "role": "node", "state": "running", "pid": 124,
+      "restarts": 0, "lastTickAt": 1798557001000,
+      "lastTick": { "kind": "node", "node": "cloud-runner-1", "ok": true, "trigger": "interval" }
+    }
+  }
+}
+```
+
+`state`：`idle` → `starting` → `running` / `degraded` → `stopping` → `stopped`（预检失败为 `failed`）。角色 `state`：`pending` / `doctor` / `starting` / `running` / `backoff` / `stopping` / `stopped` / `failed`。快照只包含配置路径、节点/空间名与进程观测值，不包含连接串、环境变量或状态 token。
+
+## 5. 接入万星控制台与 facade
+
+facade 通过环境变量发现 Fleet Runner（静态配置，不在 facade 持久化 runner 状态）：
+
+```bash
+WANXING_FLEET_RUNNERS='[
+  {"id":"cloud-controller-1","label":"云控制面 1","role":"controller","statusUrl":"http://fleet-runner-controller.fd-prod:3201","token":"<status-token>"},
+  {"id":"cloud-node-1","label":"云节点 1","role":"node","node":"cloud-node-1","statusUrl":"http://fleet-runner-node-1.fd-prod:3201","token":"<status-token>"}
+]'
+# 可选：允许哪些 Logto 控制台邮箱查看该面板；服务凭据（ops token）不受此限制
+WANXING_FLEET_RUNNER_ADMINS="ops@example.com"
+```
+
+facade 新增只读接口：
+
+- `GET /api/wanxing/v1/console/fleet-runners` — 需服务凭据或允许列表内的 Logto 身份；并发探测每个 runner 的 `/status`，返回 `wanxing-fleet-runners/1`（`runners[]` 包含 `reachable`、`httpStatus`、`status`、`error`、`checkedAt`，不会返回 `token`）。坏配置项写入 `configErrors[]`，不影响其他 runner。
+- 控制台「调度器」页签（`#/console/runners`）每 30s 拉取一次该接口，展示 runner/角色状态、pid、重启次数与最近 FACET tick。
+
+## 6. 容器化部署
+
+`Dockerfile` 新增 `SERVICE=fleet-runner`：
+
+```bash
+# 如果镜像内已发布带 fleet 的 FACET CLI（>= 0.5.6）：
+docker build -f Dockerfile \
+  --build-arg SERVICE=fleet-runner \
+  --build-arg FACET_CLI_VERSION=0.5.6 \
+  -t wanxing-fleet-runner .
+
+# 或把 FACET CLI 作为只读卷挂入，设置 WANXING_FACET_CLI=/opt/facet/cli/dist/facet.js
+docker run --rm \
+  -v /host/fleet.json:/config/fleet.json:ro \
+  -v /host/facet-cli:/opt/facet:ro \
+  -e WANXING_FLEET_CONFIG=/config/fleet.json \
+  -e WANXING_FACET_CLI=/opt/facet/cli/dist/facet.js \
+  -e FACET_WORK_STORE_URL -e FACET_GOAL_DATABASE_URL \
+  -e WANXING_FLEET_RUNNER_STATUS_HOST=0.0.0.0 \
+  -e WANXING_FLEET_RUNNER_STATUS_TOKEN \
+  -p 3201:3201 wanxing-fleet-runner
+```
+
+`FACET_CLI_VERSION` 为空（默认）时不安装额外包，不影响原有 facade/observer 镜像构建。CADvisor/K8s 可直接用 `/healthz` 做 liveness/readiness 探针；`/status` 通过 token 供 facade 读取。
+
+## 7. 验证
+
+```bash
+node --test scripts/test-fleet-runner.mjs
+```
+
+测试覆盖：配置启动计划/角色选择/CLI 路径解析；doctor 失败即失败且不启动角色；controller+node 同进程监管与参数/环境透传；子进程 stdout tick 捕获；`/healthz`、`/status` 鉴权与健康判定；异常退出指数退避重启；显式停止后不再重启；`--check` 命令行；facade 状态探测、坏配置容错、token 不泄漏。
