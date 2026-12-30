@@ -33,6 +33,7 @@ export function createCallbackDispatcher({
   fetchImpl = fetch,
   log = null,
   auditFile = null,
+  exposeAudit = false,
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
   now = () => Date.now(),
   timeoutMs = 10_000,
@@ -132,6 +133,9 @@ export function createCallbackDispatcher({
   }
 
   // auditForTest: rotation is time-driven, so tests need a direct handle on
-  // the day-file writer (NODE_ENV=test only — not a product surface).
-  return { dispatch, signCallback, ...(process.env.NODE_ENV === "test" ? { auditForTest: audit } : {}) };
+  // the day-file writer. Exposed for NODE_ENV=test, or explicitly per
+  // dispatcher (`exposeAudit`) — a test that ran with NODE_ENV unset used to
+  // get `undefined` here and, with `disp.auditForTest?.()`, asserted on files
+  // nobody wrote (a vacuous green). Not a product surface either way.
+  return { dispatch, signCallback, ...(exposeAudit || process.env.NODE_ENV === "test" ? { auditForTest: audit } : {}) };
 }

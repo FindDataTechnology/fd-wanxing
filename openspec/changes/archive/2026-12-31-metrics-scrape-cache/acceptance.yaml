@@ -1,0 +1,7 @@
+# us-wxr-metrics-scrape-cache 故事场景证据声明（story-evidence-binding 格式）。
+scenarios:
+  - story: us-wxr-metrics-scrape-cache
+    scenario: A1
+    kind: command-succeeds
+    target: node scripts/test-wanxing-runtime-stories.mjs --story us-wxr-metrics-scrape-cache --scenario A1
+    expect: "pass"

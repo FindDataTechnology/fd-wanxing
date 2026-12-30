@@ -130,6 +130,12 @@ export function createObserver({
   // Runtime plane v9: outbound alert webhook scan + delivery timeout.
   alertWebhookIntervalMs = 60_000,
   alertWebhookTimeoutMs = 5000,
+  // Metrics scrape cache (us-wxd-metrics-cache): a scrape used to run the
+  // readiness probe plus three store reads every time, so a 15s Prometheus
+  // interval multiplied into constant PG load. Short TTL + single flight keeps
+  // the numbers fresh while collapsing concurrent scrapes into one read; 0
+  // disables the cache (tests that need per-scrape reads set it).
+  metricsCacheMs = Number(process.env.WANXING_METRICS_CACHE_MS ?? 1000),
 }) {
   const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -2317,12 +2323,49 @@ export function createObserver({
     res.status(r.ok ? 200 : 503).json({ ok: r.ok, checks: r.checks, reasons: r.reasons, checked_at: now() });
   });
 
+  const METRICS_CACHE_MS =
+    Number.isFinite(Number(metricsCacheMs)) && Number(metricsCacheMs) >= 0 ? Math.floor(Number(metricsCacheMs)) : 1000;
+  let metricsCache = null; // { at, body }
+  let metricsInflight = null;
+
   app.get("/metrics", async (_req, res) => {
     const t = now();
-    const ready = await readinessProbe();
-    const body = renderPrometheus(collectObserverMetrics(t, ready.ok));
     res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-    res.status(200).send(body);
+    if (METRICS_CACHE_MS > 0) {
+      res.set("X-Wanxing-Metrics-Cache-Ms", String(METRICS_CACHE_MS));
+      if (metricsCache && t - metricsCache.at < METRICS_CACHE_MS) {
+        // Hit: same body as the scrape that produced it, with its age declared
+        // so a scraper can still tell staleness from freshness.
+        res.set("X-Wanxing-Metrics-Cache", "hit");
+        res.set("X-Wanxing-Metrics-Age-Ms", String(t - metricsCache.at));
+        return res.status(200).send(metricsCache.body);
+      }
+      res.set("X-Wanxing-Metrics-Cache", "miss");
+      // Single flight: scrapes landing together share one dependency read
+      // instead of each probing /readyz-style dependencies and store reads.
+      if (metricsInflight) {
+        const shared = metricsInflight;
+        const body = await shared.body;
+        res.set("X-Wanxing-Metrics-Coalesced", "1");
+        return res.status(200).send(body);
+      }
+      const deferred = {};
+      deferred.body = (async () => {
+        const ready = await readinessProbe();
+        return renderPrometheus(collectObserverMetrics(now(), ready.ok));
+      })().then((body) => {
+        metricsCache = { at: now(), body };
+        return body;
+      }).finally(() => {
+        if (metricsInflight === deferred) metricsInflight = null;
+      });
+      metricsInflight = deferred;
+      const body = await deferred.body;
+      return res.status(200).send(body);
+    }
+    // Cache disabled: every scrape reads through (legacy behaviour).
+    const ready = await readinessProbe();
+    return res.status(200).send(renderPrometheus(collectObserverMetrics(t, ready.ok)));
   });
 
   return {

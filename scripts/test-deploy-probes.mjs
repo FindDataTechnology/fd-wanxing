@@ -572,3 +572,148 @@ test("renderPrometheus: one HELP/TYPE per metric, labels escaped, non-finite val
   assert.ok(!text.includes("demo_omitted"));
   assert.ok(text.endsWith("\n"));
 });
+// ── A3: /metrics scrape cache (short TTL + single flight) ────────────────────
+
+test("A3 observer /metrics: short-TTL cache serves repeat scrapes, coalesces concurrent ones, and refreshes on expiry", async () => {
+  const base = 1_800_200_000_000;
+  const clock = makeClock(base);
+  const dataRoot = path.join(tmp, `obs-metrics-cache-${rand()}`);
+  const rawStore = createEventStore({ file: path.join(dataRoot, "events.db") });
+  let coldWakeReads = 0;
+  // Count how many times one scrape's store read actually runs: the cache is
+  // supposed to collapse scrapes onto it, so the count IS the assertion.
+  const countingStore = new Proxy(rawStore, {
+    get(target, prop) {
+      if (prop === "rollupColdWakesTotal") {
+        return () => {
+          coldWakeReads += 1;
+          return target.rollupColdWakesTotal();
+        };
+      }
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const h = await observerHarness({ clock, dataRoot, extra: { eventStore: countingStore } });
+  try {
+    const first = await fetch(`${h.base}/metrics`);
+    const firstBody = await first.text();
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("x-wanxing-metrics-cache"), "miss");
+    assert.match(firstBody, /wanxing_observer_ready 1/, "a healthy observer reports ready=1");
+    assert.equal(coldWakeReads, 1, "the first scrape reads through");
+
+    // Same clock: a scraper retrying immediately gets the cached body, not a
+    // second dependency probe + store read.
+    const second = await fetch(`${h.base}/metrics`);
+    const secondBody = await second.text();
+    assert.equal(second.headers.get("x-wanxing-metrics-cache"), "hit");
+    assert.equal(second.headers.get("x-wanxing-metrics-age-ms"), "0");
+    assert.equal(secondBody, firstBody, "a cache hit returns the identical body");
+    assert.equal(coldWakeReads, 1, "a cache hit does not touch the store");
+
+    // Expiry: past the TTL the scrape recomputes and sees new data. A lease
+    // taken inside the window must show up in the refreshed body.
+    clock.advance(2_000);
+    const dec = await fetch(`${h.base}/api/fleet/v1/workloads`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({
+        id: "wx-cache", kind: "agent-service", display_name: "Cache Demo", owner: "platform",
+        tenant: "tenant-a", entry_url: "http://127.0.0.1:1/",
+        requirements: { health_url: "/health", timeout_ms: 5000, concurrency: 2, replicas: 1 },
+      }),
+    });
+    assert.equal(dec.status, 201);
+    const lease = await fetch(`${h.base}/api/fleet/v1/leases`, {
+      method: "POST",
+      headers: auth,
+      body: JSON.stringify({ workload_id: "wx-cache", tenant: "tenant-a", holder: "runner-cache", ttl_ms: 120_000 }),
+    });
+    assert.equal(lease.status, 201);
+    const third = await fetch(`${h.base}/metrics`);
+    const thirdBody = await third.text();
+    assert.equal(third.headers.get("x-wanxing-metrics-cache"), "miss", "past the TTL the scrape reads through again");
+    assert.equal(coldWakeReads, 2);
+    assert.match(thirdBody, /wanxing_active_leases 1/, "the refreshed body carries the lease taken inside the window");
+
+    // A burst inside one fence: every answer is the one cached body and the
+    // store is read once, no matter how many scrapes land.
+    clock.advance(5_000);
+    const before = coldWakeReads;
+    const burst = await Promise.all(Array.from({ length: 5 }, () => fetch(`${h.base}/metrics`)));
+    const bodies = await Promise.all(burst.map((r) => r.text()));
+    assert.ok(burst.every((r) => r.status === 200));
+    assert.ok(new Set(bodies).size === 1, "a burst returns one identical body");
+    assert.equal(coldWakeReads - before, 1, `five scrapes in one fence ran one store read (ran ${coldWakeReads - before})`);
+  } finally {
+    await h.close();
+  }
+
+  // Single flight proper: a scrape whose dependency probe is slow (a registry
+  // upstream that takes 60ms) is still in flight when the next scrapes arrive,
+  // so they ride the same read instead of starting their own.
+  const clock3 = makeClock(base);
+  const dataRoot3 = path.join(tmp, `obs-metrics-coalesce-${rand()}`);
+  const rawStore3 = createEventStore({ file: path.join(dataRoot3, "events.db") });
+  let reads3 = 0;
+  const counting3 = new Proxy(rawStore3, {
+    get(target, prop) {
+      if (prop === "rollupColdWakesTotal") {
+        return () => {
+          reads3 += 1;
+          return target.rollupColdWakesTotal();
+        };
+      }
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const slowFetch = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return { ok: true, status: 200 };
+  };
+  const h3 = await observerHarness({
+    clock: clock3,
+    dataRoot: dataRoot3,
+    extra: { eventStore: counting3, registryUrl: "http://registry.test", fetchImpl: slowFetch },
+  });
+  try {
+    const burst3 = await Promise.all(Array.from({ length: 4 }, () => fetch(`${h3.base}/metrics`)));
+    const bodies3 = await Promise.all(burst3.map((r) => r.text()));
+    assert.ok(burst3.every((r) => r.status === 200));
+    assert.ok(new Set(bodies3).size === 1, "coalesced scrapes share one body");
+    const coalesced = burst3.filter((r) => r.headers.get("x-wanxing-metrics-coalesced") === "1").length;
+    assert.ok(coalesced >= 1, `at least one scrape rode the in-flight read (saw ${coalesced})`);
+    assert.equal(reads3, 1, `one in-flight read served the whole burst (ran ${reads3})`);
+  } finally {
+    await h3.close();
+  }
+
+  // Cache disabled (metricsCacheMs: 0): every scrape reads through, which is the
+  // behaviour tests and debugging rely on.
+  const clock2 = makeClock(base);
+  const dataRoot2 = path.join(tmp, `obs-metrics-nocache-${rand()}`);
+  const rawStore2 = createEventStore({ file: path.join(dataRoot2, "events.db") });
+  let reads2 = 0;
+  const counting2 = new Proxy(rawStore2, {
+    get(target, prop) {
+      if (prop === "rollupColdWakesTotal") {
+        return () => {
+          reads2 += 1;
+          return target.rollupColdWakesTotal();
+        };
+      }
+      const v = target[prop];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+  const h2 = await observerHarness({ clock: clock2, dataRoot: dataRoot2, extra: { eventStore: counting2, metricsCacheMs: 0 } });
+  try {
+    await (await fetch(`${h2.base}/metrics`)).text();
+    await (await fetch(`${h2.base}/metrics`)).text();
+    assert.equal(reads2, 2, "with the cache disabled every scrape reads through");
+  } finally {
+    await h2.close();
+  }
+});

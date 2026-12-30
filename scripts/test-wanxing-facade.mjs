@@ -650,6 +650,22 @@ test("5.1 the usage board aggregates by caller and by agent", async () => {
 
 // ── Task 3.x: the A2A face against a listening app ───────────────────────────
 
+// A stream's usage row and its settlement land AFTER the response body ends
+// (the ledger write is async by design), so reading the ledger once right after
+// `await r.text()` races the write: under load the snapshot predates it and the
+// test fails for a reason that has nothing to do with the behaviour it names.
+// Wait for the condition with a bound instead of asserting a possibly-empty
+// snapshot — the wait is bounded, so a real regression still fails.
+async function until(fn, { timeoutMs = 3000, intervalMs = 10 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() >= deadline) return v;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
 function faceHarness({ entry, upstream, sub = stubSub2api(), store = freshStore(), seat = null, sseBufferMaxBytes = undefined } = {}) {
   const core = createWanxingCore({ store, sub2api: sub, config: { ratePerMin: 0.1, rpmMax: 100 } });
   const upstreamCalls = [];
@@ -953,8 +969,11 @@ test("3.1 stream: an error event split across chunks still marks the turn failed
   });
   assert.equal(r.status, 200);
   await r.text();
-  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
-  assert.equal(row.outcome, "error", "a split error event must not bill as ok");
+  const row = await until(() => {
+    const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+    return row && row.outcome === "error" ? row : null;
+  });
+  assert.equal(row?.outcome, "error", "a split error event must not bill as ok");
   await h.close();
 });
 
@@ -976,9 +995,12 @@ test("3.1 stream: a usage event split across chunks still records tokens", async
   });
   assert.equal(r.status, 200);
   await r.text();
-  const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
-  assert.equal(row.tokens_in, 11, "usage from a split event must not be lost");
-  assert.equal(row.tokens_out, 7);
+  const row = await until(() => {
+    const row = h.store.usageRecentTurns({ since: 0, limit: 1 })[0];
+    return row && row.tokens_in === 11 ? row : null;
+  });
+  assert.equal(row?.tokens_in, 11, "usage from a split event must not be lost");
+  assert.equal(row?.tokens_out, 7);
   await h.close();
 });
 
@@ -2670,20 +2692,29 @@ test("retention 2.1: requests past TTL go, fresh stay; writebacks age out; usage
 
 // ── storage-longevity 2.2: callback audit rotates per day; old files swept ──
 test("retention 2.2: audit writes land in day files and the tick clears old ones", async () => {
-  const dir = mkdtempSync(path.join(tmp, "audit-"));
+  // This case runs AFTER the file-level `test.after` has already removed the
+  // shared tmp root (same boundary `ownStore` below documents), so a shared
+  // `tmp` child here fails at mkdtemp with ENOENT and the store would too.
+  // Own both parents, off tmpdir(), or the case is red for the harness's
+  // cleanup order rather than for the behaviour it names.
+  const dir = mkdtempSync(path.join(tmpdir(), "wanxing-audit-"));
   const dataRoot = dir;
   // Dispatcher writes through the rotated name; write two days apart.
   const fakeNow = { v: Date.parse("2026-11-05T10:00:00Z") };
   const { createCallbackDispatcher } = await import("../services/wanxing-facade/callbacks.js");
   const disp = createCallbackDispatcher({
-    store: freshStore(),
+    store: createWanxingStore({ file: path.join(mkdtempSync(path.join(tmpdir(), "wanxing-audit-db-")), "wanxing.db") }),
     auditFile: path.join(dataRoot, "callback-audit.jsonl"),
+    exposeAudit: true,
     now: () => fakeNow.v,
     log: () => {},
   });
-  disp.auditForTest?.({ line: 1 });
+  // No `?.` here: a missing hatch used to make this case assert on files
+  // nobody wrote, i.e. pass vacuously. The handle is part of the assertion.
+  assert.equal(typeof disp.auditForTest, "function", "audit handle is exposed for this case");
+  disp.auditForTest({ line: 1 });
   fakeNow.v = Date.parse("2026-11-06T10:00:00Z");
-  disp.auditForTest?.({ line: 2 });
+  disp.auditForTest({ line: 2 });
   const files = readdirSync(dataRoot).filter((f) => f.startsWith("callback-audit-")).sort();
   assert.deepEqual(files, ["callback-audit-20261105.jsonl", "callback-audit-20261106.jsonl"], "one file per day");
   // Old file is older than 14d? Not yet — age it artificially via utimesSync.
