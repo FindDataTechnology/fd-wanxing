@@ -144,6 +144,17 @@ export const EVENT_KINDS = [
   // the facet forward, so an accepted deploy carries its evidence. Registered
   // here in the same release as the emitter (whole-batch rejection rule above).
   "deploy_preflight",
+  // Cross-repo contract (paas agent-runner → this ingest), surfaced the moment
+  // the borrowed-boundary contract stopped being skipped in CI: the runner
+  // emits these two and ingest rejected them with 400, which blocks the WHOLE
+  // batch — exactly the `minted` / `orphan_home` class above. Registered now
+  // that the emitter scan actually runs (CI sparse-checks out paas/agent-runner).
+  //   tenant_quota_invalid — manager.js refuses a declared tenant quota it can
+  //     never honour; without the kind the refusal was invisible to operators.
+  //   subagent_turn        — a member's sub-agent turn, distinct from the
+  //     member's own turn_ended (different question: "what did the sub-agent
+  //     spend" vs "how did the member's turn end").
+  "tenant_quota_invalid", "subagent_turn",
 ];
 
 // The mission family (add-mission-board): board synthesis keys off this set.
