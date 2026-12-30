@@ -227,7 +227,9 @@ export function buildOpsOverview(board = {}, { now = Date.now, publicBaseUrl = D
       avg_turn_ms: finite(capacity.avg_turn_ms),
       errors: count(capacity.errors),
       unknowns: Array.isArray(capacity.unknowns)
-        ? capacity.unknowns.filter((x) => typeof x === "string").slice(0, 12)
+        // wanxing-capacity-columns adds latency.<segment> ×5 + queue_depth:
+        // the closed set is 13 names, so the bound keeps all of them visible.
+        ? capacity.unknowns.filter((x) => typeof x === "string").slice(0, 16)
         : [],
     },
   };
