@@ -152,6 +152,13 @@ export function createObserver({
   // and the maintenance stage timings are always collected and exposed.
   slowRequestMs = Number(process.env.WANXING_SLOW_REQUEST_MS ?? 500),
   slowMaintenanceMs = Number(process.env.WANXING_SLOW_MAINTENANCE_MS ?? 800),
+  // Board read: the 24h projection runs a dozen-plus synchronous pg-sync
+  // statements (kind windows, capacity, lease/workload summaries). Polling
+  // panels fired it concurrently and every call blocked the event loop for
+  // seconds — /healthz starved past the 3s liveness timeout. Short TTL +
+  // single-flight collapses concurrent polls into one read; 0 = off (default,
+  // tests read per call; deployment sets WANXING_BOARD_CACHE_MS).
+  boardCacheMs = Number(process.env.WANXING_BOARD_CACHE_MS ?? 0),
 }) {
   const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -1131,8 +1138,8 @@ export function createObserver({
     res.json(capacitySnapshot(now(), 2 * 3600_000));
   });
 
-  app.get("/api/fleet/v1/board", async (_req, res) => {
-    if (!requireToken(_req, res)) return;
+  let boardCacheAt = 0, boardCacheBody = null, boardInflight = null;
+  async function computeBoard() {
     const t = now();
     const since24 = t - 24 * 3600_000;
     const since2h = t - 2 * 3600_000; // live-synthesis window (turn budgets cap turns ≪ 2h)
@@ -1157,10 +1164,13 @@ export function createObserver({
       agg.usd += r.usd; agg.budget_kills += r.budget_kills;
       agents.add(r.agent);
     }
+    await yieldToEventLoop();
 
     // Live synthesis over bounded kind windows.
     const stateRows = store.kindSince(["state_changed"], since2h);
+    await yieldToEventLoop();
     const turnRows = store.kindSince(["turn_started", "turn_ended"], since2h);
+    await yieldToEventLoop();
     const states = {};
     const turnOpen = new Set();
     const wake = [];
@@ -1185,6 +1195,7 @@ export function createObserver({
       agents.add(e.agent);
     }
     const settledRows = store.kindSince(["settled"], since24);
+    await yieldToEventLoop();
     // Mission spend is a LEDGER fact (unify-wanxing-cost-truth): each settled
     // report carries its mission_id + minutes, so the board tracks every
     // execution turn instead of freezing on the dispatch-time event snapshot.
@@ -1198,6 +1209,7 @@ export function createObserver({
     // deduped ledger aggregate. The 24h event sum above stays as the fallback
     // for an older facade or the minute before the next sweep.
     const spendEv = store.kindSince(["mission_spend"], since24).at(-1);
+    await yieldToEventLoop();
     const liveMissions = spendEv?.payload?.missions && typeof spendEv.payload.missions === "object"
       ? spendEv.payload.missions
       : null;
@@ -1207,6 +1219,7 @@ export function createObserver({
     // stale instead of real-time.
     const LIVE_FRESH_MS = 10 * 60_000;
     const pendingEv = store.kindSince(["settlement_pending"], since24).at(-1);
+    await yieldToEventLoop();
     const pendingAgg = pendingEv?.payload ?? null;
     const settledPending = pendingAgg && Number.isFinite(Number(pendingAgg.count))
       ? {
@@ -1235,6 +1248,7 @@ export function createObserver({
     // window — mission events are rare (one per transition), so the rollup
     // face is the wrong home; 24h raw is both bounded and complete here.
     const missionRows = store.kindSince(MISSION_EVENT_KINDS, since24);
+    await yieldToEventLoop();
     // Equal-ts rows come back in index order, not arrival order — rank every
     // event by (ts, lifecycle position) so current status and trail order are
     // robust to the storage order, not just the common distinct-ts case.
@@ -1317,6 +1331,7 @@ export function createObserver({
     };
     // Per-runner stats: the freshest runner_stats per source (warm 水位).
     const statRows = store.kindSince(["runner_stats"], t - 30 * 60_000);
+    await yieldToEventLoop();
     const runnerStats = {};
     for (let i = statRows.length - 1; i >= 0; i--) {
       const e = statRows[i];
@@ -1328,6 +1343,7 @@ export function createObserver({
     // agents/states scopes above: those count resident serving agents only, and
     // cell identities polluting them would blur the resident picture.
     const cellRows = store.kindSince(["cell_stats"], t - 30 * 60_000);
+    await yieldToEventLoop();
     const cells = {};
     const shortterm = { cells: 0, running: 0, queued: 0, workers_busy: 0, workers_idle: 0, workers_cap: 0 };
     for (let i = cellRows.length - 1; i >= 0; i--) {
@@ -1346,9 +1362,11 @@ export function createObserver({
     // observer runs on its own cadence; a stale pass (or a fresh boot) refreshes
     // on demand so a panel never reads an empty section.
     const agentHealth = healthSnapshot();
+    await yieldToEventLoop();
+    const capacity = capacitySnapshot(t, 2 * 3600_000);
+    await yieldToEventLoop();
 
-
-    res.json({
+    return {
       window: "24h",
       states_window: "2h",
       agents_total: agents.size,
@@ -1378,7 +1396,7 @@ export function createObserver({
       settled_pending: settledPending,
       // Capacity block (fleet-capacity-readers): same projection as
       // /api/fleet/v1/capacity; unknowns stay explicit.
-      capacity: capacitySnapshot(t, 2 * 3600_000),
+      capacity,
       // Additive only: existing consumers keep every field above unchanged.
       agent_health: agentHealth,
       missions,
@@ -1389,7 +1407,20 @@ export function createObserver({
       // Runtime plane (AI 运行面 v1): workload/lease/usage/SLA summary for
       // the board and the console panel (synchronous read, no probes).
       workloads: workloadPlane.snapshot(),
-    });
+    };
+  }
+
+  app.get("/api/fleet/v1/board", async (_req, res) => {
+    if (!requireToken(_req, res)) return;
+    const askedAt = now();
+    if (boardCacheMs > 0 && boardCacheBody && askedAt - boardCacheAt < boardCacheMs) return res.json(boardCacheBody);
+    if (!boardInflight) {
+      boardInflight = computeBoard()
+        .then((body) => { boardCacheBody = body; boardCacheAt = now(); return body; })
+        .finally(() => { boardInflight = null; });
+    }
+    try { res.json(await boardInflight); }
+    catch (e) { say(`board read failed: ${e?.message ?? e}`); res.status(500).json({ error: "board read failed" }); }
   });
 
   // Fleet cockpit projection (add-fleet-cockpit-projection): freshest

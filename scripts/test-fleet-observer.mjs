@@ -28,12 +28,13 @@ const TOKEN = "test-token";
 let clockMs = 1_800_001_234_567; // mid-hour base (events "before now" stay in the same rollup hour)
 const now = () => clockMs;
 
-function harness({ registry = null } = {}) {
+function harness({ registry = null, ...extra } = {}) {
   const obs = createObserver({
     dataRoot: path.join(tmp, `d-${Math.random().toString(36).slice(2)}`),
     ingestToken: TOKEN,
     now,
     ...(registry ? { registryUrl: "https://reg.test", registryToken: "rt", fetchImpl: registry, pollIntervalMs: 10 ** 9 } : {}),
+    ...extra,
   });
   const srv = http.createServer(obs.app);
   return new Promise((resolve) => {
@@ -116,6 +117,30 @@ test("rollup: buckets exact and recompute idempotent; retention keeps rollups", 
   } finally {
     obs.close(); srv.close(); clockMs = 1_800_001_234_567;
   }
+});
+
+test("board: short-TTL cache + single-flight collapses concurrent polls", async () => {
+  const { obs, srv, base } = await harness({ boardCacheMs: 60_000 });
+  try {
+    await post(base, { events: [ev({ kind: "state_changed", payload: { to: "serving" } })] });
+    const call = () => fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
+    const [a, b, c] = await Promise.all([call(), call(), call()]);
+    assert.equal(a.agents_total, 1);
+    const genAt = (x) => x.capacity.generated_at;
+    assert.equal(genAt(a), genAt(b), "concurrent polls share one snapshot");
+    assert.equal(genAt(b), genAt(c));
+
+    clockMs += 100;
+    await post(base, { events: [ev({ agent: "packs-new-agent", kind: "state_changed", payload: { to: "serving" } })] });
+    const cached = await call();
+    assert.equal(genAt(cached), genAt(a), "within TTL the cached snapshot is served");
+    assert.equal(cached.agents_total, 1);
+
+    clockMs += 60_000;
+    const fresh = await call();
+    assert.ok(genAt(fresh) > genAt(a), "past TTL the board recomputes");
+    assert.equal(fresh.agents_total, 2);
+  } finally { obs.close(); srv.close(); }
 });
 
 test("board: five-state synthesis, dual runner, wake, lag bases, settled pending", async () => {
