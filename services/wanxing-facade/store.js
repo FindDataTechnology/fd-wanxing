@@ -86,10 +86,18 @@ export function createWanxingStore({ file, pgUri } = {}) {
   const isPg = backend.kind === "pg";
   if (!isPg) mkdirSync(path.dirname(file), { recursive: true });
   const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
+  let pgSchemaReady = !isPg;
   if (isPg) {
     // PG 终态结构由 scripts/sql/wanxing-facade.sql 幂等落地；SQLite 分支
     // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
-    db.exec(FACADE_DDL);
+    // pkt-001（liveness/readiness 分层）: PG 不可达时启动不得崩溃——记下失败，
+    // 由 ping() 在首次可达时补跑幂等 DDL（readyz 随即由 503 回到 200）。
+    try {
+      db.exec(FACADE_DDL);
+      pgSchemaReady = true;
+    } catch (e) {
+      console.error(`[wanxing-facade] store schema init deferred: ${String(e?.message ?? e)}`);
+    }
   } else {
     db.pragma("journal_mode = WAL");
   }
@@ -499,6 +507,21 @@ export function createWanxingStore({ file, pgUri } = {}) {
   return {
     close() {
       db.close();
+    },
+
+    // Deploy-plane readiness probe (pkt-001): cheap reachability ping plus a
+    // lazy retry of the idempotent PG DDL when boot-time init was deferred.
+    ping() {
+      try {
+        db.prepare("SELECT 1 AS ok").get();
+        if (isPg && !pgSchemaReady) {
+          db.exec(FACADE_DDL);
+          pgSchemaReady = true;
+        }
+        return { ok: true, backend: isPg ? "postgres" : "sqlite" };
+      } catch (e) {
+        return { ok: false, backend: isPg ? "postgres" : "sqlite", error: String(e?.message ?? e) };
+      }
     },
 
     // ── Desktop seats (add-desktop-fleet-runner ③) ──────────────────────────

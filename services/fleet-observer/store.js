@@ -1136,6 +1136,19 @@ export function createEventStore({ file, pgUri } = {}) {
         : { backend: wantPg ? "pg" : "sqlite", state: "ok", degraded: false, reason: null, fallback: null };
     },
     get degraded() { return degraded ? { ...degraded } : null; },
+    // Deploy-plane readiness probe (pkt-001): honest reachability of the
+    // event store's PG backend. A PG-degraded store keeps serving from its
+    // local *.degraded.db spool, but readiness must report the degraded PG
+    // (with the recorded cause) rather than a fake ok from the fallback.
+    ping() {
+      if (degraded) return { ok: false, backend: "postgres", error: degraded.reason, fallback: degraded.fallback };
+      try {
+        db.prepare("SELECT 1 AS ok").get();
+        return { ok: true, backend: wantPg ? "postgres" : "sqlite" };
+      } catch (e) {
+        return { ok: false, backend: wantPg ? "postgres" : "sqlite", error: String(e?.message ?? e) };
+      }
+    },
     close() { db.close(); },
 
     // ── kv meta (rollup progress, wanxing-storage-longevity 1.1) ───────────
@@ -1276,6 +1289,14 @@ export function createEventStore({ file, pgUri } = {}) {
     rollupHarnessRows(hourKeys) {
       if (!hourKeys.length) return [];
       return db.prepare(`SELECT * FROM rollup_harness_hour WHERE hour IN (${hourKeys.map(() => "?").join(",")})`).all(...hourKeys);
+    },
+
+    // Deploy metrics (pkt-001): cumulative cold/warm wakes recorded by the
+    // hourly rollups (NULL cold_wakes columns contribute 0, never unknown=1).
+    rollupColdWakesTotal() {
+      const r = db.prepare(`SELECT COALESCE(SUM(cold_wakes), 0) AS cold, COALESCE(SUM(warm_wakes), 0) AS warm
+        FROM rollup_agent_hour`).get();
+      return { cold_wakes: Number(r?.cold) || 0, warm_wakes: Number(r?.warm) || 0 };
     },
 
     // ── Managed infra plane (契约纳管 v0) ───────────────────────────────────
