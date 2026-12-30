@@ -4,7 +4,7 @@
 # /readyz、/metrics、PG 容错、SQLite→PG、容量列都在 fd-wanxing 本仓，
 # paas 工作树改不到，故在万星仓按同一批验收口径再开一批。
 schema: product-blueprint/v1
-version: 1
+version: 2
 updated: 2026-12-30
 
 vision: >-
@@ -107,9 +107,15 @@ user_stories:
         when: 运行容量报告
         then: 估算进程数与实测并发偏差不超过 20%，输出可复核的 unknowns 清单
     links:
-      changes: [fleet-capacity-readers]
+      changes: [wanxing-capacity-columns]
 
 history:
+  - version: 2
+    date: 2026-12-30
+    note: >-
+      第三条故事 us-wxd-capacity-columns 的 links.changes 由 fleet-capacity-readers 改为
+      wanxing-capacity-columns：原名与 2026-12-08 已归档的同名 change/spec 冲突，Tide 规划器
+      因此跳过该故事不出包（sprint-1798607877488 只出了前两条）。故事正文、验收与 scope 未改。
   - version: 1
     date: 2026-12-30
     note: >-
