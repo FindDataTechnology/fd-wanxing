@@ -1,0 +1,129 @@
+{
+  "schema": "object-instance/1",
+  "envelope": "spec-envelope/1",
+  "id": "pkt-002-change-summary",
+  "title": "变更摘要",
+  "version": "0.1.0",
+  "status": "review",
+  "owner": "tide",
+  "objectType": "document",
+  "kind": "change-summary",
+  "template": {
+    "id": "doc-change-summary",
+    "version": "1.0.0",
+    "digest": "sha256:95e0fec7433b391bb86f76ae330ecdbb23b91725dfa56634fc3db7f5049bb5e7"
+  },
+  "blocks": {
+    "summary": "补齐运行统计面 PostgreSQL 降级的显式状态与待写入队列、事件库 PG 不可用的本地 spool 降级，以及空库迁移自动建 schema；A1 旧库迁移/重启读数一致与 A2 降级/入队/恢复均通过定向测试。",
+    "changes": [
+      {
+        "area": "services/fleet-observer/stats-store.js",
+        "description": "PG 模式创建失败不再抛出：新增 StatsStoreDegradedError 与降级包装器；读/派生写（overview/daily/grouped/byHarness/sub2apiDaily/leaseCoverage/verifyCollectorToken/rollupDay/pruneDetail 等）在降级时显式抛错；recordUsage/recordSub2apiDay/collector token/seen 进入有界待写队列（按 id 去重、最大 200k 行）并 best-effort 落盘到 <stats.db>.pending.json；flushPending() 重连后按序幂等回放并清理 spool；status() 返回 state/reason/pending/overflow/spool_error。"
+      },
+      {
+        "area": "services/fleet-observer/observer.js",
+        "description": "新增 /api/fleet/v1/stats/status 报告 stats/events 降级快照；/healthz 附带 degraded/degraded_reasons/stats/events；stats 读接口降级时返回 503 + degraded 原因而非空 200；/ingest 降级时在响应内附 stats={state:degraded,pending,reason}；/ingest/local 降级时返回 503 不伪造写入成功；maintenancePass 先 flushPending 并在降级时跳过 stats hygiene；health/collector/capacity/sub2api 对降级读做容错与诚实日志。"
+      },
+      {
+        "area": "services/fleet-observer/store.js",
+        "description": "观察面事件库 PG 打开失败时降级到独立本地 spool 文件 <fleet-events.db>.degraded.db（不复用旧 SQLite 文件），status()/degraded 显式报告 backend=pg state=degraded fallback=sqlite，服务仍可启动并接收事件。"
+      },
+      {
+        "area": "lib/pg-sync-worker.js",
+        "description": "pg.Client 连接增加连接超时（默认 5s，可由 WANXING_PG_CONNECT_TIMEOUT_MS 覆盖），PG 不可达时快速进入降级而非阻塞 120s。"
+      },
+      {
+        "area": "scripts/sql/fleet-stats.sql, scripts/sql/fleet-observer.sql, scripts/sql/wanxing-facade.sql",
+        "description": "各 DDL 顶部增加 CREATE SCHEMA IF NOT EXISTS <schema>，离线迁移脚本可在空 PG 库直接建 schema 并落表。"
+      },
+      {
+        "area": "scripts/test-wanxing-stats-pg-degrade.mjs",
+        "description": "新增 A2 定向测试：不可达 PG 启动降级、读抛错/503 不返回空值、待写队列去重与计数、spool 跨重启恢复、注入 openPg 恢复回放与运行期再次失败入队、事件库本地 spool 降级、真实配置 WANXING_PG_URI 的服务启动+事件接收+健康/状态/统计接口降级报告。"
+      },
+      {
+        "area": "scripts/test-wanxing-stats-pg-migration.mjs",
+        "description": "新增 A1 定向测试（需 WANXING_PG_TEST_ADMIN_URI，自建并清理临时库）：生成含历史 usage/rollup_day/sub2api/collector 的 SQLite 统计库与含小时汇总的 SQLite 事件库，执行真实 import/verify 脚本迁移到 PG，逐项断言 PG 读数与 SQLite 完全一致，并通过 observer HTTP API 以 PG 模式启动、重启后复读一致。"
+      }
+    ],
+    "verification": [
+      {
+        "command": "NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-stats-plane.mjs scripts/test-fleet-observer.mjs scripts/test-fleet-health.mjs scripts/test-fleet-health-board.mjs scripts/test-fleet-capacity-readers.mjs scripts/test-board-contract-shape.mjs scripts/test-wanxing-stats-pg-degrade.mjs scripts/test-wanxing-stats-pg-migration.mjs",
+        "result": "tests 101 / pass 99 / fail 0 / skipped 2（无 admin PG URI 时迁移用例按设计 skip；1 个既有无 PG 用例 skip）",
+        "status": "passed"
+      },
+      {
+        "command": "WANXING_PG_TEST_ADMIN_URI=\"postgresql://chengsishi@127.0.0.1:5432/postgres\" NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-wanxing-stats-pg-migration.mjs",
+        "result": "tests 1 / pass 1 / fail 0：SQLite 历史统计与小时汇总迁移到临时 PG 库后读数逐项一致，observer 以 PG 模式启动及重启后读数不回退；临时库与其连接已清理",
+        "status": "passed"
+      },
+      {
+        "command": "NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-wanxing-stats-pg-degrade.mjs",
+        "result": "tests 6 / pass 6 / fail 0：PG 不可用启动降级、待写队列、spool 跨重启、恢复回放、事件库 spool 降级、全服务 WANXING_PG_URI 不可达启动+接收事件+降级报告",
+        "status": "passed"
+      },
+      {
+        "command": "git diff --check",
+        "result": "退出码 0，无空白/冲突标记问题",
+        "status": "passed"
+      }
+    ],
+    "risks": [
+      "事件库降级使用节点本地 <fleet-events.db>.degraded.db spool；PG 恢复后需重启回 PG，并用 import-wanxing-pg.mjs 离线回放 spool，尚未实现自动回灌/多节点 spool 汇总。",
+      "统计待写队列在内存中保留并 best-effort 镜像到 <stats.db>.pending.json；数据目录不可写时 spool_error 会显式上报，此时进程崩溃可能丢失仅驻留内存的队列尾部。",
+      "降级期间 /ingest/local 返回 503（collector 不推进 offset 以便重试），本地采集的统计写入会延迟到 PG 恢复后重试。",
+      "生产切到 PG 所需的部署 env（WANXING_PG_URI 等）与 PG 角色权限由部署清单另行变更，本包未改部署台账。"
+    ],
+    "followUps": [
+      "在生产部署清单中配置 WANXING_PG_URI 并安排旧 stats.db/fleet-events.db 的离线迁移与对拍。",
+      "后续补充事件 spool 自动回灌与降级状态接入手册/告警规则。"
+    ]
+  },
+  "refs": [
+    {
+      "id": "stats-store",
+      "path": "../../../../../services/fleet-observer/stats-store.js"
+    },
+    {
+      "id": "observer",
+      "path": "../../../../../services/fleet-observer/observer.js"
+    },
+    {
+      "id": "event-store",
+      "path": "../../../../../services/fleet-observer/store.js"
+    },
+    {
+      "id": "pg-sync-worker",
+      "path": "../../../../../lib/pg-sync-worker.js"
+    },
+    {
+      "id": "import-cli",
+      "path": "../../../../../scripts/import-wanxing-pg.mjs"
+    },
+    {
+      "id": "verify-cli",
+      "path": "../../../../../scripts/verify-wanxing-pg.mjs"
+    },
+    {
+      "id": "stats-ddl",
+      "path": "../../../../../scripts/sql/fleet-stats.sql"
+    },
+    {
+      "id": "degrade-test",
+      "path": "../../../../../scripts/test-wanxing-stats-pg-degrade.mjs"
+    },
+    {
+      "id": "migration-test",
+      "path": "../../../../../scripts/test-wanxing-stats-pg-migration.mjs"
+    }
+  ],
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "change": "由模板 doc-change-summary@1.0.0 初始化"
+    },
+    {
+      "version": "0.1.0",
+      "change": "补全 pkt-002 变更摘要、验证记录与风险，状态转为 review"
+    }
+  ]
+}
