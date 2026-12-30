@@ -1,5 +1,6 @@
 import { slugFor } from "../wanxing-facade/identity.js";
 import { createHash } from "node:crypto";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 // ── fleet-observer app (add-fleet-event-backbone) ────────────────────────────
 //
 // The Wanxing plane's observability service: the /ingest batch endpoint
@@ -145,9 +146,23 @@ export function createObserver({
   // the numbers fresh while collapsing concurrent scrapes into one read; 0
   // disables the cache (tests that need per-scrape reads set it).
   metricsCacheMs = Number(process.env.WANXING_METRICS_CACHE_MS ?? 1000),
+  // Event-loop lag observability: a synchronous pg-sync round-trip or a big JS
+  // loop blocks the event loop; until now the only symptom was the liveness
+  // probe timing out past 3s. These knobs only gate LOG noise; the histogram
+  // and the maintenance stage timings are always collected and exposed.
+  slowRequestMs = Number(process.env.WANXING_SLOW_REQUEST_MS ?? 500),
+  slowMaintenanceMs = Number(process.env.WANXING_SLOW_MAINTENANCE_MS ?? 800),
 }) {
   const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
+  // Cumulative since start; p50/p99/max in ms. `max` never resets, so a single
+  // >3s block stays visible in /healthz even after the probe recovers.
+  const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+  loopDelay.enable();
+  const eventLoopSnapshot = () => {
+    const ms = (ns) => Math.round(((Number(ns) || 0) / 1e6) * 10) / 10;
+    return { p50_ms: ms(loopDelay.percentile(50)), p99_ms: ms(loopDelay.percentile(99)), max_ms: ms(loopDelay.max), mean_ms: ms(loopDelay.mean) };
+  };
   const statsStore = stats
     ? stats
     : createStatsStore({ file: `${dataRoot}/stats.db` });
@@ -514,6 +529,17 @@ export function createObserver({
     : null;
 
   const app = express();
+  // Slow-request log: the event loop is single-threaded, so the handler that
+  // arrives just after a >3s block pays the wait and shows up here. Without
+  // this, "liveness timed out" is the only trace a block ever leaves.
+  app.use((req, res, next) => {
+    const t0 = Date.now();
+    res.on("finish", () => {
+      const ms = Date.now() - t0;
+      if (ms >= slowRequestMs) say(`slow request ${req.method} ${req.path} ${ms}ms`);
+    });
+    next();
+  });
   app.use(express.json({ limit: "4mb" }));
 
   app.post("/ingest", (req, res) => {
@@ -789,9 +815,13 @@ export function createObserver({
   // timeout, so the pod was killed mid-pass, rolled back the DELETE, restarted
   // and was killed again — the expiry could never finish and ingest died with it.
   let maintenanceRunning = false;
+  let lastMaintenance = null;
   async function maintenancePass() {
     if (maintenanceRunning) return;
     maintenanceRunning = true;
+    const mt0 = Date.now();
+    const stage = {};
+    let a = mt0;
     try {
     // Pending stats writes queued while PG was unavailable are retried first
     // on the maintenance cadence; recovery is reported in the log and status.
@@ -805,12 +835,15 @@ export function createObserver({
         }
       } catch (e) { say(`stats pending flush failed: ${e.message}`); }
     }
+    stage.flush_ms = Date.now() - a; a = Date.now();
     try { rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
+    stage.rollup_ms = Date.now() - a; a = Date.now();
     await yieldToEventLoop();
     // Health rides the rollup cadence, NOT the board read: a silently-failing
     // agent must be announced even when nobody opens a panel. Board reads only
     // refresh it when the cached pass is older than two intervals.
     try { evaluateHealth(); } catch (e) { say(`health pass failed: ${e.message}`); }
+    stage.health_ms = Date.now() - a; a = Date.now();
     await yieldToEventLoop();
     // Stats hygiene rides along: daily rollup for yesterday+today + detail prune.
     // Skipped while degraded — rollupDay/pruneDetail require the PG store.
@@ -822,6 +855,7 @@ export function createObserver({
         statsStore.pruneDetail(now());
       } catch (e) { say(`stats rollup failed: ${e.message}`); }
     }
+    stage.stats_ms = Date.now() - a; a = Date.now();
     await yieldToEventLoop();
     // Retention rides the same cadence (fleet-observability: raw events expire
     // after `retentionMs`, hour rollups stay forever). This call was lost when
@@ -841,7 +875,10 @@ export function createObserver({
       lastRetention = { ...lastRetention, error: e.message };
       say(`retention failed: ${e.message}`);
     }
+    stage.retention_ms = Date.now() - a; a = Date.now();
     } finally {
+      lastMaintenance = { at: now(), total_ms: Date.now() - mt0, ...stage };
+      if (lastMaintenance.total_ms >= slowMaintenanceMs) say(`maintenance pass slow: ${JSON.stringify(lastMaintenance)}`);
       maintenanceRunning = false;
     }
   }
@@ -2291,6 +2328,17 @@ export function createObserver({
       { name: "wanxing_observer_up", help: "fleet-observer liveness (1 = process alive)", type: "gauge", value: 1 },
       { name: "wanxing_observer_ready", help: "fleet-observer readiness (1 = ready, 0 = dependency unavailable)", type: "gauge", value: readyOk ? 1 : 0 },
     ];
+    // Event-loop lag (since process start): the earliest signal of a sync block
+    // long before the 3s liveness timeout fires.
+    const lag = eventLoopSnapshot();
+    series.push(
+      { name: "wanxing_observer_event_loop_lag_ms", help: "Event-loop delay histogram since start (ms)", type: "gauge", value: lag.p50_ms, labels: { quantile: "0.5" } },
+      { name: "wanxing_observer_event_loop_lag_ms", help: "Event-loop delay histogram since start (ms)", type: "gauge", value: lag.p99_ms, labels: { quantile: "0.99" } },
+      { name: "wanxing_observer_event_loop_lag_ms", help: "Event-loop delay histogram since start (ms)", type: "gauge", value: lag.max_ms, labels: { quantile: "1" } },
+    );
+    if (lastMaintenance) {
+      series.push({ name: "wanxing_observer_maintenance_duration_ms", help: "Last maintenance pass wall time (ms)", type: "gauge", value: lastMaintenance.total_ms });
+    }
     // Data series all read the observer event store (lease table, cell/runner
     // snapshots, hourly rollups). A PG-degraded store (pkt-002) only has its
     // fresh local *.degraded.db spool — it would answer 0 for data that lives
@@ -2347,7 +2395,7 @@ export function createObserver({
     return series;
   }
 
-  app.get("/healthz", (_req, res) => res.json({ ok: true, liveness: "alive", retention: retentionSnapshot(), ...degradedSnapshot() }));
+  app.get("/healthz", (_req, res) => res.json({ ok: true, liveness: "alive", retention: retentionSnapshot(), event_loop: eventLoopSnapshot(), maintenance: lastMaintenance, ...degradedSnapshot() }));
 
   app.get("/readyz", async (_req, res) => {
     const r = await readinessProbe();
@@ -2421,6 +2469,8 @@ export function createObserver({
     // The maintenance beat, for tests: timer-owned in production, hand-driven
     // in tests (a pass reachable only from a 60s interval is untestable).
     maintenancePass,
+    maintenanceSnapshot: () => lastMaintenance,
+    eventLoopSnapshot,
     sub2apiPull,
     // Schedulers are explicit: the bootstrap (index.js) starts them; tests
     // drive polls/passes by hand.

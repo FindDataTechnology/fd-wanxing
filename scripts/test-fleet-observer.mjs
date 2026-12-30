@@ -627,6 +627,33 @@ test("maintenance: a large retention backlog expires in batches and yields to th
   }
 });
 
+test("observability: /healthz and /metrics expose event-loop lag and maintenance stage timings", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    const before = await (await fetch(`${base}/healthz`)).json();
+    assert.equal(before.ok, true);
+    assert.equal(typeof before.event_loop.max_ms, "number", "event_loop snapshot present before any pass");
+    assert.equal(before.maintenance, null, "no maintenance pass has run yet");
+
+    await obs.maintenancePass();
+    const after = await (await fetch(`${base}/healthz`)).json();
+    const m = after.maintenance;
+    assert.ok(m && typeof m.total_ms === "number", "maintenance timing recorded");
+    for (const k of ["flush_ms", "rollup_ms", "health_ms", "stats_ms", "retention_ms"]) {
+      assert.equal(typeof m[k], "number", `stage ${k} measured`);
+    }
+    assert.ok(m.rollup_ms >= 0 && m.total_ms >= m.rollup_ms);
+    assert.equal(obs.maintenanceSnapshot().total_ms, m.total_ms);
+
+    const metrics = await (await fetch(`${base}/metrics`)).text();
+    assert.match(metrics, /wanxing_observer_event_loop_lag_ms\{quantile="0\.99"\}/, "lag quantile series present");
+    assert.match(metrics, /wanxing_observer_event_loop_lag_ms\{quantile="1"\}/);
+    assert.match(metrics, /wanxing_observer_maintenance_duration_ms \d/, "maintenance duration series present");
+  } finally {
+    obs.close(); srv.close();
+  }
+});
+
 test("maintenance: a stale pass is reported as stale, not ok", async () => {
   const { obs, srv } = await harness();
   try {
