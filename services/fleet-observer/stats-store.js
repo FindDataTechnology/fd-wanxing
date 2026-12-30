@@ -404,6 +404,64 @@ function buildStatsStore(db, { backend = "sqlite" } = {}) {
     return { total, leased, ratio: leased / total };
   }
 
+  // wanxing-capacity-columns: latency segments and a reconstructed queue
+  // depth over usage_rows (the fleet-capacity-readers nullable columns).
+  // Every segment averages REPORTED values only: no reported turn → null
+  // (unknown), never 0; an explicit 0 is a measurement and stays 0.
+  // queue_depth is the peak number of overlapping queue waits rebuilt from
+  // (ts, duration_ms, queue_ms): a turn with queue_ms > 0 queued from
+  // `ts - duration_ms - queue_ms` until `ts - duration_ms` (ts when duration
+  // is unknown). No row reported queue_ms → null.
+  function capacitySegments(sinceMs) {
+    const since = Number(sinceMs) || 0;
+    const a = db.prepare(`SELECT COUNT(*) AS turns,
+        COUNT(queue_ms) AS queue_reported, AVG(queue_ms) AS queue_avg,
+        COUNT(spawn_ms) AS spawn_reported, AVG(spawn_ms) AS spawn_avg,
+        COUNT(first_token_ms) AS first_token_reported, AVG(first_token_ms) AS first_token_avg,
+        COUNT(tools_ms) AS tools_reported, AVG(tools_ms) AS tools_avg,
+        COUNT(settle_ms) AS settle_reported, AVG(settle_ms) AS settle_avg,
+        SUM(CASE WHEN queue_ms > 0 THEN 1 ELSE 0 END) AS queued_turns
+      FROM usage_rows WHERE ts >= ?`).get(since) ?? {};
+    const segment = (reported, avg) => (Number(reported) > 0 && avg != null ? Math.round(Number(avg)) : null);
+    const latency_ms = {
+      queue_ms: segment(a.queue_reported, a.queue_avg),
+      spawn_ms: segment(a.spawn_reported, a.spawn_avg),
+      first_token_ms: segment(a.first_token_reported, a.first_token_avg),
+      tools_ms: segment(a.tools_reported, a.tools_avg),
+      settle_ms: segment(a.settle_reported, a.settle_avg),
+    };
+    const reported = {
+      queue_ms: Number(a.queue_reported) || 0,
+      spawn_ms: Number(a.spawn_reported) || 0,
+      first_token_ms: Number(a.first_token_reported) || 0,
+      tools_ms: Number(a.tools_reported) || 0,
+      settle_ms: Number(a.settle_reported) || 0,
+    };
+    const qRows = db.prepare(`SELECT ts, duration_ms, queue_ms FROM usage_rows WHERE ts >= ? AND queue_ms IS NOT NULL`).all(since);
+    let queueDepth = null;
+    if (qRows.length > 0) {
+      const marks = [];
+      for (const r of qRows) {
+        const q = Number(r.queue_ms);
+        if (!Number.isFinite(q) || q <= 0) continue;
+        const ts = Number(r.ts);
+        const dur = Number(r.duration_ms);
+        const end = Number.isFinite(dur) && dur >= 0 ? ts - dur : ts;
+        marks.push([end - q, 1], [end, -1]);
+      }
+      queueDepth = 0;
+      // Ends (-1) sort before starts (+1) at the same instant: half-open
+      // intervals that merely touch must not count as overlapping.
+      marks.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+      let cur = 0;
+      for (const [, delta] of marks) {
+        cur += delta;
+        if (cur > queueDepth) queueDepth = cur;
+      }
+    }
+    return { turns: Number(a.turns) || 0, latency_ms, reported, queued_turns: Number(a.queued_turns) || 0, queue_depth: queueDepth };
+  }
+
   function sub2apiDaily(sinceMs) {    return db.prepare("SELECT day, bucket, kind, tokens_in, tokens_out, requests, cost, currency, cost_gap, currency_unknown, fetched_at FROM sub2api_day ORDER BY day")
       .all()
       .filter((r) => Date.parse(r.day + "T00:00:00Z") >= sinceMs)
@@ -492,6 +550,7 @@ function buildStatsStore(db, { backend = "sqlite" } = {}) {
     byHarness,
     recentErrorKindByAgent,
     leaseCoverage,
+    capacitySegments,
     sub2apiDaily,
     provisionCollectorToken,
     verifyCollectorToken,
@@ -822,6 +881,7 @@ function createResilientPgStatsStore(url, openInner, { pendingFile = null } = {}
     byHarness: (sinceMs) => read("byHarness", [sinceMs]),
     recentErrorKindByAgent: (sinceMs) => read("recentErrorKindByAgent", [sinceMs]),
     leaseCoverage: (sinceMs) => read("leaseCoverage", [sinceMs]),
+    capacitySegments: (sinceMs) => read("capacitySegments", [sinceMs]),
     sub2apiDaily: (sinceMs) => read("sub2apiDaily", [sinceMs]),
     rollupDay: (day) => writeDerived("rollupDay", [day]),
     pruneDetail: (nowMs) => writeDerived("pruneDetail", [nowMs]),

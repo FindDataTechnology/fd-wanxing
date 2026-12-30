@@ -957,11 +957,11 @@ export function createObserver({
     }));
     res.json({ from, to, agents: rows });
   });
-  // ── Capacity read face (fleet-capacity-readers D4) ─────────────────────────
-  // Derived from the hourly rollup + stats lease coverage only. Every field
-  // that has no measured source is null AND named in `unknowns`; a null never
-  // renders as a zero. queue_depth intentionally has no source in this
-  // change (the runner_stats queue is per-runner, not a fleet queue).
+  // ── Capacity read face (fleet-capacity-readers D4 + wanxing-capacity-columns)
+  // Rollup gives window turns/qps/avg/cold-wake; stats usage_rows give the
+  // latched latency segments (queue/spawn/first_token/tools/settle averages)
+  // and a reconstructed peak queue depth. Every field that has no measured
+  // source is null AND named in `unknowns`; a null never renders as a zero.
   const capacitySnapshot = (t, windowMs = 2 * 3600_000) => {
     const windowSeconds = Math.round(windowMs / 1000);
     const hourKeys = [];
@@ -997,6 +997,13 @@ export function createObserver({
     let lease = null;
     try { lease = statsStore.leaseCoverage(t - windowMs); }
     catch (e) { say(`capacity: lease coverage unavailable (${e.message})`); lease = null; }
+    let seg = null;
+    try { seg = statsStore.capacitySegments(t - windowMs); }
+    catch (e) { say(`capacity: latency segments unavailable (${e.message})`); seg = null; }
+    const latencySegments = ["queue_ms", "spawn_ms", "first_token_ms", "tools_ms", "settle_ms"];
+    const latencyMs = {};
+    for (const k of latencySegments) latencyMs[k] = seg?.latency_ms?.[k] ?? null;
+    const queueDepth = seg?.queue_depth ?? null;
     const byHarness = hRows.map((r) => ({
       hour: r.hour,
       harness: r.harness,
@@ -1012,7 +1019,8 @@ export function createObserver({
     if (avgTurnMs == null) unknowns.push("avg_turn_ms");
     if (!coldKnown) unknowns.push("cold_wakes", "warm_wakes", "cold_wake_ratio");
     if (lease == null) unknowns.push("lease_coverage");
-    unknowns.push("queue_depth");
+    for (const k of latencySegments) if (latencyMs[k] == null) unknowns.push(`latency.${k}`);
+    if (queueDepth == null) unknowns.push("queue_depth");
     if (!byHarness.length) unknowns.push("by_harness");
     return {
       window: "2h",
@@ -1028,7 +1036,8 @@ export function createObserver({
       cold_wake_ratio: coldWakeRatio,
       by_harness: byHarness,
       lease_coverage: lease == null ? null : { total: lease.total, leased: lease.leased, ratio: Number(lease.ratio.toFixed(4)) },
-      queue_depth: null,
+      latency_ms: latencyMs,
+      queue_depth: queueDepth,
       unknowns,
     };
   };
