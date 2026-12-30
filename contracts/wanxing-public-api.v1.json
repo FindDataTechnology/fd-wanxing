@@ -897,6 +897,7 @@
             "cold_wake_ratio",
             "by_harness",
             "lease_coverage",
+            "latency_ms",
             "queue_depth",
             "unknowns"
           ],
@@ -1013,11 +1014,55 @@
                 }
               }
             },
+            "latency_ms": {
+              "type": "object",
+              "description": "wanxing-capacity-columns: window averages of the five turn latency segments (reported values only). A segment nobody reported is null and named latency.<segment> in unknowns; never 0.",
+              "required": [
+                "queue_ms",
+                "spawn_ms",
+                "first_token_ms",
+                "tools_ms",
+                "settle_ms"
+              ],
+              "properties": {
+                "queue_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "spawn_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "first_token_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "tools_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "settle_ms": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            },
             "queue_depth": {
               "type": [
                 "number",
                 "null"
-              ]
+              ],
+              "description": "wanxing-capacity-columns: peak concurrent queue waits reconstructed from (ts, duration_ms, queue_ms) in the window; null (named in unknowns) when no turn reported queue_ms."
             },
             "unknowns": {
               "type": "array",
