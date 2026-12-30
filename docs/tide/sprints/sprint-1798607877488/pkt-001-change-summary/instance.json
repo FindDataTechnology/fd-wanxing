@@ -1,0 +1,134 @@
+{
+  "schema": "object-instance/1",
+  "envelope": "spec-envelope/1",
+  "id": "pkt-001-change-summary",
+  "title": "变更摘要",
+  "version": "1.1.0",
+  "status": "review",
+  "owner": "tide",
+  "objectType": "document",
+  "kind": "change-summary",
+  "template": {
+    "id": "doc-change-summary",
+    "version": "1.0.0",
+    "digest": "sha256:95e0fec7433b391bb86f76ae330ecdbb23b91725dfa56634fc3db7f5049bb5e7"
+  },
+  "blocks": {
+    "summary": "wanxing-facade 与 fleet-observer 完成 liveness/readiness 分层与 Prometheus 指标端点：依赖不可用时 /healthz 保持 200、/readyz 返回 503 并带原因、依赖恢复后回到 200；/metrics 以 Prometheus 文本暴露活动租约数、队列深度与冷启计数。r1 将实现重放到已合入 us-wxd-stats-to-pg（pkt-002）的集成分支（1b37e7b）上：observer 的 /readyz 读 pkt-002 的显式 degraded 状态（事件库降级 spool / 统计待写队列），PG 降级期间 /metrics 只输出 up/ready 两个 gauge、省略依赖本地 spool 的数据序列，恢复后（统计经 maintenancePass/flushPending 重连回放）readiness 回到 200。",
+    "changes": [
+      {
+        "area": "services/fleet-observer/observer.js",
+        "description": "新增 /readyz 与 /metrics；/healthz 只表达 liveness（HTTP 200、liveness:\"alive\"、retention，并保留 pkt-002 的 degraded/degraded_reasons/stats/events 附录，不触达依赖）；/readyz 探测事件 store 与 stats store（先读 store.status() 的显式 degraded 状态并带原因，否则调用 ping()/SELECT 1）以及已配置的 registry 上游，失败返回 503 并带 checks/reasons，重复探测在依赖恢复后回到 200；/metrics 以 Prometheus 0.0.4 输出 wanxing_observer_up/ready 与 wanxing_active_leases、wanxing_queue_depth（最新 cell_stats 快照按 cell 汇总）、wanxing_runner_queue_depth、wanxing_cold_wakes_total/warm_wakes_total，事件库 degraded 时省略这些依赖事件库的数据序列以避免假 0；保留可注入 eventStore 测试缝并导出 readinessProbe。"
+      },
+      {
+        "area": "services/fleet-observer/store.js",
+        "description": "在 pkt-002 的事件库 PG 降级语义（PG 打不开时落到独立本地 spool <fleet-events.db>.degraded.db，status() 报告 degraded/fallback=sqlite）之上新增 ping()：degraded 时返回 {ok:false, backend:\"postgres\", error: reason, fallback}，健康时执行 SELECT 1；新增 rollupColdWakesTotal() 汇总小时 rollup 的冷/暖唤醒数供 /metrics 使用。"
+      },
+      {
+        "area": "services/fleet-observer/stats-store.js",
+        "description": "在 pkt-002 的弹性 PG 统计 store（createResilientPgStatsStore 降级包装器 + 待写队列 + 恢复回放）之上新增 ping()：SQLite/内层 store 执行 SELECT 1 返回 backend；PG 包装器 degraded 时返回 {ok:false, backend:\"postgres\", error: reason}，healthy 时返回 ok；恢复（重开 PG 并回放 pending）仍由既有 flushPending()/maintenancePass 驱动。"
+      },
+      {
+        "area": "services/wanxing-facade/routes.js",
+        "description": "把 /healthz 的依赖探测抽成 probeDependencies 并新增 /readyz（own store + sub2api/registry/packs 检查，503 带原因；packs 在 readiness 下用实时探测避免暖 bookkeeping 缓存掩盖上游故障）与 /metrics（wanxing_facade_up/ready/check_ok{check=...}）；/healthz 保持 liveness HTTP 200 并追加 liveness:\"alive\"；启动期 mission sweep 与 retention sweep 在 store 不可用时改为告警降级而不是崩溃。"
+      },
+      {
+        "area": "services/wanxing-facade/store.js",
+        "description": "PG DDL 初始化失败不再中断启动：记下失败标记，由 ping() 在首次可达时幂等补跑 DDL 并返回 {ok:true, backend}；PG 不可达时 ping() 返回 {ok:false, backend:\"postgres\", error}。"
+      },
+      {
+        "area": "services/wanxing-facade/lib/prometheus.js",
+        "description": "新增零依赖 Prometheus 文本（0.0.4）渲染器：每指标一组 HELP/TYPE、标签转义、非有限值省略，供两个服务与测试共用。"
+      },
+      {
+        "area": "scripts/test-deploy-probes.mjs",
+        "description": "新增 10 个用例：A1 覆盖 observer store 故障/恢复、registry 上游故障/恢复、真实死端口 PG 下三个 store 构造与 ping（事件库落 degraded spool 并如实报告）、observer 与 facade 整体 200/503 行为、PG 降级 stats store 经 maintenancePass 恢复后 /readyz 回到 200、facade 上游（sub2api/registry/packs）故障与恢复；A2 覆盖 observer /metrics 的租约=1、队列深度=5、冷启=1、暖启=1 且逐行合法 Prometheus 文本（降级时省略数据序列），以及 facade /metrics 与渲染器单测。"
+      }
+    ],
+    "verification": [
+      {
+        "command": "NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-deploy-probes.mjs",
+        "result": "10 tests, 10 pass, 0 fail",
+        "status": "passed"
+      },
+      {
+        "command": "NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-stats-plane.mjs scripts/test-fleet-observer.mjs scripts/test-fleet-health.mjs scripts/test-fleet-health-board.mjs scripts/test-fleet-capacity-readers.mjs scripts/test-board-contract-shape.mjs scripts/test-wanxing-stats-pg-degrade.mjs scripts/test-wanxing-stats-pg-migration.mjs scripts/test-deploy-probes.mjs",
+        "result": "tests 111 / pass 109 / fail 0 / skipped 2（合并后 pkt-001 与 pkt-002 的定向套件一起通过）",
+        "status": "passed"
+      },
+      {
+        "command": "WANXING_PG_TEST_ADMIN_URI=\"postgresql://chengsishi@127.0.0.1:5432/postgres\" NODE_ENV=test node --test --test-concurrency=1 --test-timeout=180000 scripts/test-wanxing-stats-pg-migration.mjs scripts/test-wanxing-pg.mjs",
+        "result": "tests 4 / pass 1 / fail 0 / skipped 3：A1 迁移用例在真实临时 PG 库实跑通过（临时库已清理）；test-wanxing-pg 无 WANXING_PG_URI 按设计 skip",
+        "status": "passed"
+      },
+      {
+        "command": "NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 scripts/test-*.mjs",
+        "result": "tests 696 / pass 682 / fail 0 / skipped 14（全量 scripts/test-*.mjs，skip 为需要 PG env 的既有用例）",
+        "status": "passed"
+      },
+      {
+        "command": "git diff --check",
+        "result": "无输出，退出码 0",
+        "status": "passed"
+      }
+    ],
+    "risks": [
+      "PG 降级的事件库使用节点本地 <fleet-events.db>.degraded.db spool 且运行期不回切：PG 故障期间 /readyz 持续 503（store: 原因），需重启回 PG 并离线回放 spool 后才恢复 200。",
+      "PG 降级的统计 store 由 maintenancePass（或显式 flushPending）重连并回放待写队列后才回到 200；回放前 /readyz 报 stats_store: 原因，/metrics 仅输出 up/ready gauge。",
+      "facade /metrics 与 /readyz 每次都会做一轮依赖探测（sub2api/registry/packs 实时探测，单次 900ms 上限），高频抓取会带来额外上游请求。",
+      "K8s Deployment 的 liveness/readiness 探针路径与 Prometheus 抓取配置不在本包范围内，需要部署清单另行接线。"
+    ],
+    "followUps": [
+      "在部署清单把 livenessProbe 指向 /healthz、readinessProbe 指向 /readyz，并为 facade 与 observer 增加 /metrics 抓取任务。",
+      "degraded 事件 spool 的自动回灌与告警接入仍待后续迭代（pkt-002 已登记）。"
+    ]
+  },
+  "refs": [
+    {
+      "id": "fleet-observer-observer",
+      "path": "../../../../../services/fleet-observer/observer.js"
+    },
+    {
+      "id": "fleet-observer-store",
+      "path": "../../../../../services/fleet-observer/store.js"
+    },
+    {
+      "id": "fleet-observer-stats-store",
+      "path": "../../../../../services/fleet-observer/stats-store.js"
+    },
+    {
+      "id": "wanxing-facade-routes",
+      "path": "../../../../../services/wanxing-facade/routes.js"
+    },
+    {
+      "id": "wanxing-facade-store",
+      "path": "../../../../../services/wanxing-facade/store.js"
+    },
+    {
+      "id": "wanxing-facade-prometheus",
+      "path": "../../../../../services/wanxing-facade/lib/prometheus.js"
+    },
+    {
+      "id": "test-deploy-probes",
+      "path": "../../../../../scripts/test-deploy-probes.mjs"
+    },
+    {
+      "id": "blueprint-wanxing-runtime-deploy",
+      "path": "../../../../../product-blueprints/wanxing-runtime-deploy.yaml"
+    }
+  ],
+  "changelog": [
+    {
+      "version": "0.1.0",
+      "change": "由模板 doc-change-summary@1.0.0 初始化"
+    },
+    {
+      "version": "1.0.0",
+      "change": "补全 pkt-001 变更摘要：liveness/readiness 分层与 Prometheus 指标端点，含真实验证命令与遗留风险，状态提交评审"
+    },
+    {
+      "version": "1.1.0",
+      "change": "r1 重放到集成分支（含 pkt-002）：更新 observer 探针在 pkt-002 降级语义下的行为、恢复路径与验证记录"
+    }
+  ]
+}

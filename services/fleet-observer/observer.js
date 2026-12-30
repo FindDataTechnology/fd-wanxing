@@ -18,6 +18,7 @@ import { ulid } from "./ulid.js";
 import { createManagedInfraPlane } from "./managed-infra.js";
 import { createAlertNotifier } from "./alert-webhooks.js";
 import { createWorkloadPlane } from "./workload-plane.js";
+import { renderPrometheus } from "../wanxing-facade/lib/prometheus.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
 
@@ -103,6 +104,9 @@ export function createObserver({
   // env-provisioned collector token (hash lands in stats.db at boot; rotating
   // the env + rolling re-provisions).
   stats = null,
+  // Deploy-plane probes (pkt-001): injectable event store so a PG-unreachable
+  // store (no local SQLite fallback) can be driven through the probe routes.
+  eventStore = null,
   sub2api = null,
   collectorToken = "",
   // Managed infra plane (契约纳管 v0): per-endpoint probe timeout; a hung
@@ -127,7 +131,7 @@ export function createObserver({
   alertWebhookIntervalMs = 60_000,
   alertWebhookTimeoutMs = 5000,
 }) {
-  const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
+  const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
   const statsStore = stats
     ? stats
@@ -2159,7 +2163,158 @@ export function createObserver({
     res.json(result.quota);
   });
 
-  app.get("/healthz", (_req, res) => res.json({ ok: true, retention: retentionSnapshot(), ...degradedSnapshot() }));
+  // ── Deploy-plane probes (pkt-001: liveness / readiness split + metrics) ────
+  // /healthz is liveness truth only: the process answers 200 even when a
+  // dependency (PostgreSQL / registry upstream) is down, so a dependency blip
+  // never gets the pod restarted. The degraded appendix (pkt-002) still rides
+  // along so an operator sees which dependency is degraded and why.
+  // /readyz answers whether this pod can serve right now (event store + stats
+  // store reachability/degradation, plus the registry upstream when one is
+  // configured) and answers 503 naming the failing checks; it returns to 200
+  // once the dependency answers again (pkt-002 stats: after flushPending() /
+  // maintenancePass reopens PG and replays the pending queue; a PG-degraded
+  // event store reports 503 until the process restarts back onto PG).
+  const READINESS_PROBE_MS = 900;
+  const settleWithin = (promise, ms) => {
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), ms);
+      timer.unref?.();
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  };
+  async function probeRegistryUpstream() {
+    try {
+      const url = `${String(registryUrl).replace(/\/+$/, "")}/healthz`;
+      const r = await settleWithin(
+        (fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(READINESS_PROBE_MS) }),
+        READINESS_PROBE_MS,
+      );
+      if (r?.timedOut) return { ok: false, error: "probe timeout" };
+      // Real HTTP answer below 500 = reachable (same rule as the facade probe).
+      return r && Number(r.status) < 500 ? { ok: true } : { ok: false, error: `status ${r?.status ?? "unknown"}` };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e).slice(0, 200) };
+    }
+  }
+  const normalizeBackend = (b) => (b === "pg" ? "postgres" : b);
+  function probeDependencyStore(name, target) {
+    try {
+      // pkt-002 degraded stores keep answering (event spool / stats pending
+      // queue) while their PG backend is down: readiness must read the
+      // explicit degraded state, not a successful local query.
+      const st = typeof target?.status === "function" ? target.status() : null;
+      if (st && st.state === "degraded") {
+        const check = { name, ok: false, backend: normalizeBackend(st.backend) ?? "postgres", error: String(st.reason || "degraded").slice(0, 200) };
+        if (st.fallback) check.fallback = st.fallback;
+        return check;
+      }
+      const r = typeof target?.ping === "function" ? target.ping() : { ok: true };
+      const ok = r?.ok !== false;
+      const check = { name, ok };
+      const backend = normalizeBackend(r?.backend ?? st?.backend);
+      if (backend) check.backend = backend;
+      if (r?.fallback) check.fallback = r.fallback;
+      if (!ok) check.error = String(r?.error || r?.reason || "unavailable").slice(0, 200);
+      return check;
+    } catch (e) {
+      return { name, ok: false, error: String(e?.message || e).slice(0, 200) };
+    }
+  }
+  async function readinessProbe() {
+    const checks = [
+      probeDependencyStore("store", store),
+      probeDependencyStore("stats_store", statsStore),
+    ];
+    if (registryUrl) {
+      checks.push({ name: "registry", ...(await probeRegistryUpstream()) });
+    }
+    const ok = checks.every((c) => c.ok);
+    return {
+      ok,
+      checks,
+      reasons: checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error || "unavailable"}`),
+    };
+  }
+
+  // Prometheus scrape face (text format 0.0.4). Data series come from the same
+  // sources as the board/capacity read faces; a failed dependency read omits
+  // that series (never a faked 0) and the readiness gauge drops to 0.
+  function collectObserverMetrics(t, readyOk) {
+    const series = [
+      { name: "wanxing_observer_up", help: "fleet-observer liveness (1 = process alive)", type: "gauge", value: 1 },
+      { name: "wanxing_observer_ready", help: "fleet-observer readiness (1 = ready, 0 = dependency unavailable)", type: "gauge", value: readyOk ? 1 : 0 },
+    ];
+    // Data series all read the observer event store (lease table, cell/runner
+    // snapshots, hourly rollups). A PG-degraded store (pkt-002) only has its
+    // fresh local *.degraded.db spool — it would answer 0 for data that lives
+    // in PG, so the series are omitted instead of faking a zero; up/ready
+    // gauges above still tell the scraper the pod is alive but not ready.
+    const storeDegraded = eventStatus().state === "degraded";
+    // Active leases: runtime plane lease table, expired swept first — the
+    // same numbers workloadPlane.activeLeaseCount() reports.
+    if (!storeDegraded) try {
+      const leases = workloadPlane.activeLeaseCount();
+      series.push(
+        { name: "wanxing_active_leases", help: "Active runtime leases (status=active and unexpired)", type: "gauge", value: Number(leases?.active) || 0 },
+        { name: "wanxing_leases_released_total", help: "Runtime lease rows in status=released", type: "gauge", value: Number(leases?.released) || 0 },
+        { name: "wanxing_leases_expired_total", help: "Runtime lease rows in status=expired", type: "gauge", value: Number(leases?.expired) || 0 },
+        { name: "wanxing_leases_reclaimed_total", help: "Runtime lease rows in status=reclaimed", type: "gauge", value: Number(leases?.reclaimed) || 0 },
+      );
+    } catch (e) { say(`metrics: leases read failed: ${e?.message ?? e}`); }
+    // Queue depth: freshest cell_stats snapshot per cell inside the 30-minute
+    // window — the same "latest wins" aggregation the board publishes as
+    // shortterm.queued. Runner-reported queued counts are a different layer
+    // and stay a separate series (never summed into one number).
+    if (!storeDegraded) try {
+      const since = t - 30 * 60_000;
+      const cells = store.kindSince(["cell_stats"], since);
+      const seenCells = new Set();
+      let queueDepth = 0;
+      for (let i = cells.length - 1; i >= 0; i--) {
+        const e = cells[i];
+        if (!e.agent || seenCells.has(e.agent)) continue;
+        seenCells.add(e.agent);
+        queueDepth += Number(e.payload?.executions?.queued) || 0;
+      }
+      series.push({ name: "wanxing_queue_depth", help: "Queued executions across the freshest cell_stats snapshot per cell (30m window)", type: "gauge", value: queueDepth });
+      const runners = store.kindSince(["runner_stats"], since);
+      const seenRunners = new Set();
+      let runnerQueued = 0;
+      for (let i = runners.length - 1; i >= 0; i--) {
+        const e = runners[i];
+        if (!e.runner || seenRunners.has(e.runner)) continue;
+        seenRunners.add(e.runner);
+        const q = Number(e.payload?.queued);
+        if (Number.isFinite(q)) runnerQueued += q;
+      }
+      series.push({ name: "wanxing_runner_queue_depth", help: "Queued jobs reported by the freshest runner_stats snapshot per runner (30m window)", type: "gauge", value: runnerQueued });
+    } catch (e) { say(`metrics: queue depth read failed: ${e?.message ?? e}`); }
+    // Cold starts: cumulative cold/warm wakes recorded by the hourly rollups.
+    if (!storeDegraded) try {
+      const wakes = store.rollupColdWakesTotal();
+      series.push(
+        { name: "wanxing_cold_wakes_total", help: "Cold-start wake count recorded in hourly rollups", type: "counter", value: Number(wakes?.cold_wakes) || 0 },
+        { name: "wanxing_warm_wakes_total", help: "Warm-wake count recorded in hourly rollups", type: "counter", value: Number(wakes?.warm_wakes) || 0 },
+      );
+    } catch (e) { say(`metrics: cold wakes read failed: ${e?.message ?? e}`); }
+    return series;
+  }
+
+  app.get("/healthz", (_req, res) => res.json({ ok: true, liveness: "alive", retention: retentionSnapshot(), ...degradedSnapshot() }));
+
+  app.get("/readyz", async (_req, res) => {
+    const r = await readinessProbe();
+    res.status(r.ok ? 200 : 503).json({ ok: r.ok, checks: r.checks, reasons: r.reasons, checked_at: now() });
+  });
+
+  app.get("/metrics", async (_req, res) => {
+    const t = now();
+    const ready = await readinessProbe();
+    const body = renderPrometheus(collectObserverMetrics(t, ready.ok));
+    res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.status(200).send(body);
+  });
 
   return {
     app,
@@ -2173,6 +2328,7 @@ export function createObserver({
     evaluateHealth,
     healthSnapshot,
     retentionSnapshot,
+    readinessProbe,
     runnerLiveness,
     collectorLiveness,
     leaseSnapshot,

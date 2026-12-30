@@ -471,6 +471,17 @@ function buildStatsStore(db, { backend = "sqlite" } = {}) {
   return {
     db,
     backend,
+    // Deploy-plane readiness probe (pkt-001): cheap reachability ping. The
+    // PG schema/DDL runs on every successful open (openInner), so this only
+    // answers whether the database behind this store is reachable right now.
+    ping() {
+      try {
+        db.prepare("SELECT 1 AS ok").get();
+        return { ok: true, backend };
+      } catch (e) {
+        return { ok: false, backend, error: String(e?.message ?? e) };
+      }
+    },
     recordUsage,
     rollupDay,
     pruneDetail,
@@ -818,6 +829,14 @@ function createResilientPgStatsStore(url, openInner, { pendingFile = null } = {}
       if (inner) { try { inner.close?.(); } catch { /* already gone */ } }
       inner = null;
       healthy = false;
+    },
+    // Deploy-plane readiness probe (pkt-001): honest reachability of the PG
+    // backend. While degraded it reports the recorded reason (never a fake ok
+    // from a local fallback); recovery to ok stays with flushPending() /
+    // maintenancePass(), which reopens PG and replays the pending queue.
+    ping() {
+      if (!healthy) return { ok: false, backend: "postgres", error: reason ?? "stats backend unavailable" };
+      return { ok: true, backend: "postgres" };
     },
     status,
     isDegraded: () => !healthy,
