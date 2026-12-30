@@ -4,6 +4,11 @@ name: tests
 
 on:
   workflow_dispatch:
+    inputs:
+      sha:
+        description: commit sha to verify
+        required: false
+        type: string
   push:
     branches: [main, "tide-ci/**"]
   pull_request:
