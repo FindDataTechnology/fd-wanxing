@@ -95,7 +95,7 @@ test("observer: two models per agent → rollup_day splits rows (record-model-on
     });
     await post({ id: "a", model: "m-A" });
     await post({ id: "b", model: "m-B" });
-    obs.rollupPass(48);
+    await obs.rollupPass(48);
     const rows = obs.statsStore.grouped(0, "model");
     const models = rows.filter((r) => r.source === "fleet").map((r) => r.model).sort();
     assert.deepEqual(models, ["m-A", "m-B"]);

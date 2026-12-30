@@ -92,7 +92,7 @@ test("rollup: buckets exact and recompute idempotent; retention keeps rollups", 
       ev({ kind: "resumed", ts: t0 - 60_000 }),
       ev({ kind: "reaped", ts: t0 - 10, payload: { reason: "budget" } }),
     ] });
-    const pass1 = obs.rollupPass(48);
+    const pass1 = await obs.rollupPass(48);
     assert.ok(pass1.agents >= 1);
     const key = new Date(t0).toISOString().slice(0, 13) + ":00";
     const rows1 = obs.store.rollupRows([key]);
@@ -105,7 +105,7 @@ test("rollup: buckets exact and recompute idempotent; retention keeps rollups", 
     assert.equal(r.wake_p95_ms, 900);
     assert.ok(r.paused_minutes > 9 && r.paused_minutes <= 10.5, `paused_minutes=${r.paused_minutes}`);
     // idempotent recompute: same values, not doubled
-    obs.rollupPass(48);
+    await obs.rollupPass(48);
     const r2 = obs.store.rollupRows([key]).find((x) => x.agent === "packs-p1-deployments-a1");
     assert.equal(r2.turns, r.turns);
     // retention removes old raw rows but keeps rollups
@@ -402,14 +402,14 @@ test("rollup progress: a rewound progress row heals the hole in one pass; kill+r
     const before = obs.store.rollupRows([new Date(oldHour).toISOString().slice(0, 13) + ":00"]);
     assert.equal(before.length, 0, "hole exists before the pass");
 
-    const pass = obs.rollupPass();
+    const pass = await obs.rollupPass();
     assert.ok(pass.catchUp >= 2, `catch-up walked the gap (${pass.catchUp})`);
     const healed = obs.store.rollupRows([new Date(oldHour).toISOString().slice(0, 13) + ":00"]);
     assert.equal(healed.length, 1, "72h-old bucket healed");
     assert.equal(healed[0].turns, 1);
 
     // Kill+rerun: idempotent overwrite, no doubling.
-    const pass2 = obs.rollupPass();
+    const pass2 = await obs.rollupPass();
     const healed2 = obs.store.rollupRows([new Date(oldHour).toISOString().slice(0, 13) + ":00"]);
     assert.equal(healed2[0].turns, 1);
     assert.equal(pass2.catchUp, 0, "second pass is fully caught up");
@@ -420,11 +420,31 @@ test("rollup progress: a rewound progress row heals the hole in one pass; kill+r
 test("rollup progress: first run on a fresh store is retention-bounded and completes", async () => {
   const { obs, srv } = await harness();
   try {
-  const pass = obs.rollupPass();
+  const pass = await obs.rollupPass();
   // 336 buckets + current = the whole window walked once, no rescan loop
   assert.ok(pass.catchUp > 300 && pass.catchUp <= 337, `bounded first walk (${pass.catchUp})`);
-  const pass2 = obs.rollupPass();
+  const pass2 = await obs.rollupPass();
   assert.equal(pass2.catchUp, 0, "second pass caught up");
+  } finally { obs.close(); srv.close(); }
+});
+
+test("rollup catch-up yields to the event loop between hour buckets", async () => {
+  const { obs, srv } = await harness();
+  try {
+    const t0 = now();
+    const oldHour = t0 - 72 * 3600_000;
+    obs.store.insertMany([
+      { id: "yield-1", source: "runner:cheap1", agent: "packs-p1-deployments-a1", kind: "turn_ended", ts: oldHour, ingested_at: t0, payload: JSON.stringify({ outcome: "ok" }) },
+    ], t0);
+    obs.store.metaSet("rollup_progress_hour", new Date(oldHour).toISOString().slice(0, 13) + ":00");
+    const order = [];
+    const p = obs.rollupPass();
+    setImmediate(() => order.push("tick"));
+    const res = await p;
+    order.push("pass-done");
+    assert.ok(res.catchUp >= 2, `catch-up walked the gap (${res.catchUp})`);
+    assert.equal(order[0], "tick", "a queued callback ran while catch-up was still walking buckets");
+    assert.equal(order[1], "pass-done");
   } finally { obs.close(); srv.close(); }
 });
 
@@ -539,7 +559,7 @@ test("maintenance: the scheduled pass actually expires raw events and keeps roll
     const t0 = now();
     obs.store.insertMany([ev({ id: ulid(t0), ts: t0 })], t0);
     const key = new Date(t0).toISOString().slice(0, 13) + ":00";
-    obs.rollupPass(48);
+    await obs.rollupPass(48);
     const rollupsBefore = obs.store.rollupRows([key]).length;
     assert.ok(rollupsBefore > 0, "rollup row exists before retention");
 
@@ -1117,7 +1137,7 @@ test("board-spend: rollup excludes pending settlement from usd/minutes (board-sp
       ev({ agent: "packs-a-deployments-agent", kind: "settled", ts: t0 - 200, payload: { minutes_billed: 3, usd: 0.9, settlement_status: "pending" } }),
       ev({ agent: "packs-a-deployments-agent", kind: "settled", ts: t0 - 100, payload: { minutes_billed: 0, usd: 0, settlement_status: "waived" } }),
     ] });
-    obs.rollupPass(48);
+    await obs.rollupPass(48);
     const key = new Date(t0).toISOString().slice(0, 13) + ":00";
     const r = obs.store.rollupRows([key]).find((x) => x.agent === "packs-a-deployments-agent");
     assert.ok(r, "rollup row exists");

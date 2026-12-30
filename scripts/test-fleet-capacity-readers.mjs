@@ -65,7 +65,7 @@ test("ingest: lease/attempt/lane/latency are normalised; missing stays NULL, zer
       e({ payload: { session: "s1", harness: "dsh", model: "m", tokens: 3, outcome: "ok", duration_ms: 2000, lease_id: "lease-1", attempt: 2, credential_lane: "dsh", latency: { queue_ms: 0, spawn_ms: 5, first_token_ms: 20, tools_ms: null, settle_ms: null } } }),
       e({ payload: { session: "s2", harness: "acp-claude-code", model: "m", tokens: 3, outcome: "error", error_kind: "timeout", duration_ms: 10000, attempt: "bad", credential_lane: 42, latency: { queue_ms: "bad" } } }),
     ])).status, 200);
-    obs.rollupPass(8);
+    await obs.rollupPass(8);
     const db = new Database(path.join(dir, "stats.db"), { readonly: true });
     try {
       const rows = db.prepare("SELECT * FROM usage_rows ORDER BY session").all();
@@ -114,7 +114,7 @@ test("rollup: avg/cold/warm/error_kinds and rollup_harness_hour (wake=0 warm, ab
       e("turn_ended", t - 400, { session: "cold", harness: "acp-claude-code", outcome: "error", error_kind: "timeout", duration_ms: 10000, model: "m", tokens: 1 }),
       e("turn_ended", t - 300, { session: "unknown", harness: "acp-claude-code", outcome: "ok", duration_ms: 4000, model: "m", tokens: 1 }),
     ]);
-    obs.rollupPass(8);
+    await obs.rollupPass(8);
     const key = new Date(t).toISOString().slice(0, 13) + ":00";
     const row = obs.store.rollupRows([key]).find((r) => r.agent === "packs-p1-a1");
     assert.equal(row.avg_turn_ms, 5333);

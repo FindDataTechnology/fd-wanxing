@@ -96,7 +96,7 @@ async function harness() {
   ]);
 
   // rollup/health 是定时器驱动的，测试里手动推一次，不依赖墙钟。
-  observer.rollupPass();
+  await observer.rollupPass();
   observer.evaluateHealth();
   clock.value = BASE + 1000;
 

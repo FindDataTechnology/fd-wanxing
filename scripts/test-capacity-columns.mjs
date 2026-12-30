@@ -78,7 +78,7 @@ test("A1: capacity read face gives queue_depth, cold_wake_ratio and all five lat
       turn(t - 200, { session: "s5", duration_ms: 1000, lease: "lease-5" }),
     ]);
     assert.equal(res.status, 200);
-    obs.rollupPass(8);
+    await obs.rollupPass(8);
 
     const cap = obs.capacitySnapshot(now(), 2 * 3600_000);
     // queue depth: real value rebuilt from queue_ms (not null, not 0)
@@ -112,7 +112,7 @@ test("A1: unreported segments are null and named in unknowns (never 0)", async (
       turn(t - 1000, { session: "s1", duration_ms: 2000, lease: "lease-1", latency: { queue_ms: 500, spawn_ms: 0 } }),
       turn(t - 2000, { session: "s2", duration_ms: 2000, lease: "lease-2", latency: { queue_ms: 0, spawn_ms: 100 } }),
     ]);
-    obs.rollupPass(8);
+    await obs.rollupPass(8);
     const cap = obs.capacitySnapshot(now(), 2 * 3600_000);
     assert.equal(cap.latency_ms.queue_ms, 250);
     assert.equal(cap.latency_ms.spawn_ms, 50);

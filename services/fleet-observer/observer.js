@@ -755,7 +755,13 @@ export function createObserver({
   // overwrites. The cap (≤ retention window) also bounds a corrupt/rewound
   // clock from triggering a full-history rescan.
   const ROLLUP_PROGRESS_KEY = "rollup_progress_hour";
-  function rollupPass(bootWindowHours = 3) {
+  //
+  // Async since rollout-catchup-yield: the catch-up loop walks up to the whole
+  // retention window (336 hourly buckets on a 14d window) and each bucket runs
+  // several PG statements through the synchronous pg driver — every statement
+  // blocks the main thread. Yielding after each bucket keeps /healthz answerable
+  // while a backlog is being walked (a caught-up pass yields 3 times: ~1ms each).
+  async function rollupPass(bootWindowHours = 3) {
     const t = now();
     const currentHour = hourKeyOf(t);
     const prevHour = hourKeyOf(t - 3600_000);
@@ -774,6 +780,7 @@ export function createObserver({
       for (const hk of hours) {
         const s = Date.parse(hk.slice(0, 13) + ":00:00Z");
         n += store.rollupHour(hk, s, s + 3600_000);
+        await yieldToEventLoop();
       }
       store.metaSet(ROLLUP_PROGRESS_KEY, prevHour);
       return { hours: hours.size, agents: n, catchUp: 0 };
@@ -791,6 +798,7 @@ export function createObserver({
       n += store.rollupHourCommit(hk, s, s + 3600_000, ROLLUP_PROGRESS_KEY, hk);
       s += 3600_000;
       done += 1;
+      await yieldToEventLoop();
     }
     // The final commit above also advanced progress to prevHour; the current
     // (incomplete) hour gets its routine idempotent recompute outside progress.
@@ -836,7 +844,7 @@ export function createObserver({
       } catch (e) { say(`stats pending flush failed: ${e.message}`); }
     }
     stage.flush_ms = Date.now() - a; a = Date.now();
-    try { rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
+    try { await rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
     stage.rollup_ms = Date.now() - a; a = Date.now();
     await yieldToEventLoop();
     // Health rides the rollup cadence, NOT the board read: a silently-failing
@@ -851,7 +859,9 @@ export function createObserver({
       try {
         const dayNow = new Date(now()).toISOString().slice(0, 10);
         statsStore.rollupDay(dayNow);
+        await yieldToEventLoop();
         statsStore.rollupDay(new Date(now() - 86_400_000).toISOString().slice(0, 10));
+        await yieldToEventLoop();
         statsStore.pruneDetail(now());
       } catch (e) { say(`stats rollup failed: ${e.message}`); }
     }
@@ -1121,7 +1131,7 @@ export function createObserver({
     res.json(capacitySnapshot(now(), 2 * 3600_000));
   });
 
-  app.get("/api/fleet/v1/board", (_req, res) => {
+  app.get("/api/fleet/v1/board", async (_req, res) => {
     if (!requireToken(_req, res)) return;
     const t = now();
     const since24 = t - 24 * 3600_000;
@@ -1133,7 +1143,12 @@ export function createObserver({
     // 1M/day full-window board read measured 24s — see bench-fleet-million).
     const hourKeys = [];
     for (let i = 0; i < 24; i++) hourKeys.push(hourKeyOf(t - i * 3600_000));
-    if (!booted) { try { rollupPass(); } catch {} booted = true; } // progress-driven catch-up runs on first pass
+    if (!booted) {
+      // progress-driven catch-up runs ahead of the first board read (async since
+      // rollout-catchup-yield: awaits the pass so the read sees the rolled-up rows)
+      booted = true;
+      try { await rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
+    }
     const rows = store.rollupRows(hourKeys);
     const agg = { turns: 0, errors: 0, minutes_billed: 0, usd: 0, budget_kills: 0 };
     const agents = new Set();

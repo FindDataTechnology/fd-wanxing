@@ -33,7 +33,7 @@ async function harness() {
   const observer = createObserver({ dataRoot, ingestToken: TOKEN, now: () => clock.value, log: () => {} });
   // The observer runs rollup and health on its own timer; tests drive both by
   // hand so the assertions do not depend on a wall clock or a live interval.
-  const tick = () => { observer.rollupPass(); observer.evaluateHealth(); };
+  const tick = async () => { await observer.rollupPass(); observer.evaluateHealth(); };
   const server = http.createServer(observer.app);
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -76,7 +76,7 @@ test("2.1 board exposes agent_health and leaves the existing shape untouched", a
         ...turn("good", 1, { ok: true }).events,
       ] }),
     });
-    h.tick();
+    await h.tick();
     const board = await h.call("/api/fleet/v1/board");
     assert.equal(board.status, 200);
 
@@ -114,7 +114,7 @@ test("2.1 cell:* identities never appear in agent_health", async () => {
         ...turn("real", 1, { ok: true }).events,
       ] }),
     });
-    h.tick();
+    await h.tick();
     const board = await h.call("/api/fleet/v1/board");
     const agents = (board.body.agent_health ?? []).map((x) => x.agent);
     assert.ok(!agents.some((a) => a.startsWith("cell:")), `cell identity leaked: ${JSON.stringify(agents)}`);
@@ -136,9 +136,9 @@ test("2.2 a transition emits one agent_unhealthy, repeats emit nothing, recovery
     });
     for (const off of [1, 2, 3]) await post(turn("flaky", off, { ok: false }).events);
 
-    h.tick();
+    await h.tick();
     await h.call("/api/fleet/v1/board");
-    h.tick();
+    await h.tick();
     await h.call("/api/fleet/v1/board"); // second pass, same since ⇒ must not re-emit
 
     const tl = await h.call("/api/fleet/v1/agents/flaky/timeline");
@@ -151,7 +151,7 @@ test("2.2 a transition emits one agent_unhealthy, repeats emit nothing, recovery
     // behaves, and why recovery can lag by up to an hour.
     h.clock.value += HOUR;
     await post(turnAt("flaky", h.clock.value, { ok: true }).events);
-    h.tick();
+    await h.tick();
     await h.call("/api/fleet/v1/board");
 
     const tl2 = await h.call("/api/fleet/v1/agents/flaky/timeline");

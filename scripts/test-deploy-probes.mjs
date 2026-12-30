@@ -391,7 +391,7 @@ test("A2 observer /metrics: Prometheus text with active leases, queue depth and 
       }),
     });
     assert.equal(ing.status, 200);
-    h.obs.rollupPass(48);
+    await h.obs.rollupPass(48);
 
     const res = await fetch(`${h.base}/metrics`);
     assert.equal(res.status, 200);

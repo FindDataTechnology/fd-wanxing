@@ -74,7 +74,7 @@ for (let done = 0; done < TOTAL; done += BATCH) {
 const ingestMs = performance.now() - t0;
 
 const t1 = performance.now();
-obs.rollupPass(26); // a day's worth of hour recomputes
+await obs.rollupPass(26); // a day's worth of hour recomputes
 const rollupMs = performance.now() - t1;
 
 const t2 = performance.now();
