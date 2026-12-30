@@ -281,6 +281,55 @@ test("A1 observer: PG-degraded stats store recovers through maintenancePass and 
   }
 });
 
+test("A1 observer: stats store PG outage after boot flips /readyz 503 and recovers via maintenancePass", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pkt002-stats-runtime-"));
+  let backendUp = true;
+  const stats = createStatsStore({
+    pgUri: "postgresql://fake/pkt002-runtime",
+    openPg: () => {
+      const inner = createStatsStore({ file: path.join(dir, `stats-${rand()}.db`) });
+      return new Proxy(inner, {
+        get(target, prop) {
+          if (prop === "ping") {
+            return () => (backendUp
+              ? { ok: true, backend: "postgres" }
+              : { ok: false, backend: "postgres", error: "connect ECONNREFUSED 127.0.0.1:1" });
+          }
+          const v = target[prop];
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
+    },
+  });
+  const h = await observerHarness({ extra: { stats } });
+  try {
+    assert.equal((await fetch(`${h.base}/readyz`)).status, 200, "ready while the stats backend answers");
+
+    // PostgreSQL becomes unreachable after a healthy boot: the live readiness
+    // probe must notice through the inner store instead of trusting the last
+    // successful open; liveness stays 200.
+    backendUp = false;
+    assert.equal((await fetch(`${h.base}/healthz`)).status, 200);
+    const down = await fetch(`${h.base}/readyz`);
+    assert.equal(down.status, 503);
+    const downBody = await down.json();
+    assert.ok(downBody.reasons.some((r) => r.startsWith("stats_store:") && /ECONNREFUSED/.test(r)), JSON.stringify(downBody.reasons));
+    assert.equal(downBody.checks.find((c) => c.name === "stats_store").ok, false);
+    assert.equal(h.obs.statsStore.status().state, "degraded");
+
+    // Recovery reopens PG through the maintenance pass; the next probe is 200.
+    backendUp = true;
+    h.obs.maintenancePass();
+    assert.equal(h.obs.statsStore.status().state, "ok");
+    const recovered = await fetch(`${h.base}/readyz`);
+    assert.equal(recovered.status, 200);
+    assert.deepEqual((await recovered.json()).reasons, []);
+  } finally {
+    await h.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ── A2: fleet-observer Prometheus metrics ────────────────────────────────────
 
 test("A2 observer /metrics: Prometheus text with active leases, queue depth and cold-start wakes", async () => {
