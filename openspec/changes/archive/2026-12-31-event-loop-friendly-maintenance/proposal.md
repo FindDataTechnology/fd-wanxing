@@ -33,3 +33,14 @@ lane: fix
 
 - rollup 的 catch-up 循环（最多 `retentionMs/1h = 336` 轮）与 `statsStore.rollupDay/pruneDetail` 仍是同步调用，本次只按实测数据（每轮 0–2ms，整轮 ≤1s）留作已知项；数据量再长一个量级时同样需要分批让出。
 - 上线后需在 prod 复核：新 pod 不再被 liveness 杀、`/healthz` 与 `/metrics` 在 maintenance pass 期间保持响应、`/data/fleet-events.db` 旧积压被清掉且 ingest 恢复。
+
+## 上线复核（2026-12-31，prod `fd-prod`）
+
+- `fd-wanxing@24a621a` → `images` run 52855357788 绿、cheap9 中继到 ccr → `fd-infra-deploy@98e906fb` 把 `fleet-observer`/`wanxing-facade` 滚到 `sha-24a621a`，ArgoCD `all-services-prod` 两个 Deployment/Service 均为 Synced+Healthy。
+- 新 pod `fleet-observer-cd98468bc-h4h2l`：启动 23:12:25Z，到 23:22Z 连续 0 重启、Ready=true（旧 `sha-7a75984` pod 每 60–75s 被 liveness 杀一次，3h57m 重启 20 次）；login 后唯一两次 `Unhealthy` 在 23:15:15–18Z（一次约 4.4s 的瞬时阻塞），此后未再出现。
+- 事实校正：prod observer 的**事件库后端是 PG**（env `WANXING_PG_URI`，pg-sync 同步驱动，每次 PG 往返都阻塞主线程），`/data/fleet-events.db`（181MB、236,798 行）是切 PG 前遗留的旧 SQLite 文件、已无写入（最后写入 2026-12-22）。因此上面 3.3s 的 `retain` 实测来自旧 SQLite 文件，不是线上读写路径；线上 `retain` 本轮只删了 10–17 行。pg-sync 会把 `rowid` 改写为 `ctid`，分批删除在 PG 上同样成立。
+- 仍然成立的部分：`maintenancePass` 在 pg-sync 下每个查询都同步阻塞主线程，拆成 async + 阶段间/批间让出后，event loop 每轮都能处理探针；是否完全归因于本次改动仍需在后续迭代里加事件循环延迟观测来证实（本轮只有「0 重启 + 探针无连续失败」的观测证据）。
+
+### 本轮另发现的 infra 风险（不在本 change 范围）
+
+- cheap-5 上 `node-debugger-privileged/image-gc-cheap5`（每 5 分钟、`THRESHOLD` 默认 65%、`crictl rmi --prune`）会把「刚拉下来、还没有容器引用」的新镜像当垃圾删掉：本次 rollout 新镜像在 06:55 拉齐后被 07:00 的 GC 删掉（日志 `Deleted: ccr.ccs.tencentyun.com/yizuo/fleet-observer:sha-24a621a`），kubelet 重新拉取耗时 16m43s。为让本次上线完成，临时 `suspend=true` 了该 CronJob，pod 就绪后已恢复（`suspend=false`）。
