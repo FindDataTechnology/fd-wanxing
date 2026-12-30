@@ -545,7 +545,7 @@ test("maintenance: the scheduled pass actually expires raw events and keeps roll
 
     // 20 days later: the raw row is past the 14-day window, the rollup is not.
     clockMs += 20 * 24 * 3600_000;
-    obs.maintenancePass();
+    await obs.maintenancePass();
 
     assert.equal(obs.store.timeline("packs-p1-deployments-a1", { limit: 100 }).length, 0, "raw row expired");
     assert.equal(obs.store.rollupRows([key]).length, rollupsBefore, "rollup rows survive retention");
@@ -567,7 +567,7 @@ test("maintenance: a retention policy that never ran is distinguishable from one
     assert.equal(res.status, 200, "readiness must not fail on a retention problem");
     assert.equal((await res.json()).retention.state, "never");
 
-    obs.maintenancePass();
+    await obs.maintenancePass();
     const ok = obs.retentionSnapshot();
     assert.equal(ok.state, "ok");
     assert.equal(ok.error, null);
@@ -575,7 +575,7 @@ test("maintenance: a retention policy that never ran is distinguishable from one
     // A wedged DELETE must not look like a healthy empty window.
     const realRetain = obs.store.retain;
     obs.store.retain = () => { throw new Error("disk full"); };
-    obs.maintenancePass();
+    await obs.maintenancePass();
     const failing = obs.retentionSnapshot();
     assert.equal(failing.state, "failing");
     assert.match(String(failing.error), /disk full/);
@@ -586,10 +586,51 @@ test("maintenance: a retention policy that never ran is distinguishable from one
   }
 });
 
+test("maintenance: a large retention backlog expires in batches and yields to the event loop between them", async () => {
+  const { obs, srv } = await harness();
+  try {
+    const t0 = now();
+    const rows = [];
+    for (let i = 0; i < 3000; i++) rows.push(ev({ id: `ret-${i}`, ts: t0 - i, payload: {} }));
+    obs.store.insertMany(rows, t0);
+    assert.equal(obs.store.timeline("packs-p1-deployments-a1", { limit: 10 ** 6 }).length, 3000);
+
+    // Spy on the real delete: it must be called in bounded batches, and the
+    // event loop must get a turn (a setImmediate scheduled during the first
+    // batch has to run before the second batch is issued). One unbounded
+    // DELETE blocked /healthz 3.3s on prod data and got the pod killed.
+    const realRetain = obs.store.retain;
+    const limits = [];
+    let yieldedDuringPass = false;
+    let ticked = false;
+    obs.store.retain = (nx, rx, opts = {}) => {
+      const n = realRetain(nx, rx, opts);
+      limits.push(opts.limit ?? 0);
+      if (limits.length === 1 && !ticked) setImmediate(() => { ticked = true; });
+      if (limits.length > 1 && ticked) yieldedDuringPass = true;
+      return n;
+    };
+
+    clockMs += 20 * 24 * 3600_000;
+    await obs.maintenancePass();
+
+    assert.ok(limits.length >= 2, `retention must be split into batches, calls=${limits.length}`);
+    assert.ok(limits.every((l) => l > 0 && l <= 2000), `each batch is bounded: ${limits.join(",")}`);
+    assert.ok(yieldedDuringPass, "event loop was not yielded between retention batches");
+    assert.equal(obs.store.timeline("packs-p1-deployments-a1", { limit: 10 ** 6 }).length, 0, "backlog fully expired");
+    const snap = obs.retentionSnapshot();
+    assert.equal(snap.state, "ok");
+    assert.equal(snap.retained_rows, 3000);
+    obs.store.retain = realRetain;
+  } finally {
+    obs.close(); srv.close(); clockMs = 1_800_001_234_567;
+  }
+});
+
 test("maintenance: a stale pass is reported as stale, not ok", async () => {
   const { obs, srv } = await harness();
   try {
-    obs.maintenancePass();
+    await obs.maintenancePass();
     assert.equal(obs.retentionSnapshot().state, "ok");
     // The timer owns the beat; if it stops (or the process is wedged), the
     // snapshot must say so instead of repeating the last success forever.

@@ -1275,8 +1275,15 @@ export function createEventStore({ file, pgUri } = {}) {
     },
 
     // Retention: raw events older than the window go; rollups stay forever.
-    retain(nowMs, retentionMs) {
-      return db.prepare(`DELETE FROM events WHERE ts < ?`).run(nowMs - retentionMs).changes;
+    // `limit > 0` bounds ONE delete so a 14-day backlog (135k rows in prod on
+    // 2026-12-31 took 3.3s in a single statement) is expired in chunks with
+    // yields between them instead of one blocking DELETE.
+    retain(nowMs, retentionMs, { limit = 0 } = {}) {
+      const cutoff = nowMs - retentionMs;
+      if (limit > 0) {
+        return db.prepare(`DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE ts < ? LIMIT ?)`).run(cutoff, limit).changes;
+      }
+      return db.prepare(`DELETE FROM events WHERE ts < ?`).run(cutoff).changes;
     },
 
     // ── Rollup (idempotent recompute per hour) ─────────────────────────────

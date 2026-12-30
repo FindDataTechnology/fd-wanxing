@@ -77,6 +77,11 @@ const nullableAttempt = (v) => {
 };
 const latencyField = (p, name) => nullableInt(p?.latency?.[`${name}_ms`]);
 
+// A yield that lets pending I/O (liveness/readiness probes, HTTP requests) run
+// between maintenance chunks. setImmediate is the right primitive: it returns
+// to the poll phase instead of waiting for the next timer tick.
+const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
+
 export function createObserver({
   dataRoot,
   ingestToken,
@@ -87,6 +92,10 @@ export function createObserver({
   pollIntervalMs = 30_000,
   rollupIntervalMs = 60_000,
   retentionMs = 14 * 24 * 3600_000,
+  // Retention deletes in bounded batches (see maintenancePass): a single
+  // 135k-row DELETE measured 3.3s and blocked /healthz past the 3s liveness
+  // timeout on prod data, so the pod died mid-pass and never expired anything.
+  retentionBatchRows = 2000,
   // A public endpoint starts life with no beats: `never` is the honest state,
   // not "lost" and not "ok". Callers override to match the runner's real beat.
   runnerSilenceMs = 5 * 60_000,
@@ -773,7 +782,17 @@ export function createObserver({
   // and exported so tests drive it by hand (same convention as `rollupPass` and
   // `evaluateHealth`): a pass that can only run on a 60s timer is a pass that
   // cannot be tested, which is how the retention call went missing.
-  function maintenancePass() {
+  //
+  // Async since event-loop-friendly-maintenance: retention expires the backlog
+  // in bounded batches with a yield between them. A single DELETE of the 14-day
+  // backlog (135k rows, measured 3.3s) blocked /healthz past the 3s liveness
+  // timeout, so the pod was killed mid-pass, rolled back the DELETE, restarted
+  // and was killed again — the expiry could never finish and ingest died with it.
+  let maintenanceRunning = false;
+  async function maintenancePass() {
+    if (maintenanceRunning) return;
+    maintenanceRunning = true;
+    try {
     // Pending stats writes queued while PG was unavailable are retried first
     // on the maintenance cadence; recovery is reported in the log and status.
     const stBefore = statsStatus();
@@ -787,10 +806,12 @@ export function createObserver({
       } catch (e) { say(`stats pending flush failed: ${e.message}`); }
     }
     try { rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
+    await yieldToEventLoop();
     // Health rides the rollup cadence, NOT the board read: a silently-failing
     // agent must be announced even when nobody opens a panel. Board reads only
     // refresh it when the cached pass is older than two intervals.
     try { evaluateHealth(); } catch (e) { say(`health pass failed: ${e.message}`); }
+    await yieldToEventLoop();
     // Stats hygiene rides along: daily rollup for yesterday+today + detail prune.
     // Skipped while degraded — rollupDay/pruneDetail require the PG store.
     if (statsStatus().state !== "degraded") {
@@ -801,21 +822,31 @@ export function createObserver({
         statsStore.pruneDetail(now());
       } catch (e) { say(`stats rollup failed: ${e.message}`); }
     }
+    await yieldToEventLoop();
     // Retention rides the same cadence (fleet-observability: raw events expire
     // after `retentionMs`, hour rollups stay forever). This call was lost when
     // the timer was rewritten in 20fcb86 — `store.retain()` survived with no
     // caller, the events table grew unbounded, and nothing looked wrong. Bound
-    // it here so the pass and the policy share one clock.
+    // it here so the pass and the policy share one clock. Batched: see above.
     try {
-      const retainedRows = store.retain(now(), retentionMs);
+      let retainedRows = 0;
+      for (;;) {
+        const n = store.retain(now(), retentionMs, { limit: retentionBatchRows });
+        retainedRows += n;
+        if (n < retentionBatchRows) break;
+        await yieldToEventLoop();
+      }
       lastRetention = { at: now(), rows: retainedRows, error: null };
     } catch (e) {
       lastRetention = { ...lastRetention, error: e.message };
       say(`retention failed: ${e.message}`);
     }
+    } finally {
+      maintenanceRunning = false;
+    }
   }
 
-  const rollupTimer = setInterval(maintenancePass, rollupIntervalMs);
+  const rollupTimer = setInterval(() => { maintenancePass().catch((e) => say(`maintenance pass failed: ${e?.message ?? e}`)); }, rollupIntervalMs);
   rollupTimer.unref?.();
 
   // ── sub2api pull (add-stats-plane-v1 D3): hourly, read-only admin API,

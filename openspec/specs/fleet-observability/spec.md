@@ -447,3 +447,13 @@ fleet-observer 与 wanxing-facade SHALL 各暴露 `/metrics`，以合规 Prometh
 - **GIVEN** 运行中的 observer，缓存开启（默认 1000ms）
 - **WHEN** 运行 `node scripts/test-wanxing-runtime-stories.mjs --story us-wxr-metrics-scrape-cache --scenario A1`
 - **THEN** 退出 0：TTL 内第二次抓取为 `hit` 且 `Age=0`、不再读 store；过期后重算并反映新租约计数；5 个并发抓取只读一次 store（慢依赖 harness 下 `coalesced>=1`）；`metricsCacheMs:0` 时两次抓取读穿 2 次
+
+### Requirement: 维护巡检不得以同步长阻塞饿死存活探针
+
+`fleet-observer` 的周期维护巡检（rollup / health / stats hygiene / retention）MUST NOT 在一次同步调用里完成超过存活探针超时窗口的存储写入：原始事件保留清理 MUST 按有界批次（默认 2000 行/批，`retentionBatchRows` 可调）删除，批与批之间 MUST 让出事件循环（`setImmediate`）；巡检各阶段之间 MUST 让出事件循环；同一时刻 MUST 最多只有一个维护巡检在跑（重入保护），定时器回调 MUST 捕获巡检 promise 的拒绝。
+
+#### Scenario: 大批保留积压被分批清理且批次间事件循环获得执行
+
+- **GIVEN** 事件库内有 3000 行已超出 14 天保留窗的原始事件，`retentionBatchRows` 为默认 2000
+- **WHEN** 维护巡检运行一次
+- **THEN** `store.retain` 至少被调用 2 次且每次 `limit` 都在 (0, 2000] 内；在第一批期间排入 `setImmediate` 的回调 MUST 在第二批发出前已执行；巡检结束后积压清空、`retentionSnapshot().state === "ok"` 且 `retained_rows === 3000`

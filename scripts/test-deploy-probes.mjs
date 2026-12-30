@@ -267,7 +267,7 @@ test("A1 observer: PG-degraded stats store recovers through maintenancePass and 
     // PG comes back: the maintenance pass reopens + replays the queue, and
     // the very next readiness probe answers 200 without a restart.
     fail = false;
-    h.obs.maintenancePass();
+    await h.obs.maintenancePass();
     assert.equal(h.obs.statsStore.status().state, "ok");
     const recovered = await fetch(`${h.base}/readyz`);
     assert.equal(recovered.status, 200, "readiness returns to 200 once PostgreSQL answers again");
@@ -319,7 +319,7 @@ test("A1 observer: stats store PG outage after boot flips /readyz 503 and recove
 
     // Recovery reopens PG through the maintenance pass; the next probe is 200.
     backendUp = true;
-    h.obs.maintenancePass();
+    await h.obs.maintenancePass();
     assert.equal(h.obs.statsStore.status().state, "ok");
     const recovered = await fetch(`${h.base}/readyz`);
     assert.equal(recovered.status, 200);

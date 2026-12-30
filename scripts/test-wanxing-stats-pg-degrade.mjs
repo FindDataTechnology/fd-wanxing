@@ -295,13 +295,13 @@ test("observer A2: bad PG boots, ingests with explicit degraded status + pending
     assert.equal(localDegraded.body.queued, false);
 
     // Maintenance pass while PG is down: stays degraded, queue is kept.
-    obs.maintenancePass();
+    await obs.maintenancePass();
     assert.equal(obs.statsStore.status().state, "degraded");
     assert.equal(obs.statsStore.status().pending, 1);
 
     // PG comes back: maintenance flushes the queue and reads return real data.
     fail = false;
-    obs.maintenancePass();
+    await obs.maintenancePass();
     assert.equal(obs.statsStore.status().state, "ok");
     assert.equal(obs.statsStore.status().pending, 0);
     assert.ok(logs.some((m) => String(m).includes("stats pending flush")));
