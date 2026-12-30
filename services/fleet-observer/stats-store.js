@@ -892,11 +892,27 @@ function createResilientPgStatsStore(url, openInner, { pendingFile = null } = {}
     },
     // Deploy-plane readiness probe (pkt-001): honest reachability of the PG
     // backend. While degraded it reports the recorded reason (never a fake ok
-    // from a local fallback); recovery to ok stays with flushPending() /
-    // maintenancePass(), which reopens PG and replays the pending queue.
+    // from a local fallback); while healthy it probes the actual inner store
+    // (SELECT 1) so a PostgreSQL outage AFTER boot flips /readyz to 503 instead
+    // of trusting the last successful open. Recovery to ok stays with
+    // flushPending() / maintenancePass(), which reopens PG and replays the
+    // pending queue.
     ping() {
-      if (!healthy) return { ok: false, backend: "postgres", error: reason ?? "stats backend unavailable" };
-      return { ok: true, backend: "postgres" };
+      if (!healthy || !inner) return { ok: false, backend: "postgres", error: reason ?? "stats backend unavailable" };
+      try {
+        const r = typeof inner.ping === "function" ? inner.ping() : { ok: true };
+        if (r?.ok === false) {
+          degrade(new Error(String(r?.error || r?.reason || "stats backend unavailable")));
+          return { ok: false, backend: "postgres", error: reason };
+        }
+        return { ok: true, backend: "postgres" };
+      } catch (e) {
+        if (isStatsBackendUnavailableError(e)) {
+          degrade(e);
+          return { ok: false, backend: "postgres", error: reason };
+        }
+        return { ok: false, backend: "postgres", error: String(e?.message ?? e) };
+      }
     },
     status,
     isDegraded: () => !healthy,
