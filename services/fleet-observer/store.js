@@ -279,18 +279,34 @@ function mapAlertSilenceRow(r) {
 
 export function createEventStore({ file, pgUri } = {}) {
   const backend = resolveStoreBackend({ file, pgUri });
-  const isPg = backend.kind === "pg";
-  if (!isPg) mkdirSync(path.dirname(file), { recursive: true });
-  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
-  if (isPg) {
-    // PG 终态结构由 scripts/sql/fleet-observer.sql 幂等落地；SQLite 分支
-    // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
-    db.exec(OBSERVER_DDL);
+  const wantPg = backend.kind === "pg";
+  let isPg = wantPg;
+  let degraded = null;
+  let db;
+  if (wantPg) {
+    try {
+      db = new PgSyncDatabase(backend.url);
+      // PG 终态结构由 scripts/sql/fleet-observer.sql 幂等落地；SQLite 分支
+      // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
+      db.exec(OBSERVER_DDL);
+    } catch (e) {
+      // PG 不可用时不让观察面直接起不来：降级到独立的本地 spool 文件
+      // （*.degraded.db，不复用 PG 切换前遗留的旧 SQLite 文件，避免读数混淆），
+      // 并通过 status()/healthz 显式报告 degraded；恢复后需重启回 PG 并
+      // 用 import-wanxing-pg.mjs 回放 spool。
+      degraded = { reason: String(e?.message ?? e ?? "unknown error"), fallback: "sqlite" };
+      isPg = false;
+      const fallbackFile = file ? `${file}.degraded.db` : path.join(process.cwd(), "fleet-events.degraded.db");
+      mkdirSync(path.dirname(fallbackFile), { recursive: true });
+      db = new Database(fallbackFile);
+    }
   } else {
-    db.pragma("journal_mode = WAL");
+    mkdirSync(path.dirname(file), { recursive: true });
+    db = new Database(file);
   }
   if (!isPg) {
 
+  db.pragma("journal_mode = WAL");
   db.exec(`CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL,
@@ -1114,6 +1130,12 @@ export function createEventStore({ file, pgUri } = {}) {
   }
 
   return {
+    status() {
+      return degraded
+        ? { backend: "pg", state: "degraded", degraded: true, reason: degraded.reason, fallback: degraded.fallback }
+        : { backend: wantPg ? "pg" : "sqlite", state: "ok", degraded: false, reason: null, fallback: null };
+    },
+    get degraded() { return degraded ? { ...degraded } : null; },
     close() { db.close(); },
 
     // ── kv meta (rollup progress, wanxing-storage-longevity 1.1) ───────────

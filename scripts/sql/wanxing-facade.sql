@@ -4,6 +4,8 @@
 -- BIGINT, REAL → DOUBLE PRECISION, TEXT → TEXT, 0/1 flags → SMALLINT.
 -- Timestamps are epoch-ms BIGINT (same contract as SQLite).
 
+CREATE SCHEMA IF NOT EXISTS facade;
+
 CREATE TABLE IF NOT EXISTS facade.wanxing_mailbox (
   id TEXT PRIMARY KEY,
   runner_id TEXT NOT NULL,

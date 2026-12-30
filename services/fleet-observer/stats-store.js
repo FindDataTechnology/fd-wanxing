@@ -8,7 +8,7 @@
 
 import Database from "better-sqlite3";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path, { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PgSyncDatabase } from "../../lib/pg-sync.js";
@@ -29,20 +29,10 @@ export function packOfAgent(agent) {
   return i > 0 ? rest.slice(0, i) : rest;
 }
 
-export function createStatsStore({ file, pgUri } = {}) {
-  const backend = resolveStoreBackend({ file, pgUri });
-  const isPg = backend.kind === "pg";
-  if (!isPg) mkdirSync(dirname(file), { recursive: true });
-  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
-  if (isPg) {
-    // PG 终态结构由 scripts/sql/fleet-stats.sql 幂等落地；SQLite 分支保留
-    // 原来的 CREATE IF NOT EXISTS、幂等 ALTER 与 sqlite_master 重建迁移。
-    db.exec(STATS_DDL);
-  } else {
-    db.pragma("journal_mode = WAL");
-  }
-  if (!isPg) {
-
+function openSqliteStatsDb(file) {
+  mkdirSync(dirname(file), { recursive: true });
+  const db = new Database(file);
+  db.pragma("journal_mode = WAL");
   db.exec(`
     CREATE TABLE IF NOT EXISTS usage_rows (
       id TEXT PRIMARY KEY,
@@ -224,8 +214,10 @@ export function createStatsStore({ file, pgUri } = {}) {
   if (!db.prepare(`PRAGMA table_info(rollup_day)`).all().some((c) => c.name === "tokens_unknown_turns")) {
     db.exec(`ALTER TABLE rollup_day ADD COLUMN tokens_unknown_turns INTEGER NOT NULL DEFAULT 0`);
   }
-  } // !isPg: SQLite schema + migration guards
+  return db;
+}
 
+function buildStatsStore(db, { backend = "sqlite" } = {}) {
   const dayOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 10);
 
   // D1: a wrong type or a missing field becomes NULL. An explicit 0 is a
@@ -478,6 +470,7 @@ export function createStatsStore({ file, pgUri } = {}) {
 
   return {
     db,
+    backend,
     recordUsage,
     rollupDay,
     pruneDetail,
@@ -495,5 +488,363 @@ export function createStatsStore({ file, pgUri } = {}) {
     recordCollectorSeen,
     collectorLastSeen,
     close: () => db.close(),
+    status: () => ({
+      backend,
+      state: "ok",
+      degraded: false,
+      reason: null,
+      pending: 0,
+      pending_breakdown: { usage: 0, sub2api: 0, collector_tokens: 0, collector_seen: 0 },
+    }),
+    isDegraded: () => false,
+    flushPending: () => ({ flushed: 0, pending: 0, state: "ok", reason: null }),
   };
+}
+
+// ── PG availability + degraded pending-write queue ──────────────────────────
+//
+// 统计面在 PG 模式下必须能诚实面对"数据库不可用"：
+//   1) 启动不崩：第一次连接/DDL 失败转入 degraded，而不是抛错让进程起不来；
+//   2) 读面不撒谎：degraded 时所有读方法与写后派生操作抛
+//      StatsStoreDegradedError（API 层返回 503 + degraded 原因），绝不返回
+//      空数组/0 冒充"没有消耗"；
+//   3) 写面不丢事件：recordUsage / recordSub2apiDay / collector token/seen
+//      进入有界待写入队列（pending-write queue），status() 明确报告；
+//   4) 恢复回放：flushPending() 重连成功后按序回放，幂等写入（usage 主键
+//      忽略重复，sub2api upsert），失败保留剩余队列继续 degraded。
+
+export class StatsStoreDegradedError extends Error {
+  constructor(reason, { pending = 0, breakdown = null } = {}) {
+    super(reason ? `stats backend degraded: ${reason}` : "stats backend degraded");
+    this.name = "StatsStoreDegradedError";
+    this.code = "STATS_STORE_DEGRADED";
+    this.reason = reason ?? null;
+    this.pending = pending;
+    this.breakdown = breakdown;
+  }
+}
+
+export const isStatsStoreDegradedError = (e) => e?.code === "STATS_STORE_DEGRADED";
+
+/** Failures that mean the PG backend itself is unreachable/unusable. */
+export function isStatsBackendUnavailableError(e) {
+  if (isStatsStoreDegradedError(e)) return true;
+  const msg = String(e?.message ?? e ?? "");
+  return /pg-sync worker died|pg-sync timeout|pg-sync bad state|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH|Connection terminated|connection to server|Client has encountered a connection error|not connected|terminating connection|server closed the connection|too many clients|password authentication failed/i
+    .test(msg);
+}
+
+const isUniqueViolation = (e) => /duplicate key value violates unique constraint|UNIQUE constraint failed/i.test(String(e?.message ?? e ?? ""));
+
+function createResilientPgStatsStore(url, openInner, { pendingFile = null } = {}) {
+  let inner = null;
+  let healthy = false;
+  let reason = null;
+  let lastFailureAt = null;
+  let lastFlushAt = null;
+  let flushFailures = 0;
+  let overflow = 0;
+  let spoolError = null;
+  const MAX_PENDING_ROWS = 200_000;
+  const pending = { usage: [], usageIds: new Set(), sub2api: [], tokens: [], seen: [] };
+
+  // The pending-write queue is kept in memory and, when a data root file is
+  // available, mirrored to `<stats.db>.pending.json` so a rolling restart
+  // during a PG outage does not lose queued stats writes. Best-effort: a
+  // read-only data root never blocks ingest — spool_error is reported instead.
+  function persistPending() {
+    if (!pendingFile) return;
+    try {
+      if (pendingCount() === 0) {
+        rmSync(pendingFile, { force: true });
+      } else {
+        mkdirSync(dirname(pendingFile), { recursive: true });
+        const payload = JSON.stringify({
+          schema: "wanxing-stats-pending/1",
+          saved_at: Date.now(),
+          usage: pending.usage,
+          sub2api: pending.sub2api,
+          tokens: pending.tokens,
+          seen: pending.seen,
+        });
+        const tmp = `${pendingFile}.${process.pid}.tmp`;
+        writeFileSync(tmp, payload);
+        renameSync(tmp, pendingFile);
+      }
+      spoolError = null;
+    } catch (e) {
+      spoolError = String(e?.message ?? e);
+    }
+  }
+
+  function loadPending() {
+    if (!pendingFile || !existsSync(pendingFile)) return;
+    try {
+      const data = JSON.parse(readFileSync(pendingFile, "utf8"));
+      if (Array.isArray(data?.usage)) {
+        for (const r of data.usage) {
+          if (pending.usage.length >= MAX_PENDING_ROWS) { overflow += 1; continue; }
+          pending.usage.push(r);
+          if (r?.id != null) pending.usageIds.add(String(r.id));
+        }
+      }
+      if (Array.isArray(data?.sub2api)) pending.sub2api.push(...data.sub2api);
+      if (Array.isArray(data?.tokens)) pending.tokens.push(...data.tokens);
+      if (Array.isArray(data?.seen)) pending.seen.push(...data.seen);
+    } catch (e) {
+      spoolError = `unreadable pending spool: ${String(e?.message ?? e)}`;
+    }
+  }
+
+  const breakdown = () => ({
+    usage: pending.usage.length,
+    sub2api: pending.sub2api.length,
+    collector_tokens: pending.tokens.length,
+    collector_seen: pending.seen.length,
+  });
+  const pendingCount = () => pending.usage.length + pending.sub2api.length + pending.tokens.length + pending.seen.length;
+
+  const status = () => ({
+    backend: "pg",
+    state: healthy ? "ok" : "degraded",
+    degraded: !healthy,
+    reason: healthy ? null : reason,
+    pending: pendingCount(),
+    pending_breakdown: breakdown(),
+    overflow,
+    pending_spool: pendingFile ? pendingFile : null,
+    spool_error: spoolError,
+    last_failure_at: lastFailureAt,
+    last_flush_at: lastFlushAt,
+    flush_failures: flushFailures,
+  });
+
+  const degradedError = () => new StatsStoreDegradedError(reason ?? "stats backend unavailable", {
+    pending: pendingCount(),
+    breakdown: breakdown(),
+  });
+
+  function degrade(e) {
+    reason = String(e?.message ?? e ?? "unknown error");
+    lastFailureAt = Date.now();
+    healthy = false;
+    if (inner) { try { inner.close?.(); } catch { /* already gone */ } inner = null; }
+    return degradedError();
+  }
+
+  function openNow() {
+    try {
+      const next = openInner();
+      if (!next || typeof next.recordUsage !== "function") throw new Error("stats backend opener returned no store");
+      inner = next;
+      healthy = true;
+      reason = null;
+      lastFlushAt = Date.now();
+      return true;
+    } catch (e) {
+      reason = String(e?.message ?? e ?? "unknown error");
+      lastFailureAt = Date.now();
+      healthy = false;
+      inner = null;
+      flushFailures += 1;
+      return false;
+    }
+  }
+
+  // First open attempt happens at construction time: an unreachable PG turns
+  // the store into degraded mode instead of throwing out of createObserver().
+  // A spool left by a previous degraded run is loaded first and, if PG is now
+  // reachable, replayed immediately.
+  loadPending();
+  if (openNow() && pendingCount() > 0) flushPending();
+
+  function queueUsage(rows) {
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (pending.usage.length >= MAX_PENDING_ROWS) { overflow += 1; continue; }
+      const id = r?.id != null ? String(r.id) : null;
+      if (id && pending.usageIds.has(id)) continue;
+      pending.usage.push(r);
+      if (id) pending.usageIds.add(id);
+    }
+  }
+
+  function recordUsage(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (!list.length) return 0;
+    if (healthy) {
+      try { return inner.recordUsage(list); }
+      catch (e) {
+        if (!isStatsBackendUnavailableError(e)) throw e;
+        degrade(e);
+      }
+    }
+    queueUsage(list);
+    persistPending();
+    return 0; // nothing persisted yet — queued rows are reported via status().pending
+  }
+
+  function recordSub2apiDay(rows, fetchedAt) {
+    if (healthy) {
+      try { return inner.recordSub2apiDay(rows, fetchedAt); }
+      catch (e) {
+        if (!isStatsBackendUnavailableError(e)) throw e;
+        degrade(e);
+      }
+    }
+    pending.sub2api.push({ rows, fetchedAt });
+    persistPending();
+  }
+
+  function provisionCollectorToken(token, label) {
+    if (healthy) {
+      try { return inner.provisionCollectorToken(token, label); }
+      catch (e) {
+        if (!isStatsBackendUnavailableError(e)) throw e;
+        degrade(e);
+      }
+    }
+    pending.tokens.push({ token, label });
+    persistPending();
+  }
+
+  function recordCollectorSeen(fingerprint, at) {
+    if (healthy) {
+      try { return inner.recordCollectorSeen(fingerprint, at); }
+      catch (e) {
+        if (!isStatsBackendUnavailableError(e)) throw e;
+        degrade(e);
+      }
+    }
+    pending.seen.push({ fingerprint, at });
+    persistPending();
+  }
+
+  function mintCollectorToken(label) {
+    if (healthy) {
+      try { return inner.mintCollectorToken(label); }
+      catch (e) {
+        if (!isStatsBackendUnavailableError(e)) throw e;
+        degrade(e);
+      }
+    }
+    const token = "fsc_" + randomBytes(24).toString("hex");
+    pending.tokens.push({ token, label: label ?? null });
+    persistPending();
+    return token;
+  }
+
+  function read(name, args) {
+    if (!healthy) throw degradedError();
+    try { return inner[name](...args); }
+    catch (e) {
+      if (isStatsBackendUnavailableError(e)) throw degrade(e);
+      throw e;
+    }
+  }
+
+  function writeDerived(name, args) {
+    if (!healthy) throw degradedError();
+    try { return inner[name](...args); }
+    catch (e) {
+      if (isStatsBackendUnavailableError(e)) throw degrade(e);
+      throw e;
+    }
+  }
+
+  function flushPending() {
+    if (!healthy && !openNow()) {
+      return { flushed: 0, pending: pendingCount(), state: "degraded", reason };
+    }
+    let flushed = 0;
+    try {
+      while (pending.tokens.length) {
+        const t = pending.tokens[0];
+        try { inner.provisionCollectorToken(t.token, t.label); }
+        catch (e) { if (!isUniqueViolation(e)) throw e; }
+        pending.tokens.shift();
+        flushed += 1;
+      }
+      while (pending.seen.length) {
+        const seen = pending.seen[0];
+        inner.recordCollectorSeen(seen.fingerprint, seen.at);
+        pending.seen.shift();
+        flushed += 1;
+      }
+      while (pending.sub2api.length) {
+        const batch = pending.sub2api[0];
+        inner.recordSub2apiDay(batch.rows, batch.fetchedAt);
+        pending.sub2api.shift();
+        flushed += 1;
+      }
+      while (pending.usage.length) {
+        const batch = pending.usage.slice(0, 500);
+        inner.recordUsage(batch);
+        for (const r of batch) {
+          if (r?.id != null) pending.usageIds.delete(String(r.id));
+        }
+        pending.usage.splice(0, batch.length);
+        flushed += batch.length;
+      }
+      lastFlushAt = Date.now();
+      persistPending();
+      return { flushed, pending: pendingCount(), state: healthy ? "ok" : "degraded", reason: healthy ? null : reason };
+    } catch (e) {
+      degrade(e);
+      persistPending();
+      return { flushed, pending: pendingCount(), state: "degraded", reason };
+    }
+  }
+
+  return {
+    get db() { return healthy && inner ? inner.db : null; },
+    backend: "pg",
+    recordUsage,
+    recordSub2apiDay,
+    provisionCollectorToken,
+    recordCollectorSeen,
+    mintCollectorToken,
+    verifyCollectorToken: (token) => read("verifyCollectorToken", [token]),
+    collectorLastSeen: (opts) => read("collectorLastSeen", [opts]),
+    overview: (sinceMs) => read("overview", [sinceMs]),
+    grouped: (sinceMs, by) => read("grouped", [sinceMs, by]),
+    daily: (sinceMs) => read("daily", [sinceMs]),
+    byHarness: (sinceMs) => read("byHarness", [sinceMs]),
+    recentErrorKindByAgent: (sinceMs) => read("recentErrorKindByAgent", [sinceMs]),
+    leaseCoverage: (sinceMs) => read("leaseCoverage", [sinceMs]),
+    sub2apiDaily: (sinceMs) => read("sub2apiDaily", [sinceMs]),
+    rollupDay: (day) => writeDerived("rollupDay", [day]),
+    pruneDetail: (nowMs) => writeDerived("pruneDetail", [nowMs]),
+    close() {
+      if (inner) { try { inner.close?.(); } catch { /* already gone */ } }
+      inner = null;
+      healthy = false;
+    },
+    status,
+    isDegraded: () => !healthy,
+    flushPending,
+  };
+}
+
+export function createStatsStore({ file, pgUri, openPg } = {}) {
+  const backend = resolveStoreBackend({ file, pgUri });
+  if (backend.kind !== "pg") {
+    return buildStatsStore(openSqliteStatsDb(file), { backend: "sqlite" });
+  }
+  const openInner = () => {
+    if (typeof openPg === "function") {
+      const custom = openPg(backend.url);
+      if (!custom || typeof custom.recordUsage !== "function") {
+        throw new Error("openPg test seam returned no stats store");
+      }
+      return custom;
+    }
+    // PG 终态结构由 scripts/sql/fleet-stats.sql 幂等落地；SQLite 分支保留
+    // 原来的 CREATE IF NOT EXISTS、幂等 ALTER 与 sqlite_master 重建迁移。
+    const db = new PgSyncDatabase(backend.url);
+    db.exec(STATS_DDL);
+    return buildStatsStore(db, { backend: "pg" });
+  };
+  return createResilientPgStatsStore(backend.url, openInner, {
+    pendingFile: file ? `${file}.pending.json` : null,
+  });
 }
