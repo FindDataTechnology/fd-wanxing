@@ -1,0 +1,117 @@
+# 产品蓝图：wanxing-runtime-deploy（萬星 · 部署面与容量读面）
+#
+# 2026-12-30 由 paas sprint-1798605728980 的 pkt-014 阻塞结论拆出：
+# /readyz、/metrics、PG 容错、SQLite→PG、容量列都在 fd-wanxing 本仓，
+# paas 工作树改不到，故在万星仓按同一批验收口径再开一批。
+schema: product-blueprint/v1
+version: 1
+updated: 2026-12-30
+
+vision: >-
+  万星的部署面收敛到单一数据面与标准探针：滚动升级不断数据面，
+  readiness 反映依赖真实状态，容量与延迟有可抓取的读数。
+
+problem: >-
+  现在 liveness 与依赖耦合（PG 不可达即崩），只有 /healthz 没有 /readyz 与 /metrics；
+  stats 仍是 SQLite 单文件绑 PVC；回合事件缺 lease_id 与延迟分段，
+  队列深度、冷启占比无法观测，容量公式无法用实测校准。
+
+outcomes:
+  - id: O1
+    text: 探针分层：liveness 与 readiness 分离，依赖不可用不误杀进程
+  - id: O2
+    text: 指标可抓：lease/queue/冷启等计数以 Prometheus 文本暴露
+  - id: O3
+    text: 数据面统一：运行统计落 PostgreSQL 逻辑隔离，旧 SQLite 可迁可读
+  - id: O4
+    text: 容量可测：租约与延迟分段落列，队列深度与冷启占比有真实读数
+
+roles:
+  - id: r-operator
+    name: 运维
+    wants: 滚动升级不断数据面，监控系统能直接抓指标
+  - id: r-provider
+    name: 服务提供方
+    wants: 容量与延迟可解释，扩容有数据依据
+
+out_of_scope:
+  - 不改 paas/agent-runner 内部实现（执行面在 paas 仓）
+  - 不引入新的消息中间件或外部协调服务
+  - 不改对外契约形状（/api/wanxing/v1/* 保持兼容）
+
+user_stories:
+  - id: us-wxd-readiness-metrics
+    title: liveness 与 readiness 分层，指标可抓
+    as_a: 运维
+    i_want: 依赖不可用时进程不被误杀，readiness 明确 503，指标能被 Prometheus 抓到
+    so_that: 滚动升级与故障切换不会造成全量重启和盲目扩容
+    status: ready
+    roles: [r-operator]
+    domains: []
+    scope:
+      files: [services/wanxing-facade/, services/fleet-observer/]
+      notes: 只加探针与指标端点，不改业务路由
+    acceptance:
+      - id: A1
+        given: PostgreSQL 或上游不可用
+        when: 请求 /healthz 与 /readyz
+        then: liveness 返回 200，readiness 返回 503 并带原因；依赖恢复后 readiness 回到 200
+      - id: A2
+        given: 服务正常运行且有租约与排队
+        when: 抓取 /metrics
+        then: 输出 Prometheus 文本格式，至少包含活动租约数、队列深度、冷启计数
+    links:
+      changes: [deploy-plane-convergence]
+
+  - id: us-wxd-stats-to-pg
+    title: 运行统计落 PostgreSQL，旧库可迁可读
+    as_a: 运维
+    i_want: 统计面走统一 PostgreSQL 逻辑隔离，旧 SQLite 数据能迁移且读数不回退
+    so_that: 数据不再绑死单节点 PVC，滚动升级与扩容不丢历史
+    status: ready
+    roles: [r-operator]
+    domains: []
+    scope:
+      files: [services/fleet-observer/stats-store.js, services/fleet-observer/store.js]
+      notes: 迁移脚本可离线执行；PG 不可用时显式降级不静默
+    acceptance:
+      - id: A1
+        given: 一份既有 SQLite 统计库
+        when: 执行迁移并以 PG 模式启动
+        then: 历史小时汇总可读且数值一致，重启后读数不回退
+      - id: A2
+        given: PG 连接不可用
+        when: 服务启动并接收事件
+        then: 明确报告降级状态并保留待写入队列，不写空值冒充成功
+    links:
+      changes: [stats-pg-migration]
+
+  - id: us-wxd-capacity-columns
+    title: 租约与延迟分段落列，容量有真实读数
+    as_a: 运维
+    i_want: 回合记录带 lease_id、attempt、排队/冷启/首 token/工具/收尾耗时，读面给队列深度与冷启占比
+    so_that: 容量公式能用实测校准，缺数据时诚实标 null
+    status: ready
+    roles: [r-operator, r-provider]
+    domains: []
+    scope:
+      files: [services/fleet-observer/stats-store.js, scripts/capacity-report.mjs]
+      notes: 新列可空，旧行不回填；缺数据为 null 不写 0
+    acceptance:
+      - id: A1
+        given: 一批带延迟分段的回合事件
+        when: 读取容量读面
+        then: queue_depth、cold_wake_ratio 与各延迟分段有值；未上报的段为 null 并在 unknowns 点名
+      - id: A2
+        given: 固定样本回放
+        when: 运行容量报告
+        then: 估算进程数与实测并发偏差不超过 20%，输出可复核的 unknowns 清单
+    links:
+      changes: [fleet-capacity-readers]
+
+history:
+  - version: 1
+    date: 2026-12-30
+    note: >-
+      首版：由 paas sprint-1798605728980 的 pkt-014 跨仓阻塞结论拆出三条故事
+      （探针分层与指标、统计迁 PG、容量列与读数），供 fd-wanxing 侧 fast-sprint 出包。

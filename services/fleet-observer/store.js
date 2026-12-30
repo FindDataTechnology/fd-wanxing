@@ -279,18 +279,34 @@ function mapAlertSilenceRow(r) {
 
 export function createEventStore({ file, pgUri } = {}) {
   const backend = resolveStoreBackend({ file, pgUri });
-  const isPg = backend.kind === "pg";
-  if (!isPg) mkdirSync(path.dirname(file), { recursive: true });
-  const db = isPg ? new PgSyncDatabase(backend.url) : new Database(file);
-  if (isPg) {
-    // PG 终态结构由 scripts/sql/fleet-observer.sql 幂等落地；SQLite 分支
-    // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
-    db.exec(OBSERVER_DDL);
+  const wantPg = backend.kind === "pg";
+  let isPg = wantPg;
+  let degraded = null;
+  let db;
+  if (wantPg) {
+    try {
+      db = new PgSyncDatabase(backend.url);
+      // PG 终态结构由 scripts/sql/fleet-observer.sql 幂等落地；SQLite 分支
+      // 保留原来的 CREATE IF NOT EXISTS + 幂等 ALTER 迁移探针。
+      db.exec(OBSERVER_DDL);
+    } catch (e) {
+      // PG 不可用时不让观察面直接起不来：降级到独立的本地 spool 文件
+      // （*.degraded.db，不复用 PG 切换前遗留的旧 SQLite 文件，避免读数混淆），
+      // 并通过 status()/healthz 显式报告 degraded；恢复后需重启回 PG 并
+      // 用 import-wanxing-pg.mjs 回放 spool。
+      degraded = { reason: String(e?.message ?? e ?? "unknown error"), fallback: "sqlite" };
+      isPg = false;
+      const fallbackFile = file ? `${file}.degraded.db` : path.join(process.cwd(), "fleet-events.degraded.db");
+      mkdirSync(path.dirname(fallbackFile), { recursive: true });
+      db = new Database(fallbackFile);
+    }
   } else {
-    db.pragma("journal_mode = WAL");
+    mkdirSync(path.dirname(file), { recursive: true });
+    db = new Database(file);
   }
   if (!isPg) {
 
+  db.pragma("journal_mode = WAL");
   db.exec(`CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     source TEXT NOT NULL,
@@ -1114,6 +1130,25 @@ export function createEventStore({ file, pgUri } = {}) {
   }
 
   return {
+    status() {
+      return degraded
+        ? { backend: "pg", state: "degraded", degraded: true, reason: degraded.reason, fallback: degraded.fallback }
+        : { backend: wantPg ? "pg" : "sqlite", state: "ok", degraded: false, reason: null, fallback: null };
+    },
+    get degraded() { return degraded ? { ...degraded } : null; },
+    // Deploy-plane readiness probe (pkt-001): honest reachability of the
+    // event store's PG backend. A PG-degraded store keeps serving from its
+    // local *.degraded.db spool, but readiness must report the degraded PG
+    // (with the recorded cause) rather than a fake ok from the fallback.
+    ping() {
+      if (degraded) return { ok: false, backend: "postgres", error: degraded.reason, fallback: degraded.fallback };
+      try {
+        db.prepare("SELECT 1 AS ok").get();
+        return { ok: true, backend: wantPg ? "postgres" : "sqlite" };
+      } catch (e) {
+        return { ok: false, backend: wantPg ? "postgres" : "sqlite", error: String(e?.message ?? e) };
+      }
+    },
     close() { db.close(); },
 
     // ── kv meta (rollup progress, wanxing-storage-longevity 1.1) ───────────
@@ -1254,6 +1289,14 @@ export function createEventStore({ file, pgUri } = {}) {
     rollupHarnessRows(hourKeys) {
       if (!hourKeys.length) return [];
       return db.prepare(`SELECT * FROM rollup_harness_hour WHERE hour IN (${hourKeys.map(() => "?").join(",")})`).all(...hourKeys);
+    },
+
+    // Deploy metrics (pkt-001): cumulative cold/warm wakes recorded by the
+    // hourly rollups (NULL cold_wakes columns contribute 0, never unknown=1).
+    rollupColdWakesTotal() {
+      const r = db.prepare(`SELECT COALESCE(SUM(cold_wakes), 0) AS cold, COALESCE(SUM(warm_wakes), 0) AS warm
+        FROM rollup_agent_hour`).get();
+      return { cold_wakes: Number(r?.cold) || 0, warm_wakes: Number(r?.warm) || 0 };
     },
 
     // ── Managed infra plane (契约纳管 v0) ───────────────────────────────────

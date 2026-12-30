@@ -35,6 +35,7 @@ import { createCallbackDispatcher } from "./callbacks.js";
 import { createLogtoAuth } from "./logto-auth.js";
 import { createHash } from "node:crypto";
 import { createSub2apiClient } from "./lib/sub2api-admin.js";
+import { renderPrometheus } from "./lib/prometheus.js";
 
 // Aggregate the resources read into per-deployer usage (openspec:
 // meter-hosted-workspace-disk / deployer-resource-bill). Pure — unit-tested.
@@ -646,8 +647,12 @@ export function registerWanxingRoutes(app, {
   });
   // Window watchdog (design D5): a live mission past its windowEnd is failed by
   // the system, so it never waits on a planner that may not wake again.
-  missionsFace.sweepExpired();
-  const missionWatchdog = setInterval(() => missionsFace.sweepExpired(), 5 * 60_000);
+  // pkt-001: a dead store at boot must not crash liveness — the watchdog
+  // retries on its interval and /readyz reports the store down meanwhile.
+  try { missionsFace.sweepExpired(); } catch (e) { console.error(`[wanxing-facade] boot mission sweep deferred: ${String(e?.message ?? e)}`); }
+  const missionWatchdog = setInterval(() => {
+    try { missionsFace.sweepExpired(); } catch (e) { console.error(`[wanxing-facade] mission sweep deferred: ${String(e?.message ?? e)}`); }
+  }, 5 * 60_000);
   missionWatchdog.unref?.();
 
   // Deployer self-service (add-deployer-self-service, M3 ①): the console's
@@ -705,24 +710,33 @@ export function registerWanxingRoutes(app, {
     res.json({ turns: store.usageRecentTurns({ since, limit }) });
   });
 
-  // Deep health probe (unify-wanxing-a2a-face 3.3): the three borrowed
+  // Deep health probe (unify-wanxing-a2a-face 3.3): the borrowed
   // dependencies each report under a bounded wait — the probe itself must
   // never hang on a dead upstream (its own AbortSignal timeout, well under
   // a second per dependency, raced against the whole answer). A degraded
   // dependency degrades the response, never 500s it: /healthz stays a
-  // liveness truth ("process is up") plus an honest dependency appendix.
-  app.get("/healthz", async (_req, res) => {
-    const PROBE_MS = 900;
-    const probe = (label, fn) =>
-      fn()
-        .then((detail) => {
-          const d = detail ?? {};
-          const ok = d.ok !== false; // explicit ok:false wins (selfCheck's verdict)
-          return { name: label, ok, ...(d.ok === false ? { error: String(d.reason || d.error || "refused").slice(0, 120) } : d) };
-        })
-        .catch((e) => ({ name: label, ok: false, error: String(e?.message || e).slice(0, 120) }));
-    const within = (p) =>
-      Promise.race([p, new Promise((r) => setTimeout(() => r({ ok: false, error: "probe timeout" }), PROBE_MS))]);
+  // liveness truth ("process is up", HTTP 200) plus an honest dependency
+  // appendix. /readyz (pkt-001) is the readiness gate built on the same probe.
+  const PROBE_MS = 900;
+  const probe = (label, fn) =>
+    fn()
+      .then((detail) => {
+        const d = detail ?? {};
+        const ok = d.ok !== false; // explicit ok:false wins (selfCheck's verdict)
+        return { name: label, ok, ...(d.ok === false ? { error: String(d.reason || d.error || "refused").slice(0, 120) } : d) };
+      })
+      .catch((e) => ({ name: label, ok: false, error: String(e?.message || e).slice(0, 120) }));
+  const within = (p) => {
+    let timer;
+    const timeout = new Promise((r) => {
+      timer = setTimeout(() => r({ ok: false, error: "probe timeout" }), PROBE_MS);
+      timer.unref?.();
+    });
+    return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+  };
+  // `packsLive` opts out of the cached bookkeeping snapshot: readiness must
+  // see a packs outage even when a warm cache would still serve stale rows.
+  const probeDependencies = async ({ packsLive = false } = {}) => {
     const [sub2apiState, registryState, packsState] = await Promise.all([
       sub2api && typeof sub2api.selfCheck === "function"
         ? within(probe("sub2api", () => sub2api.selfCheck()))
@@ -740,13 +754,68 @@ export function registerWanxingRoutes(app, {
       ),
       within(
         probe("packs", async () => {
+          if (packsLive) {
+            await packsInternalFetch("/api/packs/internal/deployments");
+            return { ok: true };
+          }
           const rows = await bookkeeping.rows(); // cached snapshot — no live fetch
           return { ok: Array.isArray(rows) && rows.length >= 0, cached_rows: rows.length };
         }),
       ),
     ]);
-    const ok = sub2apiState.ok && registryState.ok && packsState.ok;
-    res.json({ ok, dependencies: [sub2apiState, registryState, packsState] });
+    return [sub2apiState, registryState, packsState];
+  };
+  const probeOwnStore = () => {
+    try {
+      const r = typeof store.ping === "function" ? store.ping() : { ok: true };
+      const ok = r?.ok !== false;
+      return { name: "store", ok, ...(ok ? {} : { error: String(r?.error || "unavailable").slice(0, 120) }) };
+    } catch (e) {
+      return { name: "store", ok: false, error: String(e?.message || e).slice(0, 120) };
+    }
+  };
+  const readinessChecks = async () => {
+    const [storeCheck, dependencies] = await Promise.all([Promise.resolve(probeOwnStore()), probeDependencies({ packsLive: true })]);
+    const checks = [storeCheck, ...dependencies];
+    const ok = checks.every((c) => c.ok);
+    const reasons = checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error || "unavailable"}`);
+    return { ok, checks, reasons };
+  };
+
+  app.get("/healthz", async (_req, res) => {
+    const dependencies = await probeDependencies();
+    const ok = dependencies.every((d) => d.ok);
+    res.json({ ok, liveness: "alive", dependencies });
+  });
+
+  // Readiness gate for rolling upgrades (pkt-001): while a dependency (the
+  // facade's own store / sub2api / registry / packs) is down, liveness stays
+  // 200 and readiness answers 503 naming the failed checks — the scheduler
+  // keeps the pod out of rotation instead of restarting it, and readiness
+  // returns to 200 by itself once the dependency answers again.
+  app.get("/readyz", async (_req, res) => {
+    const r = await readinessChecks();
+    res.status(r.ok ? 200 : 503).json({ ok: r.ok, checks: r.checks, reasons: r.reasons, checked_at: Date.now() });
+  });
+
+  // Prometheus scrape face (pkt-001; text format 0.0.4): process liveness /
+  // readiness plus per-dependency check gauges. Lease / queue-depth / cold-wake
+  // metrics belong to fleet-observer (it owns leases and hourly rollups).
+  app.get("/metrics", async (_req, res) => {
+    const r = await readinessChecks();
+    const body = renderPrometheus([
+      { name: "wanxing_facade_up", help: "wanxing-facade liveness (1 = process alive)", type: "gauge", value: 1 },
+      { name: "wanxing_facade_ready", help: "wanxing-facade readiness (1 = all dependency checks ok)", type: "gauge", value: r.ok ? 1 : 0 },
+      ...r.checks.map((c) => ({
+        name: "wanxing_facade_check_ok",
+        help: "Per-dependency readiness check (1 = ok, 0 = failed)",
+        type: "gauge",
+        value: c.ok ? 1 : 0,
+        labels: { check: c.name },
+      })),
+    ]);
+    res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.status(200).send(body);
   });
 
   // Pending-settlement sweep: retries everything the turn path could not
@@ -863,7 +932,16 @@ export function registerWanxingRoutes(app, {
   const writebacksTtlMs = Number(env.WANXING_WRITEBACKS_TTL_DAYS || 30) * dayMs;
   const auditRetentionDays = Number(env.WANXING_AUDIT_RETENTION_DAYS || 14);
   const maintenanceTick = () => {
-    const { requests, writebacks } = store.retentionSweep({ requestsTtlMs, writebacksTtlMs });
+    let requests = 0;
+    let writebacks = 0;
+    try {
+      ({ requests, writebacks } = store.retentionSweep({ requestsTtlMs, writebacksTtlMs }));
+    } catch (e) {
+      // pkt-001: a dead store at boot must not crash liveness — retry next tick
+      // (/readyz reports the store down meanwhile).
+      console.error(`[wanxing-facade] retention sweep deferred: ${String(e?.message ?? e)}`);
+      return;
+    }
     let auditFiles = 0;
     try {
       const cutoff = Date.now() - auditRetentionDays * dayMs;

@@ -2,6 +2,8 @@
 -- Idempotent: CREATE TABLE / CREATE INDEX IF NOT EXISTS. Mirrors the SQLite
 -- DDL in services/fleet-observer/store.js. Timestamps are epoch-ms BIGINT.
 
+CREATE SCHEMA IF NOT EXISTS observer;
+
 CREATE TABLE IF NOT EXISTS observer.events (
   id TEXT PRIMARY KEY,
   source TEXT NOT NULL,

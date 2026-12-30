@@ -12,12 +12,13 @@ import { createHash } from "node:crypto";
 import express from "express";
 import { createEventStore, EVENT_KINDS, MISSION_EVENT_KINDS, isValidEventShape } from "./store.js";
 import { createBookkeeper } from "./bookkeeper.js";
-import { createStatsStore, packOfAgent } from "./stats-store.js";
+import { createStatsStore, isStatsStoreDegradedError, packOfAgent } from "./stats-store.js";
 import { deriveFleetHealth, parseRhythmMs } from "./health.js";
 import { ulid } from "./ulid.js";
 import { createManagedInfraPlane } from "./managed-infra.js";
 import { createAlertNotifier } from "./alert-webhooks.js";
 import { createWorkloadPlane } from "./workload-plane.js";
+import { renderPrometheus } from "../wanxing-facade/lib/prometheus.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
 
@@ -103,6 +104,9 @@ export function createObserver({
   // env-provisioned collector token (hash lands in stats.db at boot; rotating
   // the env + rolling re-provisions).
   stats = null,
+  // Deploy-plane probes (pkt-001): injectable event store so a PG-unreachable
+  // store (no local SQLite fallback) can be driven through the probe routes.
+  eventStore = null,
   sub2api = null,
   collectorToken = "",
   // Managed infra plane (契约纳管 v0): per-endpoint probe timeout; a hung
@@ -127,14 +131,41 @@ export function createObserver({
   alertWebhookIntervalMs = 60_000,
   alertWebhookTimeoutMs = 5000,
 }) {
-  const store = createEventStore({ file: `${dataRoot}/fleet-events.db` });
+  const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
   const statsStore = stats
     ? stats
     : createStatsStore({ file: `${dataRoot}/stats.db` });
+  const statsStatus = () => (typeof statsStore.status === "function"
+    ? statsStore.status()
+    : { backend: "custom", state: "ok", degraded: false, reason: null, pending: 0 });
+  const eventStatus = () => (typeof store.status === "function"
+    ? store.status()
+    : { backend: "sqlite", state: "ok", degraded: false, reason: null });
+  // Degraded mode is explicit everywhere an operator looks: /healthz,
+  // /api/fleet/v1/stats/status and the /ingest response all carry the reason.
+  const degradedSnapshot = () => {
+    const st = statsStatus();
+    const ev = eventStatus();
+    const reasons = [];
+    if (st.state === "degraded") reasons.push(`stats: ${st.reason ?? "unavailable"}`);
+    if (ev.state === "degraded") reasons.push(`events: ${ev.reason ?? "unavailable"}`);
+    return { degraded: reasons.length > 0, degraded_reasons: reasons, stats: st, events: ev };
+  };
+  const statsDegradedBody = (e) => {
+    const st = statsStatus();
+    return {
+      error: "stats backend degraded",
+      degraded: true,
+      reason: e?.reason ?? st.reason ?? null,
+      pending: e?.pending ?? st.pending ?? 0,
+    };
+  };
   if (collectorToken) {
     try { statsStore.provisionCollectorToken(collectorToken, "env-provisioned"); } catch { /* already present */ }
   }
+  if (statsStatus().state === "degraded") say(`stats backend degraded at startup: ${statsStatus().reason ?? "unavailable"}`);
+  if (eventStatus().state === "degraded") say(`event store degraded at startup (local spool): ${eventStatus().reason ?? "unavailable"}`);
   let statsGaps = 0;
   // Managed infra plane (契约纳管 v0): registered external AI-native infra +
   // read-only contract probes (health/capacity/usage). Ownership stays with
@@ -273,9 +304,11 @@ export function createObserver({
       });
     }
 
-    const rawCauseByAgent = statsStore && typeof statsStore.recentErrorKindByAgent === "function"
-      ? statsStore.recentErrorKindByAgent(t - healthCfg.windowHours * 3_600_000)
-      : new Map();
+    let rawCauseByAgent = new Map();
+    if (statsStore && typeof statsStore.recentErrorKindByAgent === "function") {
+      try { rawCauseByAgent = statsStore.recentErrorKindByAgent(t - healthCfg.windowHours * 3_600_000); }
+      catch (e) { say(`health pass: stats cause read skipped (${e.message})`); }
+    }
     // classify-turn-failure-causes 4.2: causeByAgent MUST map to authoritative
     // ERROR_KINDS before feeding health. Runner private names are not in the
     // authority list.
@@ -406,7 +439,9 @@ export function createObserver({
   function collectorLiveness() {
     if (!statsStore) return {};
     const t = now();
-    const rows = statsStore.collectorLastSeen({ sinceMs: t - retentionMs });
+    let rows = [];
+    try { rows = statsStore.collectorLastSeen({ sinceMs: t - retentionMs }); }
+    catch (e) { say(`collector liveness unavailable (${e.message})`); return {}; }
     const out = {};
     for (const r of rows) {
       const ageMs = Math.max(0, t - Number(r.last_seen_at ?? t));
@@ -541,14 +576,33 @@ export function createObserver({
       statsGaps += 1;
       say(`stats write gap #${statsGaps}: ${e.message}`);
     }
-    res.json({ accepted: inserted, duplicates: events.length - inserted });
+    const body = { accepted: inserted, duplicates: events.length - inserted };
+    const st = statsStatus();
+    if (st.state === "degraded") {
+      // Event acceptance is still real (observation store), but the stats
+      // plane is queued-not-persisted and must say so instead of implying ok.
+      body.stats = { state: "degraded", degraded: true, reason: st.reason ?? null, pending: st.pending ?? null };
+    }
+    res.json(body);
   });
 
   // ── Local collector ingest: fsc_ token, stats-only (never touches the
   // observation kind set). Events carry harness usage blocks, basis=estimated.
   app.post("/ingest/local", (req, res) => {
+    const pre = statsStatus();
+    if (pre.state === "degraded") {
+      // Cannot verify collector tokens or persist rows while degraded; return
+      // 503 so the collector keeps its offset and retries later (no fake ok).
+      return res.status(503).json({ ...statsDegradedBody(null), queued: false });
+    }
     const token = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    if (!statsStore.verifyCollectorToken(token)) {
+    let tokenOk = false;
+    try { tokenOk = statsStore.verifyCollectorToken(token); }
+    catch (e) {
+      if (isStatsStoreDegradedError(e)) return res.status(503).json({ ...statsDegradedBody(e), queued: false });
+      return res.status(500).json({ error: "stats store failed" });
+    }
+    if (!tokenOk) {
       return res.status(401).json({ error: "collector token required" });
     }
     const events = req.body?.events;
@@ -583,7 +637,23 @@ export function createObserver({
       });
     }
     let stored = 0;
-    try { stored = statsStore.recordUsage(rows); } catch (e) { return res.status(500).json({ error: "stats store failed" }); }
+    try { stored = statsStore.recordUsage(rows); }
+    catch (e) {
+      if (isStatsStoreDegradedError(e)) return res.status(503).json({ ...statsDegradedBody(e), queued: rows.length > 0 });
+      return res.status(500).json({ error: "stats store failed" });
+    }
+    const after = statsStatus();
+    if (after.state === "degraded") {
+      // Rows were appended to the pending-write queue, not persisted. 503
+      // keeps the collector offset un-advanced so a retry is idempotent.
+      return res.status(503).json({
+        ...statsDegradedBody(null),
+        stored: 0,
+        queued: rows.length > 0,
+        queued_rows: rows.length,
+        pending: after.pending ?? 0,
+      });
+    }
     res.json({ stored, skipped, beat: events.length === 0 });
   });
 
@@ -593,30 +663,46 @@ export function createObserver({
     const days = Math.min(Math.max(Number.parseInt(String(req.query.days ?? "7"), 10) || 7, 1), 400);
     return now() - days * 86_400_000;
   };
-  app.get("/api/fleet/v1/stats/overview", (req, res) => {
+  // Degraded reads return 503 with the reason instead of an empty 200 payload
+  // that would read as "zero usage".
+  const statsRoute = (build) => (req, res) => {
     if (!requireToken(req, res)) return;
-    res.json({ since: statsSince(req), ...statsStore.overview(statsSince(req)) });
-  });
-  app.get("/api/fleet/v1/stats/by-agent", (req, res) => {
+    try { res.json(build(req)); }
+    catch (e) {
+      if (isStatsStoreDegradedError(e)) return res.status(503).json(statsDegradedBody(e));
+      say(`stats read failed: ${e.message}`);
+      res.status(500).json({ error: "stats store failed" });
+    }
+  };
+  app.get("/api/fleet/v1/stats/status", (req, res) => {
     if (!requireToken(req, res)) return;
-    res.json({ since: statsSince(req), source_basis_rule: "figures never merged across calibers", rows: statsStore.grouped(statsSince(req), "agent") });
+    const snap = degradedSnapshot();
+    res.json({ ok: !snap.degraded, ...snap });
   });
-  app.get("/api/fleet/v1/stats/by-model", (req, res) => {
-    if (!requireToken(req, res)) return;
-    res.json({ since: statsSince(req), rows: statsStore.grouped(statsSince(req), "model") });
-  });
-  app.get("/api/fleet/v1/stats/by-harness", (req, res) => {
-    if (!requireToken(req, res)) return;
-    res.json({ since: statsSince(req), rows: statsStore.byHarness(statsSince(req)) });
-  });
-  app.get("/api/fleet/v1/stats/daily", (req, res) => {
-    if (!requireToken(req, res)) return;
-    res.json({
-      since: statsSince(req),
-      fleet: statsStore.daily(statsSince(req)),
-      sub2api: { basis: "billed", rows: statsStore.sub2apiDaily(statsSince(req)) },
-    });
-  });
+  app.get("/api/fleet/v1/stats/overview", statsRoute((req) => {
+    const since = statsSince(req);
+    return { since, ...statsStore.overview(since) };
+  }));
+  app.get("/api/fleet/v1/stats/by-agent", statsRoute((req) => {
+    const since = statsSince(req);
+    return { since, source_basis_rule: "figures never merged across calibers", rows: statsStore.grouped(since, "agent") };
+  }));
+  app.get("/api/fleet/v1/stats/by-model", statsRoute((req) => {
+    const since = statsSince(req);
+    return { since, rows: statsStore.grouped(since, "model") };
+  }));
+  app.get("/api/fleet/v1/stats/by-harness", statsRoute((req) => {
+    const since = statsSince(req);
+    return { since, rows: statsStore.byHarness(since) };
+  }));
+  app.get("/api/fleet/v1/stats/daily", statsRoute((req) => {
+    const since = statsSince(req);
+    return {
+      since,
+      fleet: statsStore.daily(since),
+      sub2api: { basis: "billed", rows: statsStore.sub2apiDaily(since) },
+    };
+  }));
 
   // ── Rollup pass (wanxing-storage-longevity 1.1): PROGRESS-DRIVEN. The old
   // pass recomputed a fixed window (current hour + boot 48h), so downtime
@@ -682,18 +768,33 @@ export function createObserver({
   // `evaluateHealth`): a pass that can only run on a 60s timer is a pass that
   // cannot be tested, which is how the retention call went missing.
   function maintenancePass() {
+    // Pending stats writes queued while PG was unavailable are retried first
+    // on the maintenance cadence; recovery is reported in the log and status.
+    const stBefore = statsStatus();
+    if (typeof statsStore.flushPending === "function"
+        && (stBefore.state === "degraded" || (stBefore.pending ?? 0) > 0)) {
+      try {
+        const flushed = statsStore.flushPending();
+        if (flushed.flushed > 0 || flushed.state === "ok") {
+          say(`stats pending flush: ${flushed.flushed} write(s), state=${flushed.state}${flushed.reason ? `, reason=${flushed.reason}` : ""}`);
+        }
+      } catch (e) { say(`stats pending flush failed: ${e.message}`); }
+    }
     try { rollupPass(); } catch (e) { say(`rollup failed: ${e.message}`); }
     // Health rides the rollup cadence, NOT the board read: a silently-failing
     // agent must be announced even when nobody opens a panel. Board reads only
     // refresh it when the cached pass is older than two intervals.
     try { evaluateHealth(); } catch (e) { say(`health pass failed: ${e.message}`); }
     // Stats hygiene rides along: daily rollup for yesterday+today + detail prune.
-    try {
-      const dayNow = new Date(now()).toISOString().slice(0, 10);
-      statsStore.rollupDay(dayNow);
-      statsStore.rollupDay(new Date(now() - 86_400_000).toISOString().slice(0, 10));
-      statsStore.pruneDetail(now());
-    } catch (e) { say(`stats rollup failed: ${e.message}`); }
+    // Skipped while degraded — rollupDay/pruneDetail require the PG store.
+    if (statsStatus().state !== "degraded") {
+      try {
+        const dayNow = new Date(now()).toISOString().slice(0, 10);
+        statsStore.rollupDay(dayNow);
+        statsStore.rollupDay(new Date(now() - 86_400_000).toISOString().slice(0, 10));
+        statsStore.pruneDetail(now());
+      } catch (e) { say(`stats rollup failed: ${e.message}`); }
+    }
     // Retention rides the same cadence (fleet-observability: raw events expire
     // after `retentionMs`, hour rollups stay forever). This call was lost when
     // the timer was rewritten in 20fcb86 — `store.retain()` survived with no
@@ -775,7 +876,11 @@ export function createObserver({
       else say(`sub2api pull ${day}: ${page - 1} page(s)`);
     }
     const rows = [...agg.values()];
-    if (rows.length) { statsStore.recordSub2apiDay(rows, now()); say(`sub2api pull ok: ${rows.length} bucket(s), ${seen} request row(s)`); }
+    if (rows.length) {
+      statsStore.recordSub2apiDay(rows, now());
+      if (statsStatus().state === "degraded") say(`sub2api pull queued (stats degraded): ${rows.length} bucket(s), ${seen} request row(s)`);
+      else say(`sub2api pull ok: ${rows.length} bucket(s), ${seen} request row(s)`);
+    }
   };
   const managedInfraTimer = setInterval(() => {
     managedInfra.refreshAll().catch((e) => say(`managed-infra probe error: ${e?.message ?? e}`));
@@ -889,7 +994,9 @@ export function createObserver({
     const coldWakes = coldKnown ? cold : null;
     const warmWakes = coldKnown ? warm : null;
     const coldWakeRatio = coldKnown && cold + warm > 0 ? Number((cold / (cold + warm)).toFixed(4)) : null;
-    const lease = statsStore.leaseCoverage(t - windowMs);
+    let lease = null;
+    try { lease = statsStore.leaseCoverage(t - windowMs); }
+    catch (e) { say(`capacity: lease coverage unavailable (${e.message})`); lease = null; }
     const byHarness = hRows.map((r) => ({
       hour: r.hour,
       harness: r.harness,
@@ -2056,7 +2163,158 @@ export function createObserver({
     res.json(result.quota);
   });
 
-  app.get("/healthz", (_req, res) => res.json({ ok: true, retention: retentionSnapshot() }));
+  // ── Deploy-plane probes (pkt-001: liveness / readiness split + metrics) ────
+  // /healthz is liveness truth only: the process answers 200 even when a
+  // dependency (PostgreSQL / registry upstream) is down, so a dependency blip
+  // never gets the pod restarted. The degraded appendix (pkt-002) still rides
+  // along so an operator sees which dependency is degraded and why.
+  // /readyz answers whether this pod can serve right now (event store + stats
+  // store reachability/degradation, plus the registry upstream when one is
+  // configured) and answers 503 naming the failing checks; it returns to 200
+  // once the dependency answers again (pkt-002 stats: after flushPending() /
+  // maintenancePass reopens PG and replays the pending queue; a PG-degraded
+  // event store reports 503 until the process restarts back onto PG).
+  const READINESS_PROBE_MS = 900;
+  const settleWithin = (promise, ms) => {
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ timedOut: true }), ms);
+      timer.unref?.();
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  };
+  async function probeRegistryUpstream() {
+    try {
+      const url = `${String(registryUrl).replace(/\/+$/, "")}/healthz`;
+      const r = await settleWithin(
+        (fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(READINESS_PROBE_MS) }),
+        READINESS_PROBE_MS,
+      );
+      if (r?.timedOut) return { ok: false, error: "probe timeout" };
+      // Real HTTP answer below 500 = reachable (same rule as the facade probe).
+      return r && Number(r.status) < 500 ? { ok: true } : { ok: false, error: `status ${r?.status ?? "unknown"}` };
+    } catch (e) {
+      return { ok: false, error: String(e?.message || e).slice(0, 200) };
+    }
+  }
+  const normalizeBackend = (b) => (b === "pg" ? "postgres" : b);
+  function probeDependencyStore(name, target) {
+    try {
+      // pkt-002 degraded stores keep answering (event spool / stats pending
+      // queue) while their PG backend is down: readiness must read the
+      // explicit degraded state, not a successful local query.
+      const st = typeof target?.status === "function" ? target.status() : null;
+      if (st && st.state === "degraded") {
+        const check = { name, ok: false, backend: normalizeBackend(st.backend) ?? "postgres", error: String(st.reason || "degraded").slice(0, 200) };
+        if (st.fallback) check.fallback = st.fallback;
+        return check;
+      }
+      const r = typeof target?.ping === "function" ? target.ping() : { ok: true };
+      const ok = r?.ok !== false;
+      const check = { name, ok };
+      const backend = normalizeBackend(r?.backend ?? st?.backend);
+      if (backend) check.backend = backend;
+      if (r?.fallback) check.fallback = r.fallback;
+      if (!ok) check.error = String(r?.error || r?.reason || "unavailable").slice(0, 200);
+      return check;
+    } catch (e) {
+      return { name, ok: false, error: String(e?.message || e).slice(0, 200) };
+    }
+  }
+  async function readinessProbe() {
+    const checks = [
+      probeDependencyStore("store", store),
+      probeDependencyStore("stats_store", statsStore),
+    ];
+    if (registryUrl) {
+      checks.push({ name: "registry", ...(await probeRegistryUpstream()) });
+    }
+    const ok = checks.every((c) => c.ok);
+    return {
+      ok,
+      checks,
+      reasons: checks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error || "unavailable"}`),
+    };
+  }
+
+  // Prometheus scrape face (text format 0.0.4). Data series come from the same
+  // sources as the board/capacity read faces; a failed dependency read omits
+  // that series (never a faked 0) and the readiness gauge drops to 0.
+  function collectObserverMetrics(t, readyOk) {
+    const series = [
+      { name: "wanxing_observer_up", help: "fleet-observer liveness (1 = process alive)", type: "gauge", value: 1 },
+      { name: "wanxing_observer_ready", help: "fleet-observer readiness (1 = ready, 0 = dependency unavailable)", type: "gauge", value: readyOk ? 1 : 0 },
+    ];
+    // Data series all read the observer event store (lease table, cell/runner
+    // snapshots, hourly rollups). A PG-degraded store (pkt-002) only has its
+    // fresh local *.degraded.db spool — it would answer 0 for data that lives
+    // in PG, so the series are omitted instead of faking a zero; up/ready
+    // gauges above still tell the scraper the pod is alive but not ready.
+    const storeDegraded = eventStatus().state === "degraded";
+    // Active leases: runtime plane lease table, expired swept first — the
+    // same numbers workloadPlane.activeLeaseCount() reports.
+    if (!storeDegraded) try {
+      const leases = workloadPlane.activeLeaseCount();
+      series.push(
+        { name: "wanxing_active_leases", help: "Active runtime leases (status=active and unexpired)", type: "gauge", value: Number(leases?.active) || 0 },
+        { name: "wanxing_leases_released_total", help: "Runtime lease rows in status=released", type: "gauge", value: Number(leases?.released) || 0 },
+        { name: "wanxing_leases_expired_total", help: "Runtime lease rows in status=expired", type: "gauge", value: Number(leases?.expired) || 0 },
+        { name: "wanxing_leases_reclaimed_total", help: "Runtime lease rows in status=reclaimed", type: "gauge", value: Number(leases?.reclaimed) || 0 },
+      );
+    } catch (e) { say(`metrics: leases read failed: ${e?.message ?? e}`); }
+    // Queue depth: freshest cell_stats snapshot per cell inside the 30-minute
+    // window — the same "latest wins" aggregation the board publishes as
+    // shortterm.queued. Runner-reported queued counts are a different layer
+    // and stay a separate series (never summed into one number).
+    if (!storeDegraded) try {
+      const since = t - 30 * 60_000;
+      const cells = store.kindSince(["cell_stats"], since);
+      const seenCells = new Set();
+      let queueDepth = 0;
+      for (let i = cells.length - 1; i >= 0; i--) {
+        const e = cells[i];
+        if (!e.agent || seenCells.has(e.agent)) continue;
+        seenCells.add(e.agent);
+        queueDepth += Number(e.payload?.executions?.queued) || 0;
+      }
+      series.push({ name: "wanxing_queue_depth", help: "Queued executions across the freshest cell_stats snapshot per cell (30m window)", type: "gauge", value: queueDepth });
+      const runners = store.kindSince(["runner_stats"], since);
+      const seenRunners = new Set();
+      let runnerQueued = 0;
+      for (let i = runners.length - 1; i >= 0; i--) {
+        const e = runners[i];
+        if (!e.runner || seenRunners.has(e.runner)) continue;
+        seenRunners.add(e.runner);
+        const q = Number(e.payload?.queued);
+        if (Number.isFinite(q)) runnerQueued += q;
+      }
+      series.push({ name: "wanxing_runner_queue_depth", help: "Queued jobs reported by the freshest runner_stats snapshot per runner (30m window)", type: "gauge", value: runnerQueued });
+    } catch (e) { say(`metrics: queue depth read failed: ${e?.message ?? e}`); }
+    // Cold starts: cumulative cold/warm wakes recorded by the hourly rollups.
+    if (!storeDegraded) try {
+      const wakes = store.rollupColdWakesTotal();
+      series.push(
+        { name: "wanxing_cold_wakes_total", help: "Cold-start wake count recorded in hourly rollups", type: "counter", value: Number(wakes?.cold_wakes) || 0 },
+        { name: "wanxing_warm_wakes_total", help: "Warm-wake count recorded in hourly rollups", type: "counter", value: Number(wakes?.warm_wakes) || 0 },
+      );
+    } catch (e) { say(`metrics: cold wakes read failed: ${e?.message ?? e}`); }
+    return series;
+  }
+
+  app.get("/healthz", (_req, res) => res.json({ ok: true, liveness: "alive", retention: retentionSnapshot(), ...degradedSnapshot() }));
+
+  app.get("/readyz", async (_req, res) => {
+    const r = await readinessProbe();
+    res.status(r.ok ? 200 : 503).json({ ok: r.ok, checks: r.checks, reasons: r.reasons, checked_at: now() });
+  });
+
+  app.get("/metrics", async (_req, res) => {
+    const t = now();
+    const ready = await readinessProbe();
+    const body = renderPrometheus(collectObserverMetrics(t, ready.ok));
+    res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.status(200).send(body);
+  });
 
   return {
     app,
@@ -2070,6 +2328,7 @@ export function createObserver({
     evaluateHealth,
     healthSnapshot,
     retentionSnapshot,
+    readinessProbe,
     runnerLiveness,
     collectorLiveness,
     leaseSnapshot,
