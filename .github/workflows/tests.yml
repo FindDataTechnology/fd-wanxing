@@ -17,6 +17,23 @@ jobs:
   key-suites:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      # Real PostgreSQL so the stats SQLite→PG migration test (A1,
+      # scripts/test-wanxing-stats-pg-migration.mjs) runs instead of being
+      # skipped for lack of WANXING_PG_TEST_ADMIN_URI.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wanxing
+          POSTGRES_PASSWORD: wanxing
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wanxing -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +49,8 @@ jobs:
       # test-wanxing-connector-surfaces.mjs is excluded: it renders .jsx views
       # via react-dom, which needs the web build toolchain (not installed here).
       - name: Backend suites (all scripts/test-*.mjs)
+        env:
+          WANXING_PG_TEST_ADMIN_URI: postgresql://wanxing:wanxing@127.0.0.1:5432/postgres
         run: |
           files=$(git ls-files 'scripts/test-*.mjs' | grep -v test-wanxing-connector-surfaces.mjs)
           NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 $files
