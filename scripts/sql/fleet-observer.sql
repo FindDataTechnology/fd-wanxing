@@ -530,3 +530,7 @@ CREATE TABLE IF NOT EXISTS observer.sandbox_egress_audit (
   reason TEXT,
   bytes_out INTEGER NOT NULL DEFAULT 0
 );
+
+-- 列级迁移：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列（2026-12-31 线上）
+ALTER TABLE observer.sandbox_templates ADD COLUMN IF NOT EXISTS sidecar_image TEXT;
+ALTER TABLE observer.sandbox_leases ADD COLUMN IF NOT EXISTS state_since BIGINT;
