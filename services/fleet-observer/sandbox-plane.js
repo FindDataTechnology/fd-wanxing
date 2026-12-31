@@ -754,7 +754,7 @@ export function createSandboxPlane({
       if (Number(ttl_ms)) store.updateLease(lease.id, { expires_at: now() + Number(ttl_ms) });
       const waitMs = Math.max(0, Math.min(Number(wait_ms) || 0, 60_000));
       if (waitMs > 0) {
-        const ready = await waitForReady(lease.id, waitMs);
+        const ready = await api.waitForReady(lease.id, waitMs);
         return { lease: ready, from_pool: false };
       }
       return { lease: store.getLease(lease.id), from_pool: false };

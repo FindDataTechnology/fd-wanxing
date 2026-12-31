@@ -131,6 +131,17 @@ test("sandbox: 冷启 → provisioning → tick 后 claimed 并带上 pod 地址
   } finally { store.close(); }
 });
 
+test("sandbox: 冷启带 wait_ms → 轮询到 claimed 再返回（不能因 waitForReady 未定义 500）", async () => {
+  const kube = fakeKube();
+  const { store, plane } = makePlane({ kube });
+  try {
+    const { lease, from_pool } = await plane.claim({ template: "acp-gvisor", tenant: "t1", holder: "u1", session_id: "s1", wait_ms: 5000 });
+    assert.equal(from_pool, false);
+    assert.equal(lease.state, "claimed");
+    assert.ok(lease.pod_ip);
+  } finally { store.close(); }
+});
+
 test("sandbox: warm pool 保温 + 接管（from_pool=true 且复用同一 PVC）", async () => {
   const kube = fakeKube();
   const { store, plane } = makePlane({ kube, over: { poolMaxTotal: 1 } });
