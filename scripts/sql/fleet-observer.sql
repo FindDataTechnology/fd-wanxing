@@ -458,3 +458,73 @@ CREATE TABLE IF NOT EXISTS observer.runtime_settlement_items (
 );
 CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_settlement ON observer.runtime_settlement_items(settlement_id);
 CREATE INDEX IF NOT EXISTS idx_runtime_settlement_items_invocation ON observer.runtime_settlement_items(invocation_id);
+
+-- ── sandbox execution plane (wanxing-sandbox-execution-plane) ──────────────
+-- 一会话一 pod：模板 / 租约 / 会话事件 / egress 审计。observer 启动时也会用
+-- 同一份 DDL 幂等落地；这里是 PG 侧的权威结构。
+CREATE TABLE IF NOT EXISTS observer.sandbox_templates (
+  id TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  harness TEXT NOT NULL DEFAULT 'doubao-acp',
+  image TEXT NOT NULL,
+  command_json TEXT NOT NULL DEFAULT '[]',
+  port INTEGER NOT NULL DEFAULT 8891,
+  cpu_milli INTEGER NOT NULL DEFAULT 500,
+  mem_mib INTEGER NOT NULL DEFAULT 1024,
+  runtime_class TEXT NOT NULL DEFAULT 'gvisor',
+  egress_profile TEXT NOT NULL DEFAULT 'default-deny',
+  warm_size INTEGER NOT NULL DEFAULT 0,
+  workspace_gi INTEGER NOT NULL DEFAULT 2,
+  env_json TEXT NOT NULL DEFAULT '{}',
+  secret_refs_json TEXT NOT NULL DEFAULT '[]',
+  idle_ttl_ms INTEGER,
+  max_ttl_ms INTEGER,
+  health_path TEXT,
+  chown_home INTEGER NOT NULL DEFAULT 1,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS observer.sandbox_leases (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL,
+  tenant TEXT NOT NULL,
+  holder TEXT NOT NULL DEFAULT '',
+  session_id TEXT,
+  state TEXT NOT NULL,
+  warm INTEGER NOT NULL DEFAULT 0,
+  pod_name TEXT,
+  pod_ip TEXT,
+  node TEXT,
+  pvc_name TEXT,
+  reason TEXT,
+  created_at BIGINT NOT NULL,
+  claimed_at BIGINT,
+  ready_at BIGINT,
+  last_active_at BIGINT,
+  expires_at BIGINT,
+  suspended_at BIGINT,
+  released_at BIGINT,
+  wake_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS observer.sandbox_events (
+  id TEXT PRIMARY KEY,
+  lease_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  ts BIGINT NOT NULL,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS observer.sandbox_egress_audit (
+  id TEXT PRIMARY KEY,
+  lease_id TEXT NOT NULL DEFAULT '',
+  ts BIGINT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER,
+  method TEXT,
+  decision TEXT NOT NULL,
+  reason TEXT,
+  bytes_out INTEGER NOT NULL DEFAULT 0
+);

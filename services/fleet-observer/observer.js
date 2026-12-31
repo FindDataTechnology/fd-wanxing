@@ -10,6 +10,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 // only query face for aggregates; raw rows serve the last-24h synthesis and
 // timelines only.
 
+import http, { request as httpRequest } from "node:http";
 import express from "express";
 import { createEventStore, EVENT_KINDS, MISSION_EVENT_KINDS, isValidEventShape } from "./store.js";
 import { createBookkeeper } from "./bookkeeper.js";
@@ -19,6 +20,7 @@ import { ulid } from "./ulid.js";
 import { createManagedInfraPlane } from "./managed-infra.js";
 import { createAlertNotifier } from "./alert-webhooks.js";
 import { createWorkloadPlane } from "./workload-plane.js";
+import { createSandboxPlane, createSandboxStore, createKubeClient, parseSandboxConfig } from "./sandbox-plane.js";
 import { renderPrometheus } from "../wanxing-facade/lib/prometheus.js";
 
 const hourKeyOf = (tsMs) => new Date(tsMs).toISOString().slice(0, 13) + ":00";
@@ -252,6 +254,40 @@ export function createObserver({
     timeoutMs: alertWebhookTimeoutMs,
     log: say,
   });
+  // ── Sandbox execution plane (wanxing-sandbox-execution-plane) ────────────
+  // 一会话一 pod：gVisor 用户态内核 + 每 lease 一个 PVC + warm pool + 稳定入口
+  // + append-only 会话事件 + egress 审计。默认关闭：测试与本地不该碰 API server，
+  // 生产靠 WANXING_SANDBOX_ENABLED=1 打开（关掉是显式 503，不是静默无沙箱）。
+  const sandboxConfig = parseSandboxConfig(process.env);
+  let sandboxStore = null;
+  let sandboxPlane = null;
+  if (sandboxConfig.enabled) {
+    try {
+      sandboxStore = createSandboxStore({ file: `${dataRoot}/sandbox.db`, pgUri: process.env.WANXING_PG_URI || undefined });
+      const kube = createKubeClient({
+        host: sandboxConfig.kube.host,
+        port: sandboxConfig.kube.port,
+        token: sandboxConfig.kube.token,
+        ca: sandboxConfig.kube.ca,
+        log: say,
+      });
+      sandboxPlane = createSandboxPlane({
+        store: sandboxStore,
+        kube,
+        now,
+        log: say,
+        config: { ...sandboxConfig },
+      });
+      for (const t of sandboxConfig.templates) {
+        try { sandboxPlane.registerTemplate(t); } catch (e) { say(`sandbox template ${t?.id}: ${e?.message ?? e}`); }
+      }
+      say(`sandbox plane enabled: ns=${sandboxConfig.namespace} templates=${sandboxPlane.listTemplates().length} warm_max=${sandboxConfig.poolMaxTotal}`);
+    } catch (e) {
+      say(`sandbox plane init failed: ${e?.message ?? e}`);
+      sandboxPlane = null;
+    }
+  }
+
   const requireToken = (req, res) => {
     if (!ingestToken || req.headers.authorization !== `Bearer ${ingestToken}`) {
       res.status(401).json({ error: "fleet service credential required" });
@@ -1044,6 +1080,20 @@ export function createObserver({
   // for up to an hour after every rollover (observed 2026-10-19).
   const bootPull = setTimeout(() => { sub2apiPull().catch((e) => say(`sub2api pull error: ${e.message}`)); }, 5_000);
   bootPull.unref?.();
+  // Sandbox 控制器循环：把 pod 真实状态抄回 lease、保温 warm pool、回收过期租约。
+  // 3s 一次的节流读取（list+get）在 cheap 集群量级下无压力；真实上限由
+  // WANXING_SANDBOX_TICK_SECS 控制。
+  const sandboxTimer = sandboxPlane
+    ? setInterval(() => {
+      sandboxPlane.tick().catch((e) => say(`sandbox tick error: ${e?.message ?? e}`));
+    }, sandboxConfig.tickIntervalMs)
+    : null;
+  sandboxTimer?.unref?.();
+  const bootSandboxTick = sandboxPlane
+    ? setTimeout(() => { sandboxPlane.tick().catch((e) => say(`sandbox tick error: ${e?.message ?? e}`)); }, 5_000)
+    : null;
+  bootSandboxTick?.unref?.();
+
   let booted = false;
 
   // ── Observation API ───────────────────────────────────────────────────────
@@ -1643,6 +1693,188 @@ export function createObserver({
   };
   app.all("/api/fleet/v1/workloads/:id/entry", entryHandler);
   app.all("/api/fleet/v1/workloads/:id/entry/*", entryHandler);
+
+  // ── Sandbox plane HTTP face ──────────────────────────────────────────────
+  // 全部走服务凭证；沙箱自己只能用 lease 级 egress token 找 egress-proxy，
+  // 拿不到这个面（沙箱 pod 不挂 SA token，见 sandbox-plane 的 pod 模板）。
+  const sandboxOff = (res) => res.status(503).json({
+    error: { code: "SANDBOX_PLANE_DISABLED", message: "sandbox plane is disabled on this observer (WANXING_SANDBOX_ENABLED)" },
+  });
+  const sandboxErr = (res, e) => res.status(e?.statusCode ?? 500).json({
+    error: { code: e?.code ?? "SANDBOX_ERROR", message: String(e?.message ?? e) },
+  });
+
+  app.get("/api/fleet/v1/sandboxes/health", (_req, res) => {
+    res.json({ enabled: !!sandboxPlane, namespace: sandboxConfig.namespace, templates: sandboxPlane ? sandboxPlane.listTemplates().length : 0 });
+  });
+
+  app.get("/api/fleet/v1/sandboxes/templates", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    res.json({ templates: sandboxPlane.listTemplates() });
+  });
+
+  app.post("/api/fleet/v1/sandboxes/templates", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    try {
+      const template = sandboxPlane.registerTemplate(req.body ?? {});
+      res.status(201).json({ template });
+    } catch (e) { sandboxErr(res, e); }
+  });
+
+  app.get("/api/fleet/v1/sandboxes", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const q = req.query ?? {};
+    res.json({
+      sandboxes: sandboxPlane.list({ tenant: q.tenant ?? null, state: q.state ?? null, limit: Number(q.limit) || 200 }),
+      warm: sandboxPlane.warmStatus(),
+      egress: sandboxPlane.egressSummary(),
+    });
+  });
+
+  app.post("/api/fleet/v1/sandboxes", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const body = req.body ?? {};
+    const template = body.template ?? body.template_id;
+    if (!template) return res.status(400).json({ error: { code: "TEMPLATE_REQUIRED", message: "body.template is required" } });
+    try {
+      const result = await sandboxPlane.claim({
+        template,
+        tenant: body.tenant ?? "default",
+        holder: body.holder ?? body.actor ?? "service",
+        session_id: body.session_id ?? null,
+        ttl_ms: body.ttl_ms ?? null,
+        wait_ms: body.wait_ms ?? sandboxConfig.claimWaitMs,
+      });
+      const lease = result.lease;
+      const t = sandboxPlane.getTemplate(lease.template_id);
+      res.status(201).json({
+        sandbox: { ...lease, egress_profile: t?.egress_profile ?? "default-deny", entry_path: `/api/fleet/v1/sandboxes/${lease.id}/entry` },
+        from_pool: result.from_pool,
+      });
+    } catch (e) { sandboxErr(res, e); }
+  });
+
+  // egress 审计回传：代理与 observer 用同一个服务凭证，行级只接受四类决定。
+  app.post("/api/fleet/v1/sandboxes/egress-audit", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+    const accepted = rows.filter((r) => ["allow", "deny", "error"].includes(String(r?.decision)));
+    res.json({ accepted: sandboxPlane.recordEgress(accepted), rejected: rows.length - accepted.length });
+  });
+
+  app.get("/api/fleet/v1/sandboxes/:id", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const lease = sandboxPlane.get(req.params.id);
+    if (!lease) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+    const t = sandboxPlane.getTemplate(lease.template_id);
+    res.json({
+      sandbox: { ...lease, egress_profile: t?.egress_profile ?? "default-deny", entry_path: `/api/fleet/v1/sandboxes/${lease.id}/entry` },
+      warm: sandboxPlane.warmStatus(),
+    });
+  });
+
+  app.post("/api/fleet/v1/sandboxes/:id/suspend", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    try {
+      const lease = await sandboxPlane.suspend(req.params.id, { reason: req.body?.reason ?? "suspend" });
+      if (!lease) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+      res.json({ sandbox: lease });
+    } catch (e) { sandboxErr(res, e); }
+  });
+
+  app.post("/api/fleet/v1/sandboxes/:id/resume", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    try {
+      const lease = await sandboxPlane.resume(req.params.id, { ttl_ms: req.body?.ttl_ms ?? null });
+      if (!lease) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+      res.json({ sandbox: lease });
+    } catch (e) { sandboxErr(res, e); }
+  });
+
+  app.delete("/api/fleet/v1/sandboxes/:id", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    try {
+      const lease = await sandboxPlane.release(req.params.id, {
+        keep_workspace: req.query?.keep_workspace === "1" || req.body?.keep_workspace === true,
+        reason: req.body?.reason ?? "release",
+      });
+      if (!lease) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+      res.json({ sandbox: lease });
+    } catch (e) { sandboxErr(res, e); }
+  });
+
+  // 会话事件：harness 侧 emitEvent/getEvents 的落点。读侧按 seq 切片重放，
+  // 所以「wake 之后补齐错过的窗口」不需要拿到 pod 的 stdout。
+  app.get("/api/fleet/v1/sandboxes/:id/events", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const events = sandboxPlane.events(req.params.id, {
+      since: Number(req.query?.since) || 0,
+      limit: Number(req.query?.limit) || 200,
+    });
+    if (!events) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+    res.json({ events, next_since: events.length ? events[events.length - 1].seq : (Number(req.query?.since) || 0) });
+  });
+
+  app.post("/api/fleet/v1/sandboxes/:id/events", async (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const kind = String(req.body?.kind ?? "").trim();
+    if (!kind) return res.status(400).json({ error: { code: "KIND_REQUIRED", message: "body.kind is required" } });
+    const event = await sandboxPlane.emit(req.params.id, kind, req.body?.payload ?? {});
+    if (!event) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+    res.status(201).json({ event });
+  });
+
+  app.get("/api/fleet/v1/sandboxes/:id/egress", (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    const rows = sandboxPlane.egress(req.params.id, { limit: Number(req.query?.limit) || 200 });
+    if (!rows) return res.status(404).json({ error: { code: "SANDBOX_NOT_FOUND", message: "sandbox not found" } });
+    res.json({ egress: rows });
+  });
+
+  // 稳定入口：调用方只认 sandbox id；pod 换了（suspend→resume、warm 接管）路径不变。
+  const sandboxEntryHandler = (req, res) => {
+    if (!requireToken(req, res)) return;
+    if (!sandboxPlane) return sandboxOff(res);
+    let target;
+    try { target = sandboxPlane.entryTarget(req.params.id); } catch (e) { return sandboxErr(res, e); }
+    const suffix = req.params[0] ? `/${String(req.params[0]).replace(/^\/+/, "")}` : "";
+    const qsAt = req.url.indexOf("?");
+    const upstreamPath = (suffix || "/") + (qsAt >= 0 ? req.url.slice(qsAt) : "");
+    const headers = { ...req.headers, host: `${target.host}:${target.port}` };
+    delete headers.authorization;
+    // 观察面凭证不能透传给沙箱里的 runner；调用方要带 runner 自己的凭证就放在
+    // x-sandbox-authorization，这里改写成 authorization。两条凭证不能混用。
+    if (headers["x-sandbox-authorization"]) {
+      headers.authorization = headers["x-sandbox-authorization"];
+      delete headers["x-sandbox-authorization"];
+    }
+    const upstream = httpRequest({
+      host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: 30_000,
+    }, (up) => {
+      res.writeHead(up.statusCode ?? 502, up.headers);
+      up.pipe(res);
+    });
+    upstream.on("timeout", () => upstream.destroy(new Error("sandbox entry timeout")));
+    upstream.on("error", (e) => {
+      if (!res.headersSent) res.status(502).json({ error: { code: "SANDBOX_UNREACHABLE", message: String(e?.message ?? e) } });
+      else res.end();
+    });
+    req.pipe(upstream);
+  };
+  app.all("/api/fleet/v1/sandboxes/:id/entry", sandboxEntryHandler);
+  app.all("/api/fleet/v1/sandboxes/:id/entry/*", sandboxEntryHandler);
 
   // Runtime plane v9: global audit read across workloads + alert webhook
   // management (register/list/test/remove/dispatch) + delivery log. The webhook
@@ -2573,6 +2805,7 @@ export function createObserver({
     // in tests (a pass reachable only from a 60s interval is untestable).
     maintenancePass,
     maintenanceSnapshot: () => lastMaintenance,
+    sandboxPlane,
     eventLoopSnapshot,
     sub2apiPull,
     // Schedulers are explicit: the bootstrap (index.js) starts them; tests
@@ -2589,6 +2822,9 @@ export function createObserver({
       if (bootWorkloadHealthProbe) clearTimeout(bootWorkloadHealthProbe);
       if (alertDispatchTimer) clearInterval(alertDispatchTimer);
       if (bootAlertDispatch) clearTimeout(bootAlertDispatch);
+      if (sandboxTimer) clearInterval(sandboxTimer);
+      if (bootSandboxTick) clearTimeout(bootSandboxTick);
+      sandboxStore?.close?.();
       bookkeeper?.stop();
       store.close();
       statsStore.close();
