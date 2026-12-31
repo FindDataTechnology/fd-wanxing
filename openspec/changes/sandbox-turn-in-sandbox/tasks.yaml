@@ -1,0 +1,56 @@
+flow_template: tide-env-gated
+review_verify: combined
+stories: [US-SBX-004]
+tasks:
+  - id: "1.1"
+    kind: implement
+    change: sandbox-turn-in-sandbox
+    files:
+      - services/fleet-observer/sandbox-plane.js
+      - services/fleet-observer/observer.js
+      - scripts/test-sandbox-plane.mjs
+    acceptance:
+      - id: sandbox-off-explicit
+        kind: command-succeeds
+        command: node --test --test-concurrency=1 scripts/test-sandbox-plane.mjs
+    cls: codeable
+
+  - id: "1.2"
+    kind: implement
+    change: sandbox-turn-in-sandbox
+    needs: ["1.1"]
+    files:
+      - services/fleet-observer/observer.js
+      - scripts/test-sandbox-plane.mjs
+    acceptance:
+      - id: entry-auth-rewrite
+        kind: command-succeeds
+        command: node --test --test-concurrency=1 scripts/test-sandbox-plane.mjs
+    cls: codeable
+
+  - id: "3.1"
+    kind: implement
+    change: sandbox-turn-in-sandbox
+    needs: ["1.2"]
+    files:
+      - scripts/probe-sandbox-turn.mjs
+      - openspec/changes/sandbox-turn-in-sandbox/acceptance.yaml
+    acceptance:
+      - id: probe-declared
+        kind: command-succeeds
+        command: node --check scripts/probe-sandbox-turn.mjs
+    cls: codeable
+
+  - id: "3.2"
+    kind: verify
+    change: sandbox-turn-in-sandbox
+    needs: ["3.1"]
+    files: []
+    acceptance:
+      - id: real-turn-gvisor
+        kind: command-succeeds
+        command: node scripts/probe-sandbox-turn.mjs --scenario A3
+      - id: sandbox-off-named-failure
+        kind: command-succeeds
+        command: node scripts/probe-sandbox-turn.mjs --scenario A4
+    cls: env-gated

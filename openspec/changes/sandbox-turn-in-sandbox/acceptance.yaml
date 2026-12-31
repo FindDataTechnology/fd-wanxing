@@ -1,0 +1,13 @@
+scenarios:
+  - id: us-sbx-004.A3
+    change: sandbox-turn-in-sandbox
+    story: US-SBX-004
+    kind: command-succeeds
+    command: node scripts/probe-sandbox-turn.mjs --scenario A3
+    evidence: "fd-prod 真实 harness 回合：/proc/version=4.19.0-gvisor + egress 审计行 + 事件 seq + 沙箱 env 无模型 key"
+  - id: us-sbx-004.A4
+    change: sandbox-turn-in-sandbox
+    story: US-SBX-004
+    kind: command-succeeds
+    command: node scripts/probe-sandbox-turn.mjs --scenario A4
+    evidence: "WANXING_SANDBOX_ENABLED=0 时具名 sandbox_plane_disabled，不静默裸跑"
