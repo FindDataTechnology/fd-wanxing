@@ -1,0 +1,75 @@
+flow_template: tide-env-gated
+review_verify: combined
+stories: [us-wx-mission-roundtrip]
+tasks:
+  - id: "1.1"
+    kind: implement
+    change: wanxing-mission-roundtrip
+    files:
+      - services/wanxing-facade/missions.js
+      - services/wanxing-facade/store.js
+      - scripts/test-wanxing-pg.mjs
+    acceptance:
+      - id: four-tuple-immutable
+        kind: command-succeeds
+        command: node --test scripts/test-wanxing-pg.mjs
+    cls: codeable
+
+  - id: "2.1"
+    kind: implement
+    change: wanxing-mission-roundtrip
+    needs: ["1.1"]
+    files:
+      - services/wanxing-facade/missions.js
+      - scripts/test-wanxing-pg.mjs
+    acceptance:
+      - id: cost-gate-at-dispatch
+        kind: command-succeeds
+        command: node --test scripts/test-wanxing-pg.mjs
+    cls: codeable
+
+  - id: "3.1"
+    kind: implement
+    change: wanxing-mission-roundtrip
+    needs: ["2.1"]
+    files:
+      - services/wanxing-facade/missions.js
+      - scripts/test-wanxing-pg.mjs
+    acceptance:
+      - id: settlement-reconcilable
+        kind: command-succeeds
+        command: node --test scripts/test-wanxing-pg.mjs
+    cls: codeable
+
+  - id: "4.1"
+    kind: implement
+    change: wanxing-mission-roundtrip
+    needs: ["3.1"]
+    files:
+      - scripts/probe-wanxing-mission-roundtrip.mjs
+      - openspec/changes/wanxing-mission-roundtrip/acceptance.yaml
+    acceptance:
+      - id: probe-declared
+        kind: command-succeeds
+        command: node --check scripts/probe-wanxing-mission-roundtrip.mjs
+    cls: codeable
+
+  - id: "4.2"
+    kind: verify
+    change: wanxing-mission-roundtrip
+    needs: ["4.1"]
+    files: []
+    acceptance:
+      - id: mission-roundtrip-a1
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A1
+      - id: mission-roundtrip-a2
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A2
+      - id: mission-roundtrip-a3
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A3
+      - id: mission-roundtrip-a4
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A4
+    cls: env-gated
