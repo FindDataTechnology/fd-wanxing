@@ -45,4 +45,16 @@ lane: feat
 - TLS MITM 凭证注入（`inject_mode=mitm`）：接口已留，实现留给 v1.1；v1 只做明文 HTTP 注入 + 白名单放行。
 - runner 镜像与平台镜像解绑（薄镜像）属 paas 打包车道。
 
-## 上线复核（待填）
+## 上线复核（2026-12-31，fd-prod 实测）
+
+- 镜像：fleet-observer / egress-proxy 均 `sha-7f38933`（observer pod `fleet-observer-57b69858d6-mnh27`），清单在 fd-infra-deploy `all-services/prod/wanxing-observer.yaml`、`sandbox-plane.yaml`。
+- gVisor 生效：沙箱 pod 内 `cat /proc/version` → `Linux version 4.19.0-gvisor`。
+- egress 放行：`curl https://mcp.finddatatech.cloud/` → `http=302`（域名钉 127.0.0.1 → egress-forward 边车按 SNI 取目的 → CONNECT 带租约凭证过 egress-proxy）。`api.openai.com` 在该集群出网不可达（连接超时，属网络环境，不是策略问题），审计记 error/deny。
+- egress 拒绝：`curl https://example.com/` → 连接失败（exit 7，未钉域名解析公网 IP 后被 NetworkPolicy 丢）；手工对 127.0.0.1:443 发 SNI=example.com → 边车日志 `egress deny example.com:443: proxy 403`，审计落库 `decision=deny reason="not in profile model-egress"`。
+- 审计回读：`GET /api/fleet/v1/sandboxes/:id/egress` 返回 8 行（allow 带 bytes_out；deny 1 行）；`GET /sandboxes` 的 `egress.decisions` 汇总 allow/deny。
+- 事件切片：`GET /:id/events?since=0` 返回 seq 1,2,3 与 `next_since`；`since=3` 返回 0 条。
+- suspend→resume：suspend 200（185ms）→ pod 删除、PVC 保留；resume 200（489ms）→ 约 12s 内 2/2 Ready，`/data/.persist-test` marker 不变（同一 PVC）；resume 后 pod 仍带 hostAliases 与 egress-forward 边车。
+- release：pod 与 PVC 均被删（`sbx-ws-*` NotFound）。
+- 时延：warm 接管 `from_pool=true` 48–411ms（多次实测 48/105/116/391ms）；冷启（镜像已缓存节点）7.1s；劣化节点 cheap-4（containerd `crictl pull` 单镜像检查 ~40s）冷启必拖过 180s provision_timeout → 新增 `WANXING_SANDBOX_NODE_EXCLUDE=cheap-4`（pod nodeAffinity NotIn），已生效（新 warm pod 落 cheap-5）。
+- 期间修复：冷启带 `wait_ms` 时 `waitForReady` 裸调用 ReferenceError → POST /sandboxes 500；改为 `api.waitForReady` 并补回归用例（test-sandbox-plane 共 14 例全绿）。
+- 已知限制：sandbox 内 `platform.fd-prod.svc.cluster.local:3100` 被 NetworkPolicy 挡，runner 日志 `fleet-bridge missing: probe failed`（非致命，fleet 桥本版不用）；TLS MITM 凭证注入留 v1.1；沙箱内会话级凭证下发属 paas 车道。

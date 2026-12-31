@@ -9,7 +9,7 @@
 - [x] observer HTTP 面：模板/创建/查询/suspend/resume/release/events/egress/egress-audit/稳定入口代理
 - [x] 未启用时显式 503；凭证走 env 表（FLEET_INGEST_TOKEN），不新造别名
 - [x] 测试 test-sandbox-plane.mjs 8 例（含真连代理的 407/403/200 注入/审计）；全量 705 pass 0 fail
-- [ ] 镜像构建（images.yml）与 ccr 中继
-- [ ] infra：sandbox-plane.yaml（SA/Role/ConfigMap/egress-proxy/NetworkPolicy）+ observer 打开沙箱面
-- [ ] 线上实测：claim 时延、gvisor 生效、egress 拒/放、suspend-resume 工作区留存、release 清理
-- [ ] 归档 change 并回填「上线复核」
+- [x] 镜像构建（images.yml）与 ccr 中继
+- [x] infra：sandbox-plane.yaml（SA/Role/ConfigMap/egress-proxy/NetworkPolicy）+ observer 打开沙箱面
+- [x] 线上实测：claim 时延、gvisor 生效、egress 拒/放、suspend-resume 工作区留存、release 清理
+- [x] 归档 change 并回填「上线复核」
