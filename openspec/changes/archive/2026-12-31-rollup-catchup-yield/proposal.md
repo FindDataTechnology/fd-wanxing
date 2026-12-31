@@ -24,3 +24,9 @@ lane: fix
 
 - `node --test --test-concurrency=1 scripts/test-fleet-observer.mjs` → 39/39 pass
 - `WANXING_PG_URI=... node --test --test-concurrency=1 scripts/test-deploy-probes.mjs scripts/test-wanxing-stats-pg-degrade.mjs scripts/test-stats-plane.mjs scripts/test-fleet-capacity-readers.mjs scripts/test-capacity-columns.mjs scripts/test-fleet-health-board.mjs scripts/test-board-contract-shape.mjs` → 12+6+23+6+5+7+1 pass，0 fail
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-220cb6b`（tests 52863765110 / images 52863825677）上线为 pod `fleet-observer-789474984f-fch58`（10.42.9.69），rollup 追平按小时桶逐个 `await yieldToEventLoop()`。
+- 复核结果：rollup 追平不再把整段循环挤进一个同步片段，但 `event_loop.max_ms` 仍有 4.8s 级尖峰、`slow request board` 仍 4.5–9.0s——证明残余阻塞不在 rollup 追平循环本身，而在 board 投影尾段与 rollup fast path 的重算，于是开 `board-stale-revalidate-rollup-cadence` 继续追。
+- 后续：`rollupPass` 的 fast path 节流（`WANXING_ROLLUP_FULL_EVERY_MS=300000`）已在 `fb92a1b` 落地，本条 change 的让出点保留。

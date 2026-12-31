@@ -28,3 +28,9 @@ lane: fix
 ## 已知遗留
 
 - 板读单次仍要 ~1–3s（多条 PG 同步语句）；下一步可把 24h kind 窗口合并成按 kind 分组的单条 SQL 或改从 rollup 表读。
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-2b68b9c`（tests 52866281838 / images 52866294238）上线为 pod `fleet-observer-55d657cb86-cwj42`（10.42.9.75），env `WANXING_BOARD_CACHE_MS=2000`。
+- 实测：5 次并发 `GET /api/fleet/v1/board` 全返回同一快照（200 / 268683 bytes / 同一 gen），**single-flight 生效**，不再出现「并发轮询各自重算」；但总耗时仍 7.7s、`/healthz event_loop.max_ms 4857`、`slow request board 4.8–9.0s`——说明缓存只把重复计算折叠掉，首次/过期计算本身仍是一次长同步投影。
+- 后续处置：TTL 从 2000ms 提到 15000ms 并改为 stale-while-revalidate（`board-stale-revalidate-rollup-cadence`，线上现为 `WANXING_BOARD_CACHE_MS=15000`）；尾段 6 个 helper 逐项让出、rollup fast path 节流，以及 `workload-snapshot-batch` 把 4635ms 的 `workloadPlane.snapshot()` 聚合一次取，最终把 `event_loop.max_ms` 压到 1206.9、并发 board 119–397ms。本条 change 的缓存与 single-flight 是这条链路的底座，保留。

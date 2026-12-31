@@ -26,3 +26,9 @@ prod `fleet-observer`（`sha-24a621a`）上线后没有再像旧镜像那样每 
 ## 已知遗留
 
 - 本次只加观测不改行为；拿到 `slow request` / `maintenance pass slow` / `pg-sync slow query` 日志后再开下一条 change 修根因。
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-1c48062`（tests 52862869644 / images 52863280205）构建后经同一套链路（cheap9 中继同步 ccr → cheap-5 预拉 → infra bump → ArgoCD 滚版）进 prod；本次只加观测、不改行为，上线后 prod 才第一次能看见事件循环迟滞。
+- 上线即刻自证价值：`GET /api/fleet/v1/board` 出现 `slow request` 16673 / 6893 / 4544ms，`/healthz event_loop.max_ms` 直出 4.8s 量级，`maintenance` 轮出现 `maintenance pass slow`，`[pg-sync] slow query` 指到具体 SQL——后续 `rollup-catchup-yield` / `board-read-cache-yield` / `board-stale-revalidate-rollup-cadence` / `rollup-batched-upsert` / `workload-snapshot-batch` 五条 change 的根因全部来自这条观测面。
+- 结论：可观测性门已生效，`event_loop{p50,p99,max,mean}` + `wanxing_observer_event_loop_lag_ms` + `slow request` + `pg-sync slow query` 成为后续所有阻塞修复的验收依据。
