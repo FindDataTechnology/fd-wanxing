@@ -455,6 +455,9 @@ export function parseSandboxConfig(env = process.env) {
     warmMaxAgeMs: num(env.WANXING_SANDBOX_WARM_MAX_AGE_SECS, 1800) * 1000,
     tenantMaxConcurrent: num(env.WANXING_SANDBOX_TENANT_MAX_CONCURRENT, 4),
     poolMaxTotal: num(env.WANXING_SANDBOX_POOL_MAX, 4),
+    // 明确排除的节点（容器运行时劣化的节点：镜像拉取/创建 pod 动辄 1-3 分钟，
+    // 冷启会在 180s 内根本起不来）。逗号分隔 hostname；调度期用 nodeAffinity NotIn 排除。
+    nodeExclude: String(env.WANXING_SANDBOX_NODE_EXCLUDE || "").split(",").map((x) => x.trim()).filter(Boolean),
     templates,
     // 集群内 API server 坐标：kubelet 会注入 KUBERNETES_SERVICE_HOST/PORT。
     kube: {
@@ -492,6 +495,7 @@ export function createSandboxPlane({
     warmMaxAgeMs: 30 * 60_000,
     tenantMaxConcurrent: 4,
     poolMaxTotal: 4,
+    nodeExclude: [],
     ...config,
   };
   const ns = cfg.namespace;
@@ -597,6 +601,15 @@ export function createSandboxPlane({
         runtimeClassName: template.runtime_class || "gvisor",
         enableServiceLinks: false,
         automountServiceAccountToken: false,
+        ...((cfg.nodeExclude ?? []).length ? {
+          affinity: {
+            nodeAffinity: {
+              requiredDuringSchedulingIgnoredDuringExecution: {
+                nodeSelectorTerms: [{ matchExpressions: [{ key: "kubernetes.io/hostname", operator: "NotIn", values: cfg.nodeExclude }] }],
+              },
+            },
+          },
+        } : {}),
         terminationGracePeriodSeconds: 5,
         restartPolicy: "Always",
         // 钉住：白名单里的域名在 pod 内一律解析到 127.0.0.1，由 egress 边车接住。

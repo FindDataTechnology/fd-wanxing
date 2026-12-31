@@ -142,6 +142,19 @@ test("sandbox: 冷启带 wait_ms → 轮询到 claimed 再返回（不能因 wai
   } finally { store.close(); }
 });
 
+test("sandbox: 节点排除名单写进 nodeAffinity（劣化节点不再接冷启 pod）", async () => {
+  const kube = fakeKube();
+  const { store, plane } = makePlane({ kube, over: { nodeExclude: ["cheap-4"] } });
+  try {
+    const { lease } = await plane.claim({ template: "acp-gvisor", tenant: "t1", holder: "u1", session_id: "s1" });
+    const affinity = kube.pods.get(lease.pod_name).manifest.spec.affinity;
+    const expr = affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0];
+    assert.equal(expr.key, "kubernetes.io/hostname");
+    assert.equal(expr.operator, "NotIn");
+    assert.deepEqual(expr.values, ["cheap-4"]);
+  } finally { store.close(); }
+});
+
 test("sandbox: warm pool 保温 + 接管（from_pool=true 且复用同一 PVC）", async () => {
   const kube = fakeKube();
   const { store, plane } = makePlane({ kube, over: { poolMaxTotal: 1 } });
