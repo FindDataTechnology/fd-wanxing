@@ -408,3 +408,13 @@ test("sandbox: suspend→resume 后的 pod 也带 hostAliases 与 egress 边车�
     assert.ok(revived.spec.containers.some((c) => c.name === "egress-forward"), "sidecar present after resume");
   } finally { store.close(); }
 });
+
+test("sandbox store: PG 下 sandbox_* 表名被限定到 observer schema（不与 facade 同名表串台）", async () => {
+  const { qualifySandboxSql } = await import("../services/fleet-observer/sandbox-plane.js");
+  assert.equal(qualifySandboxSql("SELECT * FROM sandbox_leases WHERE id=?"), "SELECT * FROM observer.sandbox_leases WHERE id=?");
+  assert.equal(qualifySandboxSql("INSERT INTO sandbox_events (id) VALUES (?)"), "INSERT INTO observer.sandbox_events (id) VALUES (?)");
+  // 已经带 schema 的不重复加前缀
+  assert.equal(qualifySandboxSql("CREATE TABLE IF NOT EXISTS observer.sandbox_templates (id TEXT)"), "CREATE TABLE IF NOT EXISTS observer.sandbox_templates (id TEXT)");
+  // 非 sandbox 表不动
+  assert.equal(qualifySandboxSql("SELECT * FROM events WHERE ts >= ?"), "SELECT * FROM events WHERE ts >= ?");
+});

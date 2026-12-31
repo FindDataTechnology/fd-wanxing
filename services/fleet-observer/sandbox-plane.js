@@ -113,6 +113,32 @@ const LIVE_STATES = ["provisioning", "ready", "claimed"];
 
 // ── store ───────────────────────────────────────────────────────────────────
 
+// 共享 PG 上有多套组件，pg-sync 的 search_path 默认是 facade,observer,stats,public
+// —— 未限定的 sandbox_* 会先命中 facade schema 里的同名表（2026-12-31 线上实测：
+// 我们的租约写进了 facade.sandbox_leases，observer 自己的表反而空着，随后报
+// `column state_since of relation sandbox_leases does not exist`）。沙箱四张表
+// 归 observer schema 独有，所以走 PG 时把未限定的表名显式限定到 observer.*。
+const SANDBOX_TABLES = ["sandbox_templates", "sandbox_leases", "sandbox_events", "sandbox_egress_audit"];
+export function qualifySandboxSql(sql) {
+  const text = String(sql);
+  if (!text) return text;
+  let out = text;
+  for (const t of SANDBOX_TABLES) {
+    out = out.replace(new RegExp(`(?<!observer\\.)\\b${t}\\b`, "g"), `observer.${t}`);
+  }
+  return out;
+}
+
+function scopedToObserver(db) {
+  return {
+    prepare: (sql) => db.prepare(qualifySandboxSql(sql)),
+    exec: (sql) => db.exec(qualifySandboxSql(sql)),
+    pragma: (...a) => db.pragma?.(...a),
+    transaction: (fn) => db.transaction(fn),
+    close: () => db.close?.(),
+  };
+}
+
 export function createSandboxStore({ file, pgUri } = {}) {
   const backend = resolveStoreBackend({ file, pgUri });
   let isPg = backend.kind === "pg";
@@ -120,7 +146,7 @@ export function createSandboxStore({ file, pgUri } = {}) {
   let db = null;
   if (isPg) {
     try {
-      db = new PgSyncDatabase(backend.url);
+      db = scopedToObserver(new PgSyncDatabase(backend.url));
       const ddlFile = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "scripts", "sql", "fleet-observer.sql");
       if (existsSync(ddlFile)) db.exec(readFileSync(ddlFile, "utf8"));
     } catch (e) {
