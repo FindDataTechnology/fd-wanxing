@@ -232,6 +232,57 @@ test("mission four-tuple over PG (four-tuple-immutable): invalid never lands a r
   }
 });
 
+// M3 2.1 cost-gate-at-dispatch + 3.1 settlement-reconcilable（PG 真库）：mission 的
+// 花费只从 ledger 推导（同一 idem_key 只算最大那笔、无 key 各算一笔），别的 mission /
+// 无 mission 的行不算；行本身可回溯到 mission_id + settler + settlement_status。
+test("mission ledger accounting over PG (cost-gate-at-dispatch / settlement-reconcilable): spend = deduped ledger rows of THIS mission only; rows traceable", { skip: !pgUri }, () => {
+  const store = createWanxingStore({ pgUri });
+  try {
+    const mk = (goal) => store.missionCreate({
+      ownerId: 4242, ownerEmail: SMOKE_EMAIL, goal, model: "smoke-model-pg",
+      windowStart: NOW - 1_000, windowEnd: NOW + 3_600_000, costCapMinutes: 5, approval: "human",
+    });
+    const m = mk("smoke pg ledger mission");
+    const other = mk("smoke pg ledger other");
+    const row = (over) => ({
+      callerId: 4242, callerEmail: SMOKE_EMAIL, agentSlug: SMOKE_AGENT, startedAt: NOW, endedAt: NOW, durationMs: 1000,
+      outcome: "ok", rateUsd: 0.01, settlementStatus: "pending", channel: "api", settler: "mission", ...over,
+    });
+    // 同一 idem_key 的两次尝试（重试）只算 MAX：max(2,3)=3；无 key 的那笔自成一行 (1)
+    store.usageInsert(row({ id: "smoke-mu-pg-1", idemKey: "smoke-mk-pg-1", missionId: m.id, minutesBilled: 2 }));
+    store.usageInsert(row({ id: "smoke-mu-pg-2", idemKey: "smoke-mk-pg-1", missionId: m.id, minutesBilled: 3 }));
+    store.usageInsert(row({ id: "smoke-mu-pg-3", idemKey: "", missionId: m.id, minutesBilled: 1 }));
+    // 别的 mission 的行、完全没有 mission 的行都不算进 m
+    store.usageInsert(row({ id: "smoke-mu-pg-4", idemKey: "smoke-mk-pg-1", missionId: other.id, minutesBilled: 4 }));
+    store.usageInsert(row({ id: "smoke-mu-pg-5", idemKey: "smoke-mk-pg-2", minutesBilled: 10 }));
+
+    assert.equal(store.missionSpent(m.id), 4, "3 (deduped key) + 1 (keyless) — other missions and mission-less rows excluded");
+    assert.equal(store.missionSpent(m.id) >= m.costCapMinutes, false, "below cap ⇒ dispatch gate would pass");
+    assert.equal(store.missionSpent(other.id), 4);
+
+    // 再落一笔把 m 顶到 cap 正好 5：派发边界判据 spent >= costCapMinutes 成立
+    store.usageInsert(row({ id: "smoke-mu-pg-6", idemKey: "smoke-mk-pg-3", missionId: m.id, minutesBilled: 1, settlementStatus: "settled" }));
+    assert.equal(store.missionSpent(m.id), 5);
+    assert.equal(store.missionSpent(m.id) >= m.costCapMinutes, true, "at cap ⇒ the dispatch boundary refuses with a named error");
+
+    // 费用可回溯：按 mission 能取到全部 ledger 行（4 行；重试行也在，dedupe 只发生在读数上）
+    const ids = store.usageRowsForMission(m.id).map((r) => r.id).sort();
+    assert.deepEqual(ids, ["smoke-mu-pg-1", "smoke-mu-pg-2", "smoke-mu-pg-3", "smoke-mu-pg-6"]);
+    const r1 = store.usageGet("smoke-mu-pg-1");
+    assert.equal(r1.mission_id, m.id);
+    assert.equal(r1.settler, "mission");
+    assert.equal(r1.settlement_status, "pending");
+    assert.equal(store.usageGet("smoke-mu-pg-6").settlement_status, "settled");
+
+    // 一次读全部 mission 的 spent（看板列）：m=5、other=4，且与逐条 missionSpent 一致
+    const all = store.missionSpentByMission();
+    assert.equal(all[m.id], 5);
+    assert.equal(all[other.id], 4);
+  } finally {
+    store.close();
+  }
+});
+
 test("observer event store: insertMany / rawSince / rollup / residency / storage over PG", { skip: !pgUri }, () => {
   const store = createEventStore({ pgUri });
   try {
