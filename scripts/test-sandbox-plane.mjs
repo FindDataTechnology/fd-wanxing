@@ -44,7 +44,10 @@ function fakeKube({ readyAfter = 1 } = {}) {
       p.polls += 1;
       const ready = p.polls >= readyAfter;
       return {
-        name, phase: ready ? "Running" : "Pending", ready,
+        name, phase: "Running", ready,
+        // 未 ready 时模拟容器在 Running phase 里反复崩（CrashLoopBackOff）
+        restarts: ready ? 0 : p.polls,
+        waiting: ready ? null : "CrashLoopBackOff",
         ip: ready ? `10.42.9.${pods.size}` : null, node: "cheap-4",
         reason: null, labels: p.manifest.metadata.labels, createdAt: null,
       };
@@ -309,4 +312,20 @@ test("sandbox API: 未启用时 /sandboxes 503、health 报 enabled=false", asyn
     const unauth = await fetch(`${base}/api/fleet/v1/sandboxes`);
     assert.equal(unauth.status, 401);
   } finally { obs.close(); srv.close(); }
+});
+
+test("sandbox: 容器 CrashLoopBackOff（phase 仍 Running）判 failed，坏槽位被清理且热池重建", async () => {
+  const kube = fakeKube({ readyAfter: 999 });          // 永远不 ready
+  const { store, plane } = makePlane({ kube, over: { poolMaxTotal: 1 } });
+  try {
+    const { lease } = await plane.claim({ template: "acp-gvisor", tenant: "t1", holder: "u1" });
+    await plane.tick(); await plane.tick(); await plane.tick();   // restarts 累计到 >=3
+    const after = plane.get(lease.id);
+    assert.equal(after.state, "failed", `expected failed, got ${after.state}`);
+    assert.match(String(after.reason), /crashloop/);
+    assert.ok(plane.events(lease.id).some((e) => e.kind === "sandbox.failed"));
+    await plane.tick();                                            // 失败租约清理
+    assert.equal(kube.pods.size, 0, "坏槽位的 pod 被删掉");
+    assert.equal(kube.pvcs.size, 0, "坏槽位的卷被删掉");
+  } finally { store.close(); }
 });

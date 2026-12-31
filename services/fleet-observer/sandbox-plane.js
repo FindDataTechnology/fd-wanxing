@@ -368,6 +368,8 @@ function podState(p) {
     ip: p?.status?.podIP ?? null,
     node: p?.spec?.nodeName ?? null,
     ready: cs?.ready === true,
+    restarts: Number(cs?.restartCount) || 0,
+    waiting: cs?.state?.waiting?.reason ?? null,
     reason: p?.status?.reason ?? cs?.state?.waiting?.reason ?? null,
     labels: p?.metadata?.labels ?? {},
     createdAt: p?.metadata?.creationTimestamp ?? null,
@@ -672,9 +674,14 @@ export function createSandboxPlane({
       } else if (pod.ip && pod.ip !== lease.pod_ip) {
         store.updateLease(id, { pod_ip: pod.ip, node: pod.node });
       }
-      if (pod.phase === "Failed") {
-        store.updateLease(id, { state: "failed", reason: pod.reason ?? "pod_failed" });
-        store.appendEvent(id, "sandbox.failed", { reason: pod.reason ?? "pod_failed", phase: pod.phase }, now());
+      // 失败判定两路：pod phase=Failed，以及容器在 Running phase 里反复崩
+      // （CrashLoopBackOff 时 phase 一直是 Running/restarts 涨）。只判 phase 会让
+      // 一个坏槽位永远占着 warm 计数、池子再也补不上——2026-12-31 实测踩过。
+      const crashloop = !pod.ready && (pod.restarts >= 3 || pod.waiting === "CrashLoopBackOff");
+      if (pod.phase === "Failed" || (crashloop && ["provisioning", "claimed"].includes(lease.state))) {
+        const reason = pod.phase === "Failed" ? (pod.reason ?? "pod_failed") : `crashloop:${pod.waiting ?? "restarts"}(${pod.restarts})`;
+        store.updateLease(id, { state: "failed", reason, pod_ip: null });
+        store.appendEvent(id, "sandbox.failed", { reason, phase: pod.phase, restarts: pod.restarts }, now());
       }
       return store.getLease(id);
     },
@@ -783,6 +790,14 @@ export function createSandboxPlane({
         } else {
           await api.release(l.id, { reason: "ttl_expired" });
         }
+      }
+
+      // 失败租约的回收：pod 删掉、卷删掉，别让坏槽位长期吃磁盘与 warm 计数。
+      for (const l of store.listLeases({ limit: 200 })) {
+        if (l.state !== "failed" || (!l.pod_name && !l.pvc_name)) continue;
+        await deletePodQuiet(l.id, l.pod_name);
+        if (l.pvc_name) { try { await kube.deletePvc(ns, l.pvc_name); } catch (e) { log(`sandbox failed-pvc ${l.pvc_name}: ${e?.message ?? e}`); } }
+        store.updateLease(l.id, { pod_name: null, pvc_name: null });
       }
 
       // warm pool 保温（受总池上限约束，按磁盘算的不是按 CPU）。
