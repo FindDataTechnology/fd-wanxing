@@ -53,6 +53,7 @@ const DDL = [
     max_ttl_ms INTEGER,
     health_path TEXT,
     chown_home INTEGER NOT NULL DEFAULT 1,
+    sidecar_image TEXT,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
   )`,
@@ -137,6 +138,13 @@ export function createSandboxStore({ file, pgUri } = {}) {
   // fleet-observer.sql 已含同样表结构，重复执行是 no-op。
   for (const stmt of DDL) db.exec(stmt);
   for (const stmt of INDEXES) db.exec(stmt);
+  // 老库带过来的表没有新列：CREATE TABLE IF NOT EXISTS 不会补列，必须显式 ALTER。
+  if (!isPg) {
+    try {
+      const cols = new Set(db.prepare("PRAGMA table_info(sandbox_templates)").all().map((c) => c.name));
+      if (!cols.has("sidecar_image")) db.exec("ALTER TABLE sandbox_templates ADD COLUMN sidecar_image TEXT");
+    } catch { /* 列已存在或表不可读：不影响主路径 */ }
+  }
 
   const nowMs = (v) => Number(v) || 0;
   const rowOf = (t) => (t ? {
@@ -148,6 +156,7 @@ export function createSandboxStore({ file, pgUri } = {}) {
     mem_mib: Number(t.mem_mib),
     health_path: t.health_path ?? null,
     chown_home: Number(t.chown_home) !== 0,
+    sidecar_image: t.sidecar_image ?? null,
     port: Number(t.port),
     warm_size: Number(t.warm_size),
     workspace_gi: Number(t.workspace_gi),
@@ -178,14 +187,15 @@ export function createSandboxStore({ file, pgUri } = {}) {
         t.display_name, t.harness, t.image, JSON.stringify(t.command ?? []), t.port,
         t.cpu_milli, t.mem_mib, t.runtime_class, t.egress_profile, t.warm_size,
         t.workspace_gi, JSON.stringify(t.env ?? {}), JSON.stringify(t.secret_refs ?? []),
-        t.idle_ttl_ms ?? null, t.max_ttl_ms ?? null, t.health_path ?? null, t.chown_home === false ? 0 : 1, ts,
+        t.idle_ttl_ms ?? null, t.max_ttl_ms ?? null, t.health_path ?? null, t.chown_home === false ? 0 : 1,
+        t.sidecar_image ?? null, ts,
       ];
       if (existing) {
-        db.prepare(`UPDATE sandbox_templates SET display_name=?,harness=?,image=?,command_json=?,port=?,cpu_milli=?,mem_mib=?,runtime_class=?,egress_profile=?,warm_size=?,workspace_gi=?,env_json=?,secret_refs_json=?,idle_ttl_ms=?,max_ttl_ms=?,health_path=?,chown_home=?,updated_at=? WHERE id=?`)
+        db.prepare(`UPDATE sandbox_templates SET display_name=?,harness=?,image=?,command_json=?,port=?,cpu_milli=?,mem_mib=?,runtime_class=?,egress_profile=?,warm_size=?,workspace_gi=?,env_json=?,secret_refs_json=?,idle_ttl_ms=?,max_ttl_ms=?,health_path=?,chown_home=?,sidecar_image=?,updated_at=? WHERE id=?`)
           .run(...vals, t.id);
       } else {
-        db.prepare(`INSERT INTO sandbox_templates (id,display_name,harness,image,command_json,port,cpu_milli,mem_mib,runtime_class,egress_profile,warm_size,workspace_gi,env_json,secret_refs_json,idle_ttl_ms,max_ttl_ms,health_path,chown_home,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.id, ...vals.slice(0, 17), ts, ts);
+        db.prepare(`INSERT INTO sandbox_templates (id,display_name,harness,image,command_json,port,cpu_milli,mem_mib,runtime_class,egress_profile,warm_size,workspace_gi,env_json,secret_refs_json,idle_ttl_ms,max_ttl_ms,health_path,chown_home,sidecar_image,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(t.id, ...vals.slice(0, 18), ts, ts);
       }
       return rowOf(db.prepare("SELECT * FROM sandbox_templates WHERE id = ?").get(t.id));
     },
@@ -350,6 +360,12 @@ export function createKubeClient({ host, port = 443, token, ca, fetchImpl = null
       if (r.status >= 300) throw new Error(`deletePvc ${r.status}`);
       return true;
     },
+    async getConfigMap(namespace, name) {
+      const r = await call("GET", `/api/v1/namespaces/${namespace}/configmaps/${name}`);
+      if (r.status === 404) return null;
+      if (r.status >= 300) throw new Error(`getConfigMap ${r.status}`);
+      return r.body?.data ?? null;
+    },
     async getSecret(namespace, name) {
       const r = await call("GET", `/api/v1/namespaces/${namespace}/secrets/${name}`);
       if (r.status === 404) return null;
@@ -393,6 +409,9 @@ export function parseSandboxConfig(env = process.env) {
     namespace: env.WANXING_SANDBOX_NAMESPACE || "fd-prod",
     storageClass: env.WANXING_SANDBOX_STORAGE_CLASS || "local-path",
     egressProxy: env.WANXING_SANDBOX_EGRESS_PROXY || "http://egress-proxy.fd-prod.svc.cluster.local:3128",
+    egressAllowlistConfigMap: env.WANXING_SANDBOX_ALLOWLIST_CONFIGMAP || "sandbox-egress-allowlist",
+    // 边车镜像默认跟随 observer 自身镜像（同仓同 image，只是另一个入口）。
+    egressSidecarImage: env.WANXING_SANDBOX_SIDECAR_IMAGE || env.WANXING_OBSERVER_IMAGE || "",
     tickIntervalMs: num(env.WANXING_SANDBOX_TICK_SECS, 3) * 1000,
     claimWaitMs: num(env.WANXING_SANDBOX_CLAIM_WAIT_MS, 8000),
     claimTtlMs: num(env.WANXING_SANDBOX_CLAIM_TTL_SECS, 1800) * 1000,
@@ -428,6 +447,8 @@ export function createSandboxPlane({
     namespace: "fd-prod",
     storageClass: "local-path",
     egressProxy: "",
+    egressAllowlistConfigMap: "sandbox-egress-allowlist",
+    egressSidecarImage: "",
     claimWaitMs: 8000,
     claimTtlMs: 30 * 60_000,
     warmMaxAgeMs: 30 * 60_000,
@@ -438,9 +459,37 @@ export function createSandboxPlane({
   const ns = cfg.namespace;
 
   const podNameFor = (leaseId) => `sbx-${leaseId.slice(-10).toLowerCase()}`;
+
+  // egress 白名单是代理与"域名钉住"共同的真源：统一读同一个 ConfigMap，
+  // 不在清单里维护第二份 host 列表，避免两处漂移。
+  const allowCache = { at: 0, profiles: null };
+  async function egressHostsFor(template) {
+    const profile = template?.egress_profile;
+    if (!profile || typeof kube.getConfigMap !== "function") return [];
+    const cmName = cfg.egressAllowlistConfigMap || "sandbox-egress-allowlist";
+    if (!allowCache.profiles || now() - allowCache.at > 30_000) {
+      try {
+        const data = await kube.getConfigMap(ns, cmName);
+        const raw = data?.["allowlist.json"] ?? data?.profiles ?? null;
+        const parsed = raw ? JSON.parse(raw) : null;
+        allowCache.profiles = parsed?.profiles ?? {};
+        allowCache.at = now();
+      } catch (err) {
+        // 读不到就按"空白名单"走：沙箱起得来但没有钉住的域名 → 出网被
+        // NetworkPolicy 直接丢，等于默认拒绝。fail-closed 而不是 fail-open。
+        log(`egress allowlist unavailable (${err.message}) — sandbox starts with no pinned hosts`);
+      }
+    }
+    const allow = allowCache.profiles?.[profile]?.allow ?? [];
+    const hosts = allow
+      .filter((e) => Number(e.port ?? 443) === 443)
+      .map((e) => String(e.host ?? "").toLowerCase())
+      .filter((h) => h && !h.startsWith("*"));
+    return [...new Set(hosts)];
+  }
   const pvcNameFor = (leaseId) => `sbx-ws-${leaseId.slice(-10).toLowerCase()}`;
 
-  function podManifest({ lease, template, pvcName, warm }) {
+  function podManifest({ lease, template, pvcName, warm, egressHosts = [] }) {
     const env = [];
     for (const [k, v] of Object.entries(template.env ?? {})) env.push({ name: k, value: String(v) });
     env.push(
@@ -450,10 +499,9 @@ export function createSandboxPlane({
       { name: "WANXING_SANDBOX_WARM", value: warm ? "1" : "0" },
       { name: "WANXING_SANDBOX_EVENT_ENDPOINT", value: `${cfg.eventEndpoint || ""}` },
       { name: "WANXING_SANDBOX_EGRESS_TOKEN", value: lease.id },
-      { name: "HTTP_PROXY", value: cfg.egressProxy },
-      { name: "HTTPS_PROXY", value: cfg.egressProxy },
-      { name: "http_proxy", value: cfg.egressProxy },
-      { name: "https_proxy", value: cfg.egressProxy },
+      // 不再给 HTTP_PROXY/HTTPS_PROXY：Node 的 fetch/undici 完全忽略它，curl 会
+      // 带上却发不出 Proxy-Authorization → 407。出网一律走 egressForwardSidecar
+      // 的"hostAliases 钉住 + 边车转发"，不依赖客户端是否支持代理。
       { name: "NO_PROXY", value: "localhost,127.0.0.1,.svc,.cluster.local" },
     );
     for (const ref of template.secret_refs ?? []) {
@@ -467,6 +515,27 @@ export function createSandboxPlane({
       ...(warm ? { "wanxing.dev/warm": "1" } : {}),
     };
     const command = template.command?.length ? template.command : ["node", "agent-runner/index.js"];
+    // egress 边车：在 pod 网络命名空间里占住 127.0.0.1:443/:80，把被钉住的域名
+    // 的流量以 CONNECT 方式经集中代理出网（带本租约凭证，策略与审计只有一份）。
+    const sidecarImage = template.sidecar_image || cfg.egressSidecarImage;
+    const sidecar = egressHosts.length && sidecarImage ? [{
+      name: "egress-forward",
+      image: sidecarImage,
+      imagePullPolicy: "IfNotPresent",
+      command: ["node", "services/sandbox-egress/forward.js"],
+      env: [
+        { name: "WANXING_SANDBOX_LEASE_ID", value: lease.id },
+        { name: "WANXING_EGRESS_PROXY", value: cfg.egressProxy },
+        { name: "WANXING_EGRESS_FORWARD_PORTS", value: "443,80" },
+      ],
+      resources: {
+        requests: { cpu: "10m", memory: "32Mi" },
+        limits: { cpu: "200m", memory: "128Mi" },
+      },
+      // 绑 80/443 要特权端口；只给这一条能力，其余全 drop。
+      securityContext: { runAsUser: 0, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], add: ["NET_BIND_SERVICE"] } },
+      readinessProbe: { tcpSocket: { port: 443 }, initialDelaySeconds: 1, periodSeconds: 5, failureThreshold: 3 },
+    }] : [];
     return {
       apiVersion: "v1",
       kind: "Pod",
@@ -486,6 +555,9 @@ export function createSandboxPlane({
         automountServiceAccountToken: false,
         terminationGracePeriodSeconds: 5,
         restartPolicy: "Always",
+        // 钉住：白名单里的域名在 pod 内一律解析到 127.0.0.1，由 egress 边车接住。
+        // 不在名单里的域名解析到公网 IP 后，被 NetworkPolicy（只放 DNS+代理）丢弃。
+        ...(egressHosts.length ? { hostAliases: egressHosts.map((h) => ({ ip: "127.0.0.1", hostnames: [h] })) } : {}),
         containers: [{
           name: "sandbox",
           image: template.image,
@@ -505,7 +577,7 @@ export function createSandboxPlane({
           readinessProbe: template.health_path
             ? { httpGet: { path: template.health_path, port: template.port || 8891 }, initialDelaySeconds: 2, periodSeconds: 5, failureThreshold: 6 }
             : { tcpSocket: { port: template.port || 8891 }, initialDelaySeconds: 2, periodSeconds: 5, failureThreshold: 6 },
-        }],
+        }, ...sidecar],
         // 新 PVC 是 root 所有的；runner 以 uid 1000 跑，写不进 /data 就会在启动期
         // 直接失败。这一步与平台侧 agent-runner 的 chown-home init 一致。
         initContainers: template.chown_home === false ? [] : [{
@@ -555,8 +627,9 @@ export function createSandboxPlane({
       expires_at: warm ? null : ts + cfg.claimTtlMs,
     });
     try {
+      const egressHosts = await egressHostsFor(template);
       await kube.createPvc(ns, pvcManifest({ lease, template }));
-      await kube.createPod(ns, podManifest({ lease, template, pvcName: lease.pvc_name, warm }));
+      await kube.createPod(ns, podManifest({ lease, template, pvcName: lease.pvc_name, warm, egressHosts }));
       store.appendEvent(lease.id, warm ? "pool.provisioning" : "sandbox.provisioning",
         { template: template.id, tenant, warm, runtime_class: template.runtime_class, image: template.image }, ts);
       return store.getLease(lease.id);
@@ -597,6 +670,7 @@ export function createSandboxPlane({
         max_ttl_ms: spec.max_ttl_ms ?? null,
         health_path: spec.health_path ?? null,
         chown_home: spec.chown_home !== false,
+        sidecar_image: spec.sidecar_image ?? null,
       });
     },
     listTemplates() { return store.listTemplates(); },

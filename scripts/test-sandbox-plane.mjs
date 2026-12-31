@@ -54,6 +54,23 @@ function fakeKube({ readyAfter = 1 } = {}) {
     },
     async listPods() { return []; },
     async getSecret() { return null; },
+    async getConfigMap() {
+      return {
+        "allowlist.json": JSON.stringify({
+          profiles: {
+            "default-deny": { allow: [] },
+            "model-egress": { allow: [
+              { host: "api.openai.com", port: 443 },
+              { host: "api.anthropic.com", port: 443 },
+            ] },
+            "egress-test": { allow: [
+              { host: "api.openai.com", port: 443 },
+              { host: "api.anthropic.com", port: 443 },
+            ] },
+          },
+        }),
+      };
+    },
     log() {},
   };
 }
@@ -71,6 +88,7 @@ const makePlane = ({ kube, over = {} } = {}) => {
     id: "acp-gvisor", display_name: "ACP agent sandbox", image: "zhiyantai-platform:test",
     command: ["node", "agent-runner/index.js"], cpu_milli: 1000, mem_mib: 2048,
     runtime_class: "gvisor", egress_profile: "egress-test", warm_size: 0, workspace_gi: 2,
+    sidecar_image: "fleet-observer:test",
   });
   return { store, plane };
 };
@@ -91,6 +109,17 @@ test("sandbox: 冷启 → provisioning → tick 后 claimed 并带上 pod 地址
     assert.equal(manifest.spec.automountServiceAccountToken, false);
     assert.equal(manifest.spec.volumes[0].persistentVolumeClaim.claimName, lease.pvc_name);
     assert.ok(kube.pvcs.has(lease.pvc_name), "PVC created with the lease");
+    // egress 网关：白名单域名被钉到 127.0.0.1，边车占住 443/80 转发
+    const pinned = (manifest.spec.hostAliases ?? []).map((h) => `${h.hostnames[0]}->${h.ip}`);
+    assert.deepEqual(pinned.sort(), ["api.anthropic.com->127.0.0.1", "api.openai.com->127.0.0.1"]);
+    const sidecar = (manifest.spec.containers ?? []).find((c) => c.name === "egress-forward");
+    assert.ok(sidecar, "egress-forward sidecar present");
+    assert.deepEqual(sidecar.command, ["node", "services/sandbox-egress/forward.js"]);
+    assert.equal(sidecar.env.find((e) => e.name === "WANXING_SANDBOX_LEASE_ID").value, lease.id);
+    assert.ok(sidecar.securityContext.capabilities.add.includes("NET_BIND_SERVICE"));
+    // 主容器仍然是 drop ALL，且不再靠 HTTP_PROXY 出网
+    assert.deepEqual(manifest.spec.containers[0].securityContext.capabilities.drop, ["ALL"]);
+    assert.equal(manifest.spec.containers[0].env.some((e) => e.name === "HTTP_PROXY"), false);
     // 第一次 poll 就 Running/ready → tick 把状态抄回
     await plane.tick();
     const after = plane.get(lease.id);

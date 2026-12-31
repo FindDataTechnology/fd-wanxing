@@ -481,6 +481,7 @@ CREATE TABLE IF NOT EXISTS observer.sandbox_templates (
   max_ttl_ms INTEGER,
   health_path TEXT,
   chown_home INTEGER NOT NULL DEFAULT 1,
+  sidecar_image TEXT,
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
