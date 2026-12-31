@@ -123,6 +123,12 @@ export function createSandboxEntryHandler({ getPlane, requireToken, sandboxOff, 
     // 否则事件流里只有 pool.*/sandbox.* 生命周期事件，探针/审计无法把「这一回合」和沙箱 id 对上。
     // 留痕失败绝不影响代理本身（catch 吞掉，只做取证）。
     const isTurn = suffix === "/turn";
+    // 回合是长操作（真 harness 跑一轮可能几十秒），30s 的入口预算只够探活/绑定；
+    // 回合单独用 WANXING_SANDBOX_TURN_TIMEOUT_MS（默认 240s），非 /turn 保持 30s。
+    const envMs = (name, fallback) => { const n = Number(process.env[name]); return Number.isFinite(n) && n > 0 ? n : fallback; };
+    const entryTimeoutMs = isTurn
+      ? envMs("WANXING_SANDBOX_TURN_TIMEOUT_MS", 240_000)
+      : envMs("WANXING_SANDBOX_ENTRY_TIMEOUT_MS", 30_000);
     const turnStartedAt = Date.now();
     const emitTurn = (kind, payload) => {
       if (!isTurn || typeof plane.emit !== "function") return;
@@ -141,7 +147,7 @@ export function createSandboxEntryHandler({ getPlane, requireToken, sandboxOff, 
       emitTurn("turn_ended", { ...payload, duration_ms: Date.now() - turnStartedAt });
     };
     const upstream = httpRequest({
-      host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: 30_000,
+      host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: entryTimeoutMs,
     }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers);
       if (isTurn) {

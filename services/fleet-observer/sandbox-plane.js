@@ -568,7 +568,11 @@ export function createSandboxPlane({
       env: [
         { name: "WANXING_SANDBOX_LEASE_ID", value: lease.id },
         { name: "WANXING_EGRESS_PROXY", value: cfg.egressProxy },
-        { name: "WANXING_EGRESS_FORWARD_PORTS", value: "443,80" },
+        // 8899：平台侧模型出口网关（model-egress:8899，明文 HTTP）也走 egress-proxy
+        // 的 CONNECT 转发 —— 与 443/80 同一份白名单/审计，模型回合的出口在 egress 审计
+        // 里留 allow 行（A3 的「回合后新 allow/deny 行」取证靠这条）。hostAliases 由
+        // sandbox-egress-allowlist 的 model-egress 档里的 host 决定。
+        { name: "WANXING_EGRESS_FORWARD_PORTS", value: "443,80,8899" },
       ],
       resources: {
         requests: { cpu: "10m", memory: "32Mi" },

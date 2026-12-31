@@ -430,6 +430,9 @@ test("sandbox: suspend→resume 后的 pod 也带 hostAliases 与 egress 边车�
     const pinned = (revived.spec.hostAliases ?? []).map((h) => h.hostnames[0]).sort();
     assert.deepEqual(pinned, ["api.anthropic.com", "api.openai.com"]);
     assert.ok(revived.spec.containers.some((c) => c.name === "egress-forward"), "sidecar present after resume");
+    const ef = revived.spec.containers.find((c) => c.name === "egress-forward");
+    const ports = (ef?.env ?? []).find((e) => e.name === "WANXING_EGRESS_FORWARD_PORTS")?.value;
+    assert.equal(ports, "443,80,8899", "egress 边车也接住 model-egress:8899（模型回合出口走同一份 egress 审计）");
   } finally { store.close(); }
 });
 
@@ -537,6 +540,84 @@ test("sandbox entry proxy: POST JSON body 经 express.json 之后仍完整转发
     assert.equal(seen, before, "401 的请求不得触达上游");
     assert.equal(emitted.length, afterTurn, "非 /turn 请求（/health、401）不得写回合事件");
   } finally {
+    srv.close();
+    upstream.close();
+  }
+});
+
+// 回合是长操作：入口 /turn 的预算独立于探活（默认 240s），可经
+// WANXING_SANDBOX_TURN_TIMEOUT_MS 收紧；同一入口上的非 /turn 路径（/bind、
+// /health）仍走 30s 预算。这里用 150ms vs 上游慢 500ms 的红绿对照证明两条
+// 预算互不串台。
+test("sandbox entry proxy: /turn 走 WANXING_SANDBOX_TURN_TIMEOUT_MS 的独立预算，非 /turn 不受影响", async () => {
+  const { createSandboxEntryHandler } = await import("../services/fleet-observer/observer.js");
+  const express = (await import("express")).default;
+  const http = await import("node:http");
+
+  const upstream = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, path: req.url }));
+      }, 500);
+    });
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upPort = upstream.address().port;
+
+  const emitted = [];
+  const handler = createSandboxEntryHandler({
+    getPlane: () => ({
+      entryTarget: () => ({ host: "127.0.0.1", port: upPort }),
+      emit: (id, kind, payload) => { emitted.push({ id, kind, payload }); return Promise.resolve({ seq: emitted.length }); },
+    }),
+    requireToken: () => true,
+    sandboxOff: (res) => res.status(503).end(),
+    sandboxErr: (res, e) => res.status(500).json({ error: { code: e?.code ?? "ERR" } }),
+  });
+  const app = express();
+  app.use(express.json({ limit: "4mb" }));
+  app.all("/api/fleet/v1/sandboxes/:id/entry", handler);
+  app.all("/api/fleet/v1/sandboxes/:id/entry/*", handler);
+  const srv = http.createServer(app);
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+
+  process.env.WANXING_SANDBOX_TURN_TIMEOUT_MS = "150";
+  try {
+    // 1) /turn 超 150ms → 502 sandbox entry timeout，并留一条 turn_ended(error)
+    const t0 = Date.now();
+    const turn = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-t/entry/turn`, {
+      method: "POST",
+      headers: { authorization: "Bearer svc-token", "content-type": "application/json" },
+      body: JSON.stringify({ input: "ping" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const out = await turn.json();
+    const el = Date.now() - t0;
+    assert.equal(turn.status, 502);
+    assert.equal(out.error.code, "SANDBOX_UNREACHABLE");
+    assert.match(String(out.error.message), /sandbox entry timeout/);
+    assert.ok(el < 450, `turn 预算 150ms 应远早于上游 500ms 返回（实测 ${el}ms）`);
+    await new Promise((r) => setTimeout(r, 30));
+    const ended = emitted.find((e) => e.kind === "turn_ended");
+    assert.ok(ended, "超时的回合也要落 turn_ended");
+    assert.equal(ended.payload.status, 502);
+    assert.match(String(ended.payload.error ?? ""), /sandbox entry timeout/);
+
+    // 2) 同一入口的非 /turn 路径（/bind）仍走 30s 预算：上游慢 500ms 也照样 200
+    const bind = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-t/entry/bind`, {
+      method: "POST",
+      headers: { authorization: "Bearer svc-token", "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: "s1" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(bind.status, 200);
+    const bindOut = await bind.json();
+    assert.equal(bindOut.path, "/bind");
+  } finally {
+    delete process.env.WANXING_SANDBOX_TURN_TIMEOUT_MS;
     srv.close();
     upstream.close();
   }
