@@ -506,7 +506,8 @@ CREATE TABLE IF NOT EXISTS observer.sandbox_leases (
   expires_at BIGINT,
   suspended_at BIGINT,
   released_at BIGINT,
-  wake_count INTEGER NOT NULL DEFAULT 0
+  wake_count INTEGER NOT NULL DEFAULT 0,
+  state_since BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS observer.sandbox_events (

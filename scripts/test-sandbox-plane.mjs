@@ -24,7 +24,7 @@ const { createSandboxStore, createSandboxPlane } = await import("../services/fle
 
 // ── fake kube ───────────────────────────────────────────────────────────────
 
-function fakeKube({ readyAfter = 1 } = {}) {
+function fakeKube({ readyAfter = 1, crashloop = true } = {}) {
   const pods = new Map();
   const pvcs = new Map();
   const calls = { createPod: 0, deletePod: 0, createPvc: 0, deletePvc: 0 };
@@ -45,9 +45,10 @@ function fakeKube({ readyAfter = 1 } = {}) {
       const ready = p.polls >= readyAfter;
       return {
         name, phase: "Running", ready,
-        // 未 ready 时模拟容器在 Running phase 里反复崩（CrashLoopBackOff）
-        restarts: ready ? 0 : p.polls,
-        waiting: ready ? null : "CrashLoopBackOff",
+        // 未 ready 时模拟容器在 Running phase 里反复崩（CrashLoopBackOff）；
+        // crashloop:false 则模拟"容器活着但探针就是不过"（端口/路径配错）。
+        restarts: crashloop && !ready ? p.polls : 0,
+        waiting: crashloop && !ready ? "CrashLoopBackOff" : null,
         ip: ready ? `10.42.9.${pods.size}` : null, node: "cheap-4",
         reason: null, labels: p.manifest.metadata.labels, createdAt: null,
       };
@@ -75,12 +76,12 @@ function fakeKube({ readyAfter = 1 } = {}) {
   };
 }
 
-const makePlane = ({ kube, over = {} } = {}) => {
+const makePlane = ({ kube, over = {}, clock = null } = {}) => {
   const store = createSandboxStore({ file: path.join(tmp, `sbx-${Math.random().toString(36).slice(2)}.db`) });
   const plane = createSandboxPlane({
     store,
     kube,
-    now: () => Date.now(),
+    now: clock ? () => clock.t : () => Date.now(),
     log: () => {},
     config: { namespace: "fd-prod", storageClass: "local-path", claimTtlMs: 60_000, tenantMaxConcurrent: 2, poolMaxTotal: 2, ...over },
   });
@@ -358,5 +359,52 @@ test("sandbox: 容器 CrashLoopBackOff（phase 仍 Running）判 failed，坏槽
     await plane.tick();                                            // 失败租约清理
     assert.equal(kube.pods.size, 0, "坏槽位的 pod 被删掉");
     assert.equal(kube.pvcs.size, 0, "坏槽位的卷被删掉");
+  } finally { store.close(); }
+});
+
+test("sandbox: pod 起来了但探针长期不过 → provision_timeout 判 failed 并被回收（不卡住 warm 池）", async () => {
+  const kube = fakeKube({ readyAfter: 999, crashloop: false });   // 容器活着但永远不 ready
+  const clock = { t: 1_000_000 };
+  const { store, plane } = makePlane({ kube, clock, over: { provisionTimeoutMs: 10_000, poolMaxTotal: 1 } });
+  try {
+    plane.registerTemplate({
+      id: "acp-stuck", display_name: "stuck", image: "img", runtime_class: "gvisor",
+      egress_profile: "egress-test", warm_size: 1, sidecar_image: "fleet-observer:test",
+    });
+    await plane.tick();                     // 建 warm pod（provisioning）
+    const lease = plane.list().find((l) => l.template_id === "acp-stuck");
+    assert.equal(lease.state, "provisioning");
+    clock.t += 5_000;
+    await plane.tick();
+    assert.equal(plane.get(lease.id).state, "provisioning", "未超时不判死");
+    clock.t += 6_000;                        // 累计 11s > 10s
+    await plane.tick();
+    const after = plane.get(lease.id);
+    assert.equal(after.state, "failed");
+    assert.match(after.reason, /provision_timeout/);
+    assert.ok(plane.events(lease.id).some((e) => e.kind === "sandbox.failed" && /provision_timeout/.test(e.payload?.reason ?? "")));
+    await plane.tick();                      // failed 回收：删 pod + 删 PVC
+    assert.equal(kube.pods.has(lease.pod_name), false, "stuck pod deleted");
+    assert.equal(kube.pvcs.has(lease.pvc_name), false, "stuck pvc deleted");
+    // 池子恢复：下一 tick 会补一个新 warm 槽位
+    const fresh = plane.list().filter((l) => l.template_id === "acp-stuck" && l.state === "provisioning");
+    assert.equal(fresh.length, 1);
+    assert.notEqual(fresh[0].id, lease.id);
+  } finally { store.close(); }
+});
+
+test("sandbox: suspend→resume 后的 pod 也带 hostAliases 与 egress 边车（不会唤醒成裸 pod）", async () => {
+  const kube = fakeKube();
+  const { store, plane } = makePlane({ kube });
+  try {
+    const { lease } = await plane.claim({ template: "acp-gvisor", tenant: "t1", holder: "u1", session_id: "s1" });
+    await plane.tick();
+    await plane.suspend(lease.id);
+    const r = await plane.resume(lease.id);
+    assert.equal(r.state, "provisioning");
+    const revived = kube.pods.get(r.pod_name).manifest;
+    const pinned = (revived.spec.hostAliases ?? []).map((h) => h.hostnames[0]).sort();
+    assert.deepEqual(pinned, ["api.anthropic.com", "api.openai.com"]);
+    assert.ok(revived.spec.containers.some((c) => c.name === "egress-forward"), "sidecar present after resume");
   } finally { store.close(); }
 });

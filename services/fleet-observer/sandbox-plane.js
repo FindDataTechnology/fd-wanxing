@@ -77,7 +77,8 @@ const DDL = [
     expires_at BIGINT,
     suspended_at BIGINT,
     released_at BIGINT,
-    wake_count INTEGER NOT NULL DEFAULT 0
+    wake_count INTEGER NOT NULL DEFAULT 0,
+    state_since BIGINT
   )`,
   `CREATE TABLE IF NOT EXISTS sandbox_events (
     id TEXT PRIMARY KEY,
@@ -143,6 +144,8 @@ export function createSandboxStore({ file, pgUri } = {}) {
     try {
       const cols = new Set(db.prepare("PRAGMA table_info(sandbox_templates)").all().map((c) => c.name));
       if (!cols.has("sidecar_image")) db.exec("ALTER TABLE sandbox_templates ADD COLUMN sidecar_image TEXT");
+      const lcols = new Set(db.prepare("PRAGMA table_info(sandbox_leases)").all().map((c) => c.name));
+      if (!lcols.has("state_since")) db.exec("ALTER TABLE sandbox_leases ADD COLUMN state_since BIGINT");
     } catch { /* 列已存在或表不可读：不影响主路径 */ }
   }
 
@@ -165,6 +168,7 @@ export function createSandboxStore({ file, pgUri } = {}) {
     ...l,
     warm: Number(l.warm) === 1,
     wake_count: Number(l.wake_count) || 0,
+    state_since: l.state_since == null ? null : nowMs(l.state_since),
     created_at: nowMs(l.created_at),
     claimed_at: l.claimed_at == null ? null : nowMs(l.claimed_at),
     ready_at: l.ready_at == null ? null : nowMs(l.ready_at),
@@ -207,10 +211,10 @@ export function createSandboxStore({ file, pgUri } = {}) {
     },
 
     insertLease(l) {
-      db.prepare(`INSERT INTO sandbox_leases (id,template_id,tenant,holder,session_id,state,warm,pod_name,pvc_name,created_at,expires_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      db.prepare(`INSERT INTO sandbox_leases (id,template_id,tenant,holder,session_id,state,warm,pod_name,pvc_name,created_at,expires_at,state_since)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(l.id, l.template_id, l.tenant, l.holder ?? "", l.session_id ?? null, l.state, l.warm ? 1 : 0,
-          l.pod_name ?? null, l.pvc_name ?? null, l.created_at, l.expires_at ?? null);
+          l.pod_name ?? null, l.pvc_name ?? null, l.created_at, l.expires_at ?? null, l.created_at);
       return this.getLease(l.id);
     },
     updateLease(id, patch) {
@@ -221,6 +225,12 @@ export function createSandboxStore({ file, pgUri } = {}) {
         args.push(typeof v === "boolean" ? (v ? 1 : 0) : v);
       }
       if (!cols.length) return this.getLease(id);
+      // 状态迁移自动记时间戳：provisioning 超时靠它判断"这次等多久了"，
+      // 否则一次 suspend→resume 会沿用几十秒前的 created_at 被立刻判超时。
+      if (Object.prototype.hasOwnProperty.call(patch, "state") && !Object.prototype.hasOwnProperty.call(patch, "state_since")) {
+        cols.push("state_since=?");
+        args.push(Date.now());
+      }
       db.prepare(`UPDATE sandbox_leases SET ${cols.join(",")} WHERE id=?`).run(...args, id);
       return this.getLease(id);
     },
@@ -414,6 +424,7 @@ export function parseSandboxConfig(env = process.env) {
     egressSidecarImage: env.WANXING_SANDBOX_SIDECAR_IMAGE || env.WANXING_OBSERVER_IMAGE || "",
     tickIntervalMs: num(env.WANXING_SANDBOX_TICK_SECS, 3) * 1000,
     claimWaitMs: num(env.WANXING_SANDBOX_CLAIM_WAIT_MS, 8000),
+    provisionTimeoutMs: num(env.WANXING_SANDBOX_PROVISION_TIMEOUT_SECS, 180) * 1000,
     claimTtlMs: num(env.WANXING_SANDBOX_CLAIM_TTL_SECS, 1800) * 1000,
     warmMaxAgeMs: num(env.WANXING_SANDBOX_WARM_MAX_AGE_SECS, 1800) * 1000,
     tenantMaxConcurrent: num(env.WANXING_SANDBOX_TENANT_MAX_CONCURRENT, 4),
@@ -449,6 +460,7 @@ export function createSandboxPlane({
     egressProxy: "",
     egressAllowlistConfigMap: "sandbox-egress-allowlist",
     egressSidecarImage: "",
+    provisionTimeoutMs: 180_000,
     claimWaitMs: 8000,
     claimTtlMs: 30 * 60_000,
     warmMaxAgeMs: 30 * 60_000,
@@ -700,7 +712,7 @@ export function createSandboxPlane({
       if (warm) {
         const ts = now();
         const claimed = store.updateLease(warm.id, {
-          warm: 0, state: "claimed", tenant, holder, session_id, claimed_at: ts, last_active_at: ts,
+          warm: 0, state: "claimed", tenant, holder, session_id, claimed_at: ts, last_active_at: ts, state_since: ts,
           expires_at: ts + (Number(ttl_ms) || cfg.claimTtlMs),
         });
         store.appendEvent(warm.id, "sandbox.claimed", { from_pool: true, tenant, holder, latency_ms: ts - (warm.ready_at ?? ts) }, ts);
@@ -736,7 +748,7 @@ export function createSandboxPlane({
       let pod = null;
       try { pod = await kube.getPod(ns, lease.pod_name); } catch (e) { log(`sandbox getPod ${lease.pod_name}: ${e?.message ?? e}`); return lease; }
       if (!pod) {
-        if (lease.state === "provisioning") store.updateLease(id, { state: "failed", reason: "pod_missing" });
+        if (lease.state === "provisioning") store.updateLease(id, { state: "failed", reason: "pod_missing", state_since: now() });
         return store.getLease(id);
       }
       if (pod.ready && lease.state === "provisioning") {
@@ -747,6 +759,17 @@ export function createSandboxPlane({
         store.appendEvent(id, lease.warm ? "pool.ready" : "sandbox.ready", { pod: pod.name, ip: pod.ip, node: pod.node }, ts);
       } else if (pod.ip && pod.ip !== lease.pod_ip) {
         store.updateLease(id, { pod_ip: pod.ip, node: pod.node });
+      }
+      // 第三路：pod 起来了但探针长期不过（端口错/镜像错/死锁），state 会一直挂在
+      // provisioning，既占着租户并发额度又占 warm 计数，池子再也补不上。
+      if (lease.state === "provisioning") {
+        const since = lease.state_since ?? lease.created_at ?? 0;
+        if (since && now() - since > cfg.provisionTimeoutMs) {
+          const reason = `provision_timeout(${Math.round((now() - since) / 1000)}s)`;
+          store.updateLease(id, { state: "failed", reason, pod_ip: null, state_since: now() });
+          store.appendEvent(id, "sandbox.failed", { reason, phase: pod.phase }, now());
+          return store.getLease(id);
+        }
       }
       // 失败判定两路：pod phase=Failed，以及容器在 Running phase 里反复崩
       // （CrashLoopBackOff 时 phase 一直是 Running/restarts 涨）。只判 phase 会让
@@ -766,7 +789,7 @@ export function createSandboxPlane({
       if (lease.state === "released") return lease;
       await deletePodQuiet(id, lease.pod_name);
       const ts = now();
-      const next = store.updateLease(id, { state: "suspended", suspended_at: ts, pod_ip: null, reason, expires_at: null });
+      const next = store.updateLease(id, { state: "suspended", state_since: ts, suspended_at: ts, pod_ip: null, reason, expires_at: null });
       store.appendEvent(id, "sandbox.suspended", { reason, workspace: lease.pvc_name }, ts);
       return next;
     },
@@ -780,13 +803,14 @@ export function createSandboxPlane({
       // 同一个 PVC：wake 之后 /data 还是原来那个工作区。
       const ts = now();
       store.updateLease(id, {
-        state: "provisioning", wake_count: (lease.wake_count || 0) + 1, suspended_at: null,
+        state: "provisioning", state_since: ts, wake_count: (lease.wake_count || 0) + 1, suspended_at: null,
         expires_at: ts + (Number(ttl_ms) || cfg.claimTtlMs), last_active_at: ts,
       });
       const revived = store.getLease(id);
       try {
+        const egressHosts = await egressHostsFor(template);
         await kube.createPvc(ns, pvcManifest({ lease: revived, template }));
-        await kube.createPod(ns, podManifest({ lease: revived, template, pvcName: revived.pvc_name, warm: false }));
+        await kube.createPod(ns, podManifest({ lease: revived, template, pvcName: revived.pvc_name, warm: false, egressHosts }));
         store.appendEvent(id, "sandbox.resumed", { wake_count: revived.wake_count, workspace: revived.pvc_name }, ts);
       } catch (e) {
         store.updateLease(id, { state: "failed", reason: String(e?.message ?? e).slice(0, 500) });
@@ -804,7 +828,7 @@ export function createSandboxPlane({
         try { await kube.deletePvc(ns, lease.pvc_name); } catch (e) { log(`sandbox deletePvc ${lease.pvc_name}: ${e?.message ?? e}`); }
       }
       const ts = now();
-      const next = store.updateLease(id, { state: "released", released_at: ts, pod_ip: null, reason, expires_at: null });
+      const next = store.updateLease(id, { state: "released", state_since: ts, released_at: ts, pod_ip: null, reason, expires_at: null });
       store.appendEvent(id, "sandbox.released", { reason, keep_workspace }, ts);
       return next;
     },
