@@ -813,7 +813,9 @@ export function createSandboxPlane({
       }
     },
 
-    async warmStatus() {
+    // 同步（store 是同步的）：早先是 async，路由里直接 res.json 就把 Promise
+    // 序列化成了 {}——线上实测 `warm: {}`，读面等于废了。
+    warmStatus() {
       const rows = store.listTemplates().map((tm) => ({
         template: tm.id, warm_size: tm.warm_size, ready: store.readyWarm(tm.id).length, provisioning: store.countWarm(tm.id),
       }));

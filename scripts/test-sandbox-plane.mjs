@@ -110,7 +110,9 @@ test("sandbox: warm pool 保温 + 接管（from_pool=true 且复用同一 PVC）
     });
     await plane.tick();          // 建 warm pod
     await plane.tick();          // 抄回 ready
-    const warm0 = await plane.warmStatus();
+    // warmStatus 必须是同步值：路由直接 res.json 它，Promise 会被序列化成 {}
+    assert.ok(Array.isArray(plane.warmStatus()), "warmStatus 必须同步返回数组");
+    const warm0 = plane.warmStatus();
     assert.equal(warm0.find((w) => w.template === "acp-warm").ready, 1);
     const warmPvc = [...kube.pvcs.keys()][0];
 
