@@ -137,8 +137,17 @@ test("board: short-TTL cache + single-flight collapses concurrent polls", async 
     assert.equal(cached.agents_total, 1);
 
     clockMs += 60_000;
-    const fresh = await call();
-    assert.ok(genAt(fresh) > genAt(a), "past TTL the board recomputes");
+    // Stale-while-revalidate: the first read past TTL returns the last good
+    // snapshot immediately and refreshes in the background.
+    const stale = await call();
+    assert.equal(genAt(stale), genAt(a), "past TTL the poll is served the stale snapshot without waiting");
+    assert.equal(stale.agents_total, 1);
+    let fresh = stale;
+    for (let i = 0; i < 200 && genAt(fresh) <= genAt(a); i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      fresh = await call();
+    }
+    assert.ok(genAt(fresh) > genAt(a), "the background refresh replaces the snapshot");
     assert.equal(fresh.agents_total, 2);
   } finally { obs.close(); srv.close(); }
 });
@@ -470,6 +479,46 @@ test("rollup catch-up yields to the event loop between hour buckets", async () =
     assert.ok(res.catchUp >= 2, `catch-up walked the gap (${res.catchUp})`);
     assert.equal(order[0], "tick", "a queued callback ran while catch-up was still walking buckets");
     assert.equal(order[1], "pass-done");
+  } finally { obs.close(); srv.close(); }
+});
+
+test("rollup fast path: current hour every pass, trailing 2h repair once per full interval", async () => {
+  const { obs, srv } = await harness({ rollupFullEveryMs: 300_000 });
+  try {
+    const t0 = now();
+    obs.store.insertMany([
+      { id: "fp-1", source: "runner:cheap1", agent: "packs-p1-deployments-a1", kind: "turn_ended", ts: t0 - 1000, ingested_at: t0, payload: JSON.stringify({ outcome: "ok" }) },
+    ], t0);
+    // caught up + no full pass yet → the first fast pass is a full one
+    obs.store.metaSet("rollup_progress_hour", new Date(t0 - 3600_000).toISOString().slice(0, 13) + ":00");
+    const first = await obs.rollupPass();
+    assert.equal(first.full, true, "first fast pass runs the full 3-bucket window");
+    assert.equal(first.hours, 3);
+
+    clockMs += 60_000; // next pass, within the full interval
+    const second = await obs.rollupPass();
+    assert.equal(second.full, false);
+    assert.equal(second.hours, 1, "only the current hour is recomputed between full passes");
+
+    clockMs += 300_000; // full interval elapsed
+    const third = await obs.rollupPass();
+    assert.equal(third.full, true);
+    assert.equal(third.hours, 3, "trailing 2h repair runs again after the full interval");
+  } finally { obs.close(); srv.close(); clockMs = 1_800_001_234_567; }
+});
+
+test("board: compute yields between projection stages (event loop stays answerable)", async () => {
+  const { obs, srv, base } = await harness();
+  try {
+    await post(base, { events: [ev({ kind: "state_changed", payload: { to: "serving" } })] });
+    const order = [];
+    const p = fetch(`${base}/api/fleet/v1/board`, { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
+    setImmediate(() => order.push("tick"));
+    const board = await p;
+    order.push("board-done");
+    assert.equal(board.agents_total, 1);
+    assert.equal(order[0], "tick", "queued callbacks run while the board projection is still computing");
+    assert.equal(order[1], "board-done");
   } finally { obs.close(); srv.close(); }
 });
 

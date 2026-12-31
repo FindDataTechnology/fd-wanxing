@@ -155,10 +155,20 @@ export function createObserver({
   // Board read: the 24h projection runs a dozen-plus synchronous pg-sync
   // statements (kind windows, capacity, lease/workload summaries). Polling
   // panels fired it concurrently and every call blocked the event loop for
-  // seconds — /healthz starved past the 3s liveness timeout. Short TTL +
-  // single-flight collapses concurrent polls into one read; 0 = off (default,
-  // tests read per call; deployment sets WANXING_BOARD_CACHE_MS).
+  // seconds — /healthz starved past the 3s liveness timeout. Short TTL with
+  // stale-while-revalidate + single-flight: the first read computes, every
+  // later read is served from the last snapshot instantly and a refresh runs
+  // in the background at most once per TTL (still bounded by single-flight).
+  // 0 = off (default, tests read per call; deployment sets WANXING_BOARD_CACHE_MS).
   boardCacheMs = Number(process.env.WANXING_BOARD_CACHE_MS ?? 0),
+  // Rollup cadence (board-block second pass): the fast path used to recompute
+  // 3 hourly buckets on every 60s pass — at prod row sizes one bucket is a
+  // ~1s+ synchronous PG stretch (SELECT events window + upsert), so a pass
+  // held the event loop for seconds. The current (incomplete) hour is always
+  // recomputed every pass; the trailing 2-hour late-arrival repair only runs
+  // once per this interval (default 5 min). Rollups persist, so a board's 24h
+  // totals stay complete — older buckets just heal late rows up to 5 min later.
+  rollupFullEveryMs = Number(process.env.WANXING_ROLLUP_FULL_EVERY_MS ?? 300_000),
 }) {
   const store = eventStore ?? createEventStore({ file: `${dataRoot}/fleet-events.db` });
   const say = log ?? (() => {});
@@ -768,6 +778,7 @@ export function createObserver({
   // several PG statements through the synchronous pg driver — every statement
   // blocks the main thread. Yielding after each bucket keeps /healthz answerable
   // while a backlog is being walked (a caught-up pass yields 3 times: ~1ms each).
+  let lastFullRollupAt = 0;
   async function rollupPass(bootWindowHours = 3) {
     const t = now();
     const currentHour = hourKeyOf(t);
@@ -780,17 +791,27 @@ export function createObserver({
       const floor = new Date(t - retentionMs).toISOString().slice(0, 13) + ":00";
       startHour = floor;
     }
-    // Fast path: fully caught up → the usual 3-hour idempotent window.
+    // Fast path: fully caught up → the current (incomplete) hour every pass,
+    // plus the trailing 2-hour late-arrival repair once per rollupFullEveryMs.
+    // Recomputing all 3 buckets every 60s pass was the dominant sync-PG block
+    // in prod (rollup_ms 2.3–3.7s per pass, one bucket ≈1s+ in a single
+    // synchronous stretch inside rollupHour).
     if (startHour >= prevHour) {
-      const hours = new Set([currentHour, prevHour, hourKeyOf(t - 2 * 3600_000)]);
+      const fullDue = t - lastFullRollupAt >= rollupFullEveryMs;
+      const hours = new Set([currentHour]);
+      if (fullDue) {
+        hours.add(prevHour);
+        hours.add(hourKeyOf(t - 2 * 3600_000));
+      }
       let n = 0;
       for (const hk of hours) {
         const s = Date.parse(hk.slice(0, 13) + ":00:00Z");
         n += store.rollupHour(hk, s, s + 3600_000);
         await yieldToEventLoop();
       }
+      if (fullDue) lastFullRollupAt = t;
       store.metaSet(ROLLUP_PROGRESS_KEY, prevHour);
-      return { hours: hours.size, agents: n, catchUp: 0 };
+      return { hours: hours.size, agents: n, catchUp: 0, full: fullDue };
     }
     // Catch-up: walk every hour bucket from progress → prevHour, capped at
     // the retention window (a rewound clock must not trigger a rescan past
@@ -813,6 +834,7 @@ export function createObserver({
       const sk = Date.parse(currentHour.slice(0, 13) + ":00:00Z");
       n += store.rollupHour(currentHour, sk, sk + 3600_000);
     }
+    lastFullRollupAt = t; // catch-up just rebuilt every bucket through prevHour
     if (done >= capHours && s <= end) {
       say(`rollup catch-up hit the ${capHours}h retention cap — progress advanced to ${hourKeyOf(s - 3600_000)}`);
     }
@@ -1365,6 +1387,23 @@ export function createObserver({
     await yieldToEventLoop();
     const capacity = capacitySnapshot(t, 2 * 3600_000);
     await yieldToEventLoop();
+    // Tail projections: each helper runs its own synchronous pg-sync reads
+    // (runnerLastSeen, collectorLastSeen, lease kind window, ingestLag,
+    // runtimeLeaseSweepExpired + workload/lease/quota lists). They used to be
+    // evaluated back-to-back inside the return literal — ~1s+ of uninterrupted
+    // synchronous work in prod. Evaluate one per turn with a yield between.
+    const runnerLivenessOut = runnerLiveness();
+    await yieldToEventLoop();
+    const collectorLivenessOut = collectorLiveness();
+    await yieldToEventLoop();
+    const leasesOut = leaseSnapshot();
+    await yieldToEventLoop();
+    const ingestLagOut = store.ingestLag(t); // arrival vs event-age bases kept apart
+    await yieldToEventLoop();
+    const managedInfraOut = managedInfra.summary();
+    await yieldToEventLoop();
+    const workloadsOut = workloadPlane.snapshot();
+    await yieldToEventLoop();
 
     return {
       window: "24h",
@@ -1377,13 +1416,13 @@ export function createObserver({
       runners: runnerStats,
       // Explicit liveness beside the 30-minute snapshot: the snapshot answers
       // "what did it last say", this answers "is it still there".
-      runner_liveness: runnerLiveness(),
+      runner_liveness: runnerLivenessOut,
       // Local collectors (collector-delivery-failure-visibility): same
       // three-state vocabulary keyed by collector fingerprint.
-      collector_liveness: collectorLiveness(),
+      collector_liveness: collectorLivenessOut,
       // Work leases: present even when empty, because "no sender yet" and
       // "nothing stuck" must not render alike (`available` is the difference).
-      leases: leaseSnapshot(),
+      leases: leasesOut,
       cells,
       shortterm,
       turns: agg.turns,
@@ -1400,26 +1439,44 @@ export function createObserver({
       // Additive only: existing consumers keep every field above unchanged.
       agent_health: agentHealth,
       missions,
-      ingest_lag: store.ingestLag(t), // arrival vs event-age bases kept apart
+      ingest_lag: ingestLagOut,
       // Managed infra plane (契约纳管 v0): last stored readings of the
       // external AI-native infra objects (never probes on a read).
-      managed_infra: managedInfra.summary(),
+      managed_infra: managedInfraOut,
       // Runtime plane (AI 运行面 v1): workload/lease/usage/SLA summary for
       // the board and the console panel (synchronous read, no probes).
-      workloads: workloadPlane.snapshot(),
+      workloads: workloadsOut,
     };
+  }
+
+  function startBoardCompute() {
+    if (!boardInflight) {
+      boardInflight = computeBoard()
+        .then((body) => { boardCacheBody = body; boardCacheAt = now(); return body; })
+        .catch((e) => {
+          // With a snapshot in hand a failed refresh must not turn the read
+          // face red — keep serving the last good board and log the failure.
+          if (boardCacheBody) { say(`board refresh failed: ${e?.message ?? e}`); return boardCacheBody; }
+          throw e;
+        })
+        .finally(() => { boardInflight = null; });
+    }
+    return boardInflight;
   }
 
   app.get("/api/fleet/v1/board", async (_req, res) => {
     if (!requireToken(_req, res)) return;
     const askedAt = now();
-    if (boardCacheMs > 0 && boardCacheBody && askedAt - boardCacheAt < boardCacheMs) return res.json(boardCacheBody);
-    if (!boardInflight) {
-      boardInflight = computeBoard()
-        .then((body) => { boardCacheBody = body; boardCacheAt = now(); return body; })
-        .finally(() => { boardInflight = null; });
+    if (boardCacheMs > 0 && boardCacheBody) {
+      // Stale-while-revalidate: past TTL serve the snapshot immediately and
+      // refresh in the background (single-flight keeps it to one compute).
+      // The request path never waits seconds on pg-sync again.
+      if (askedAt - boardCacheAt >= boardCacheMs && !boardInflight) {
+        startBoardCompute().catch((e) => say(`board background refresh failed: ${e?.message ?? e}`));
+      }
+      return res.json(boardCacheBody);
     }
-    try { res.json(await boardInflight); }
+    try { res.json(await startBoardCompute()); }
     catch (e) { say(`board read failed: ${e?.message ?? e}`); res.status(500).json({ error: "board read failed" }); }
   });
 
