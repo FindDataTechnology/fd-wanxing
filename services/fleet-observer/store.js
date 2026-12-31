@@ -1048,28 +1048,47 @@ export function createEventStore({ file, pgUri } = {}) {
       const s = xs.slice().sort((x, y) => x - y);
       return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * 0.95))]);
     };
-    const put = db.prepare(`INSERT INTO rollup_agent_hour
+    // Batched upserts (rollup-batched-upsert): per-row round-trips through the
+    // synchronous pg driver blocked the event loop on busy hours — the 23:00
+    // UTC bucket with 103 agents measured as a single ~4.8s stretch at boot
+    // (SELECT window + 103+ sequential prepared upserts inside one sync tx).
+    // Chunked multi-row INSERT ... ON CONFLICT is one round-trip per chunk and
+    // the syntax is identical on PG and SQLite.
+    const ROLLUP_CHUNK = 100;
+    const agentRowSql = `INSERT INTO rollup_agent_hour
       (hour, agent, turns, errors, minutes_billed, usd, wake_p50_ms, wake_p95_ms, budget_kills, paused_minutes, pending_usd, pending_minutes,
        avg_turn_ms, cold_wakes, warm_wakes, error_kinds_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES %VALUES%
       ON CONFLICT (hour, agent) DO UPDATE SET
         turns=excluded.turns, errors=excluded.errors, minutes_billed=excluded.minutes_billed, usd=excluded.usd,
         wake_p50_ms=excluded.wake_p50_ms, wake_p95_ms=excluded.wake_p95_ms, budget_kills=excluded.budget_kills,
         paused_minutes=excluded.paused_minutes, pending_usd=excluded.pending_usd, pending_minutes=excluded.pending_minutes,
         avg_turn_ms=excluded.avg_turn_ms, cold_wakes=excluded.cold_wakes, warm_wakes=excluded.warm_wakes,
-        error_kinds_json=excluded.error_kinds_json`);
-    const putHarness = db.prepare(`INSERT INTO rollup_harness_hour
+        error_kinds_json=excluded.error_kinds_json`;
+    const harnessRowSql = `INSERT INTO rollup_harness_hour
       (hour, harness, turns, errors, p50_ms, p95_ms, cold_wakes, warm_wakes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES %VALUES%
       ON CONFLICT (hour, harness) DO UPDATE SET
         turns=excluded.turns, errors=excluded.errors, p50_ms=excluded.p50_ms, p95_ms=excluded.p95_ms,
-        cold_wakes=excluded.cold_wakes, warm_wakes=excluded.warm_wakes`);
+        cold_wakes=excluded.cold_wakes, warm_wakes=excluded.warm_wakes`;
+    const bindRows = (sqlTemplate, cols) => {
+      const tuples = [];
+      for (let i = 0; i < rowsBuf.length; i += ROLLUP_CHUNK) {
+        tuples.push(rowsBuf.slice(i, i + ROLLUP_CHUNK));
+      }
+      for (const chunk of tuples) {
+        const sql = sqlTemplate.replace("%VALUES%", chunk.map(() => `(${Array(cols).fill("?").join(", ")})`).join(", "));
+        db.prepare(sql).run(...chunk.flat());
+      }
+    };
+    let rowsBuf = [];
     const metaSet = progress
       ? db.prepare("INSERT INTO kv_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       : null;
     const tx = db.transaction(() => {
+      rowsBuf = [];
       for (const [agent, a] of acc) {
-        put.run(hourKey, agent, a.turns, a.errors, a.minutes, a.usd,
+        rowsBuf.push([hourKey, agent, a.turns, a.errors, a.minutes, a.usd,
           pct(wake.get(agent)), pct95(wake.get(agent)), a.kills, a.pausedMs / 60_000,
           a.pending_usd, a.pending_minutes,
           a.durCount > 0 ? Math.round(a.durSum / a.durCount) : null,
@@ -1077,14 +1096,17 @@ export function createEventStore({ file, pgUri } = {}) {
           (a.cold + a.warm) > 0 ? a.warm : null,
           a.errorKinds && a.errorKinds.size > 0
             ? JSON.stringify(Object.fromEntries([...a.errorKinds.entries()].sort(([x], [y]) => x.localeCompare(y))))
-            : null);
+            : null]);
       }
+      bindRows(agentRowSql, 16);
+      rowsBuf = [];
       for (const [name, h] of harness) {
         if (h.turns === 0 && h.cold === 0 && h.warm === 0) continue;
-        putHarness.run(hourKey, name, h.turns, h.errors, pct(h.durations), pct95(h.durations),
+        rowsBuf.push([hourKey, name, h.turns, h.errors, pct(h.durations), pct95(h.durations),
           (h.cold + h.warm) > 0 ? h.cold : null,
-          (h.cold + h.warm) > 0 ? h.warm : null);
+          (h.cold + h.warm) > 0 ? h.warm : null]);
       }
+      bindRows(harnessRowSql, 8);
       // Hours with prior rollup rows but no raw events left (retention
       // cleaned them, or the recompute window shifted) keep their values —
       // rollups are append-only truth, never recomputed from nothing.
