@@ -31,3 +31,9 @@ lane: fix
 ## 已知遗留
 
 - board 投影仍是 ~20 条同步 pg-sync 语句串行（合计 ~4–5s 仅发生在后台刷新，不再阻塞请求）；后续可把 24h kind 窗口合并/下沉 rollup 表，把刷新耗时也压下来。
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-fb92a1b`（images run 52869868906 绿，tests 52869138824 绿）经 cheap9 中继 08:30:33 同步 ccr，infra `fdd831e6`（`WANXING_BOARD_CACHE_MS=15000`、`WANXING_ROLLUP_FULL_EVERY_MS=300000`），ArgoCD 滚到 pod `fleet-observer-5c8d5cbfd5-zkvzc` 1/1 Running 0 重启。
+- 实测：5 次并发 board 共用一份快照（一个 gen，~6.7s）；+16s 超 TTL 请求 154ms 立即返回旧快照并触发后台刷新；+8s 后拿到新 gen（16ms）。维护巡检 `rollup_ms` 2340–3744ms → 515–981ms（只算当前小时），`stats_ms` 1424ms → 79–111ms。
+- 遗留：启动首轮 `event_loop.max_ms` 仍 4794ms（完整 3 桶窗口），由下一 change `rollup-batched-upsert` 处理。

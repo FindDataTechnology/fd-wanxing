@@ -26,3 +26,9 @@ lane: fix
 ## 已知遗留
 
 - board 投影仍有 ~20 条同步语句（单条最慢 ~0.5–0.8s）；后续可把 24h kind 窗口合并或下沉 rollup 表。
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-2724559`（tests 52874343492 绿、images 52875073754 绿）经 cheap9 中继 09:10:34 同步 ccr，infra `a29cceae`(github) / `5c622389`(gitee，同内容)，ArgoCD 滚到 pod `fleet-observer-665f9f6776-tks2b` 1/1 Running 0 重启（Image `sha-2724559`）。
+- 实测（pod 内 10.42.9.93）：5 次并发 `GET /api/fleet/v1/board` 119–397ms（此前 6–7s）；+16s 超 TTL 立即返回旧快照（658ms，受同刻其他同步查询影响，仍 sub-second）并后台刷新；+6s 后新 gen 17ms；`/healthz event_loop {p50:20.2, p99:100–168, max_ms:1206.9, mean:24.9}`（此前 4794 → 3783 → **1206.9**），为单条最慢 PG 查询（rollup SELECT 986ms / kindSince 847ms）量级，pod 持续 Running 6m31s 无重启、无 >1.3s 阻塞记录。
+- 结论：observer 3s liveness 饿死链路（board 并发轮询 → 同步 pg-sync 长阻塞）已消除；board 稳态请求为缓存直出（~17ms）。

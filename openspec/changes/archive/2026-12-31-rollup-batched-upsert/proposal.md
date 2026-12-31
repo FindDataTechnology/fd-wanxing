@@ -23,3 +23,9 @@ lane: fix
 ## 已知遗留
 
 - board 投影仍是 ~20 条同步 pg-sync 语句串行（~4–5s 仅后台刷新执行，请求路径零等待）；后续可下沉 rollup 表。
+
+## 上线复核（2026-12-31）
+
+- 镜像 `sha-361c411`（tests 52871862422 绿、images 52872460268 绿）经 cheap9 中继 08:50:33 同步 ccr，infra `fcf43073`，ArgoCD 滚到 pod `fleet-observer-59444995fc-6r58p` 1/1 Running 0 重启。
+- 实测：首轮 `event_loop.max_ms` 4794ms → 3783ms（降但未达标）；维护 `rollup_ms` 515–981ms。随后在 pod 内逐项计时定位残余 4.6s 元凶 = `workloadPlane.snapshot()`（见下一 change）。
+- 注：批量 upsert 的收益在随后的 pod 内计时中体现为 rollup 桶 upsert 往返数由 103 次 → 2 次（rollup 阶段已不再是最大阻塞源）。
