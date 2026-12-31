@@ -1586,6 +1586,21 @@ export function createEventStore({ file, pgUri } = {}) {
       ).get(workloadId));
     },
 
+    // Bulk form for snapshot(): one query instead of one per workload
+    // (workload-snapshot-batch). First row per workload wins — same ordering
+    // as runtimeWorkloadRolloutActive's LIMIT 1.
+    runtimeWorkloadRolloutActiveMap() {
+      const rows = db.prepare(
+        "SELECT * FROM runtime_workload_rollouts WHERE status = 'active' ORDER BY started_at DESC, id DESC",
+      ).all();
+      const out = new Map();
+      for (const r of rows) {
+        const m = mapRolloutRow(r);
+        if (m && !out.has(m.workload_id)) out.set(m.workload_id, m);
+      }
+      return out;
+    },
+
     runtimeWorkloadRolloutList(workloadId, limit = 20) {
       const n = Math.max(1, Math.min(Number(limit) || 20, 200));
       return db.prepare("SELECT * FROM runtime_workload_rollouts WHERE workload_id = ? ORDER BY started_at DESC, id DESC LIMIT ?")
@@ -1723,6 +1738,14 @@ export function createEventStore({ file, pgUri } = {}) {
         WHERE workload_id = ? AND cancelled_at IS NULL AND starts_at > ? AND ends_at > ?
         ORDER BY starts_at ASC, id ASC LIMIT 1`).get(workloadId, Number(at), Number(at));
       return mapMaintenance(r);
+    },
+
+    // Bulk form for snapshot() (workload-snapshot-batch): every non-cancelled
+    // window; the plane picks active/upcoming per workload with the same
+    // predicates as the per-workload getters above.
+    runtimeWorkloadMaintenanceActiveAll() {
+      return db.prepare("SELECT * FROM runtime_workload_maintenances WHERE cancelled_at IS NULL")
+        .all().map(mapMaintenance).filter(Boolean);
     },
 
     runtimeWorkloadMaintenanceCancel(id, nowMs, actor = "") {
@@ -2059,6 +2082,24 @@ export function createEventStore({ file, pgUri } = {}) {
       };
     },
 
+    // Bulk form for snapshot() (workload-snapshot-batch).
+    runtimeAdmissionPolicyList() {
+      return db.prepare("SELECT * FROM runtime_admission_policies").all().map((r) => {
+        let allowed = [];
+        try {
+          const parsed = JSON.parse(r.allowed_tenants_json || "[]");
+          if (Array.isArray(parsed)) allowed = parsed.map(String);
+        } catch { /* corrupted row must not crash reads; treat as empty allowlist */ }
+        return {
+          workload_id: r.workload_id,
+          mode: r.mode === "allowlist" ? "allowlist" : "open",
+          allowed_tenants: allowed,
+          updated_at: Number(r.updated_at),
+          updated_by: r.updated_by ?? "",
+        };
+      });
+    },
+
     runtimeAdmissionPolicySet(p, nowMs) {
       db.prepare(`INSERT INTO runtime_admission_policies
         (workload_id, mode, allowed_tenants_json, updated_at, updated_by)
@@ -2083,6 +2124,18 @@ export function createEventStore({ file, pgUri } = {}) {
         updated_at: Number(r.updated_at),
         updated_by: r.updated_by ?? "",
       };
+    },
+
+    // Bulk form for snapshot() (workload-snapshot-batch).
+    runtimeWorkloadBudgetList() {
+      return db.prepare("SELECT * FROM runtime_workload_budgets").all().map((r) => ({
+        workload_id: r.workload_id,
+        limit_usd: Number(r.limit_usd),
+        period: r.period === "daily" ? "daily" : "monthly",
+        alert_percent: r.alert_percent == null ? 80 : Number(r.alert_percent),
+        updated_at: Number(r.updated_at),
+        updated_by: r.updated_by ?? "",
+      }));
     },
 
     runtimeWorkloadBudgetSet(b, nowMs) {
@@ -2265,6 +2318,24 @@ export function createEventStore({ file, pgUri } = {}) {
       const r = db.prepare("SELECT COUNT(*) AS n FROM runtime_leases WHERE tenant = ? AND created_at >= ?")
         .get(tenant, Number(sinceMs));
       return Number(r?.n) || 0;
+    },
+
+    // Bulk forms for snapshot() (workload-snapshot-batch): one grouped query
+    // instead of one COUNT per workload / per tenant.
+    runtimeLeaseActiveByWorkloadMap(nowMs) {
+      const rows = db.prepare("SELECT workload_id, COUNT(*) AS n FROM runtime_leases WHERE status = 'active' AND expires_at > ? GROUP BY workload_id")
+        .all(Number(nowMs));
+      const out = new Map();
+      for (const r of rows) out.set(r.workload_id, Number(r.n) || 0);
+      return out;
+    },
+
+    runtimeLeaseRecentByTenantMap(sinceMs) {
+      const rows = db.prepare("SELECT tenant, COUNT(*) AS n FROM runtime_leases WHERE created_at >= ? GROUP BY tenant")
+        .all(Number(sinceMs));
+      const out = new Map();
+      for (const r of rows) out.set(r.tenant, Number(r.n) || 0);
+      return out;
     },
 
     runtimeLeaseCountRecentByWorkload(workloadId, sinceMs) {

@@ -824,8 +824,8 @@ export function createWorkloadPlane({
   // budget row = no cap. Budget spend counts accepted (non-rejected) calls in
   // the current UTC calendar window at the current unit price; rejected calls
   // never consume budget.
-  function admissionView(workloadId) {
-    const p = store.runtimeAdmissionPolicyGet(workloadId);
+  function admissionView(workloadId, policy = undefined) {
+    const p = policy === undefined ? store.runtimeAdmissionPolicyGet(workloadId) : policy;
     return {
       workload_id: workloadId,
       mode: p?.mode ?? "open",
@@ -836,8 +836,8 @@ export function createWorkloadPlane({
     };
   }
 
-  function budgetView(row, t = now()) {
-    const b = store.runtimeWorkloadBudgetGet(row.id);
+  function budgetView(row, t = now(), budgetRow = undefined) {
+    const b = budgetRow === undefined ? store.runtimeWorkloadBudgetGet(row.id) : budgetRow;
     const priced = typeof row.unit_price_usd === "number" && Number.isFinite(row.unit_price_usd) && row.unit_price_usd > 0;
     if (!b) {
       return {
@@ -936,9 +936,9 @@ export function createWorkloadPlane({
 
   // SLA readout for a workload window. Availability and latency stay null when
   // no accepted calls finished in the window — never a fabricated 100% or 0ms.
-  function slaWindowOf(row, t, windowHours = 24) {
+  function slaWindowOf(row, t, windowHours = 24, windowsMap = undefined) {
     const windowMs = windowHours * 3600_000;
-    const win = store.runtimeInvocationWindow(t - windowMs).get(row.id) || {
+    const win = (windowsMap === undefined ? store.runtimeInvocationWindow(t - windowMs) : windowsMap).get(row.id) || {
       ok: 0, failed: 0, latency: { samples: 0, p50_ms: null, p95_ms: null, max_ms: null },
     };
     const calls = win.ok + win.failed;
@@ -994,25 +994,43 @@ export function createWorkloadPlane({
     };
   }
 
-  function maintenanceSummaryFor(workloadId, t) {
-    const active = store.runtimeWorkloadMaintenanceActive(workloadId, t);
-    const upcoming = store.runtimeWorkloadMaintenanceUpcoming(workloadId, t);
+  function maintenanceSummaryFor(workloadId, t, activeRow = undefined, upcomingRow = undefined) {
+    const active = activeRow === undefined ? store.runtimeWorkloadMaintenanceActive(workloadId, t) : activeRow;
+    const upcoming = upcomingRow === undefined ? store.runtimeWorkloadMaintenanceUpcoming(workloadId, t) : upcomingRow;
     return {
       active: maintenanceView(active, t),
       upcoming: maintenanceView(upcoming, t),
     };
   }
 
-  function viewOf(row, { events = false } = {}) {
+  // Bulk selector mirroring runtimeWorkloadMaintenanceActive (latest start
+  // wins) and runtimeWorkloadMaintenanceUpcoming (earliest start wins).
+  function maintenanceMaps(rows, t) {
+    const active = new Map(), upcoming = new Map();
+    for (const m of rows) {
+      if (m.cancelled_at != null) continue;
+      const s = Number(m.starts_at), e = Number(m.ends_at);
+      if (s <= t && e > t) {
+        const prev = active.get(m.workload_id);
+        if (!prev || s > Number(prev.starts_at) || (s === Number(prev.starts_at) && String(m.id) > String(prev.id))) active.set(m.workload_id, m);
+      } else if (s > t && e > t) {
+        const prev = upcoming.get(m.workload_id);
+        if (!prev || s < Number(prev.starts_at) || (s === Number(prev.starts_at) && String(m.id) < String(prev.id))) upcoming.set(m.workload_id, m);
+      }
+    }
+    return { active, upcoming };
+  }
+
+  function viewOf(row, { events = false, ctx = null } = {}) {
     const t = now();
-    store.runtimeLeaseSweepExpired(t);
-    const totals = store.runtimeInvocationTotals().get(row.id) || {
+    if (!ctx) store.runtimeLeaseSweepExpired(t);
+    const totals = (ctx ? ctx.totals.get(row.id) : store.runtimeInvocationTotals().get(row.id)) || {
       calls_total: 0, calls_ok: 0, calls_failed: 0, calls_pending: 0, calls_rejected: 0, last_call_at: null,
     };
-    const slaWindow = slaWindowOf(row, t, 24);
-    const quota = effectiveQuota(row.tenant);
-    const activeLeases = store.runtimeLeaseCountActiveByWorkload(row.id, t);
-    const callsLastMinute = store.runtimeLeaseCountRecentByTenant(row.tenant, t - 60_000);
+    const slaWindow = slaWindowOf(row, t, 24, ctx ? ctx.sla24 : undefined);
+    const quota = ctx ? ctx.quota(row.tenant) : effectiveQuota(row.tenant);
+    const activeLeases = ctx ? (ctx.activeLeases.get(row.id) || 0) : store.runtimeLeaseCountActiveByWorkload(row.id, t);
+    const callsLastMinute = ctx ? (ctx.recentByTenant.get(row.tenant) || 0) : store.runtimeLeaseCountRecentByTenant(row.tenant, t - 60_000);
     const priced = row.unit_price_usd != null;
     const costUsd = priced && totals.calls_total > 0 ? round6(totals.calls_total * row.unit_price_usd) : null;
     const view = {
@@ -1062,13 +1080,15 @@ export function createWorkloadPlane({
       sla_target: row.sla_target,
       unit_price_usd: row.unit_price_usd,
       rollout: (() => {
-        const ar = store.runtimeWorkloadRolloutActive(row.id);
+        const ar = ctx ? (ctx.rollout.get(row.id) || null) : store.runtimeWorkloadRolloutActive(row.id);
         return ar ? rolloutView(row, ar, t) : null;
       })(),
-      admission: admissionView(row.id),
-      budget: budgetView(row, t),
+      admission: admissionView(row.id, ctx ? (ctx.admission.get(row.id) ?? null) : undefined),
+      budget: budgetView(row, t, ctx ? (ctx.budget.get(row.id) ?? null) : undefined),
       limits: workloadLimitsView(row),
-      maintenance: maintenanceSummaryFor(row.id, t),
+      maintenance: ctx
+        ? maintenanceSummaryFor(row.id, t, ctx.maintenance.active.get(row.id) || null, ctx.maintenance.upcoming.get(row.id) || null)
+        : maintenanceSummaryFor(row.id, t),
       listing: listingOf(row),
       retirement: (() => {
         const activeKeys = row.status === "retired"
@@ -1121,7 +1141,39 @@ export function createWorkloadPlane({
   function snapshot() {
     const t = now();
     store.runtimeLeaseSweepExpired(t);
-    const views = store.runtimeWorkloadList().map((r) => viewOf(r));
+    const rows = store.runtimeWorkloadList();
+    // Shared per-snapshot aggregates (workload-snapshot-batch): viewOf used to
+    // re-read invocation totals/window, tenant quota, lease counts, admission
+    // policy, budget, rollout and maintenance once PER workload — 91 workloads
+    // became hundreds of synchronous pg-sync round-trips (~4.6s of event loop
+    // block on every board refresh). Compute each aggregate once and pass it
+    // down; the per-workload output shape stays identical.
+    const quotaCache = new Map();
+    const configuredQuotas = new Map(store.runtimeTenantQuotaList().map((q) => [q.tenant, { ...q, source: "configured" }]));
+    const ctx = {
+      totals: store.runtimeInvocationTotals(),
+      sla24: store.runtimeInvocationWindow(t - 24 * 3600_000),
+      quota: (tenant) => {
+        if (!quotaCache.has(tenant)) {
+          quotaCache.set(tenant, configuredQuotas.get(tenant) ?? {
+            tenant,
+            max_concurrent_leases: defaults.max_concurrent_leases,
+            max_calls_per_minute: defaults.max_calls_per_minute,
+            updated_at: null,
+            updated_by: "",
+            source: "default",
+          });
+        }
+        return quotaCache.get(tenant);
+      },
+      activeLeases: store.runtimeLeaseActiveByWorkloadMap(t),
+      recentByTenant: store.runtimeLeaseRecentByTenantMap(t - 60_000),
+      admission: new Map(store.runtimeAdmissionPolicyList().map((p) => [p.workload_id, p])),
+      budget: new Map(store.runtimeWorkloadBudgetList().map((b) => [b.workload_id, b])),
+      rollout: store.runtimeWorkloadRolloutActiveMap(),
+      maintenance: maintenanceMaps(store.runtimeWorkloadMaintenanceActiveAll(), t),
+    };
+    const views = rows.map((r) => viewOf(r, { ctx }));
     const counts = store.runtimeLeaseCounts(t);
     const quotas = store.runtimeTenantQuotaList();
     return {
