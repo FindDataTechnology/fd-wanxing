@@ -240,6 +240,10 @@ export function createMissionsFace({
       outcome: ok ? "ok" : "error",
       settler: "mission",
       missionId: mission.id,
+      // Ops/turns 对账键（M3 A3）：派发回合与 mission 的归因上下文同形，可与
+      // planner 的 context_id 对齐；runtime 执行回合在 facade 之外，不重复记账，
+      // 这条派发行就是 mission 的可回溯结算行。
+      contextId: `mission:${mission.id}`,
     });
     if (!ok) {
       applyTransition(moved.mission, "failed", "system", "system", `dispatch failed (${lastErr})`);

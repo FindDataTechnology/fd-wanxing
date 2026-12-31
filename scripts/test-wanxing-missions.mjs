@@ -405,6 +405,10 @@ test("4.1 the cap never interrupts the running dispatch turn; mission rows settl
   const row = h.store.usagePending().find((r) => r.mission_id === id);
   assert.ok(row, "dispatch turn recorded");
   assert.equal(row.settler, "mission");
+  // M3 A3 对账：派发回合必须带 mission:<id> context_id，ops/turns 才可回溯。
+  assert.equal(row.context_id, `mission:${id}`);
+  const recent = h.store.usageRecentTurns({ since: 0, limit: 200 }).find((r) => r.id === row.id);
+  assert.equal(recent?.context_id, `mission:${id}`);
   const settled = await h.core.trySettle({ ...row, callerId: row.caller_id, minutesBilled: row.minutes_billed, rateUsd: row.rate_usd, settler: row.settler });
   assert.equal(settled, true);
   assert.equal(h.sub.adjustCalls.length, 0); // no money moved — the deployment's lane paid upstream
