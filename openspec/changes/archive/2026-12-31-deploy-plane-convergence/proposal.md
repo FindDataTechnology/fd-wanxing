@@ -34,3 +34,11 @@ openspec 文档并归档，使蓝图 story → change 链路闭合；不改任�
 - 部署：fd-infra-deploy `all-services/prod/wanxing-{observer,facade}.yaml` readinessProbe 从 `/healthz` 切 `/readyz`（提交 `acf5c4e4`，镜像 `sha-546df88`）。
 - 对外契约：`/api/wanxing/v1/*` 形状不变；新增 `/readyz` 与 `/metrics` 端点。
 - 非目标：不改业务路由；不引入新中间件；不改 paas/agent-runner 执行面。
+
+## 上线后运维补记（2026-12-31 晚）
+
+这一节记的是本条 change 上线后，在 prod 上真实踩到的两件事，以及处置。
+
+1. **readiness 探针默认 1s 超时太紧。** 清单里 `readinessProbe` 只写了 `initialDelaySeconds: 3`，没写 `timeoutSeconds`，Kubernetes 默认 1s；而 `/readyz` 自己要外呼 store/sub2api/registry/packs。观察到的直接证据是 pod 事件 `Readiness probe failed: Get "http://10.42.9.54:3080/readyz": context deadline exceeded`，同时 pod 内实测 `/readyz` 只 48–316ms——即探针超时杀在了抖动窗口上。处置：`all-services/prod/wanxing-observer.yaml` 与 `wanxing-facade.yaml` 的 readinessProbe 显式写 `timeoutSeconds: 3`、`periodSeconds: 10`、`failureThreshold: 3`（infra 提交 `afbec301`，github/gitee 同步），ArgoCD 滚版后两处 `readinessProbe.timeoutSeconds=3`；新 pod `fleet-observer-658c67f8c8-9h4fs`、`wanxing-facade-5f878c8c7b-b8ggd` 均 1/1 Running，facade `/readyz` 200。liveness 仍维持 3s（`/healthz` 恒 200，不因依赖抖动误杀）。
+
+2. **facade NotReady 150 分钟，根因在下游不在 facade。** `/readyz` 点名 `packs: packs internal API /api/packs/internal/deployments -> 502`，再往里追：`platform:3100` 回 `{"error":"facet service unreachable: ... → fetch failed"}`，而 `facet` 部署正滚到 `facet-67e9039` 且 pod 卡在 `PodInitializing`——事件是 `MountVolume.SetUp failed for volume "ability-catalog"/"domains-catalog": failed to sync configmap cache: timed out waiting for the condition`（kubelet 侧 configmap 缓存同步超时，与镜像无关）。处置：删掉卡住的 pod 触发重新挂载；新 pod 起来后先撞 `EADDRINUSE 0.0.0.0:3200`（hostNetwork 单节点滚版，旧 pod 还没放掉端口）连重启 2 次，旧 pod 退净后 1/1、`facet` 部署 1/1，facade `/readyz` 随即 200。结论：`/readyz` 的 `reasons` 命名下游这一设计是对的，能把「谁挂了」直接指出来；但 **hostNetwork + 单副本的滚版窗口会放大就绪抖动**，后续做多副本/端口让渡时要专门处理。
