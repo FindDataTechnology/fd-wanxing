@@ -572,7 +572,13 @@ export function createSandboxPlane({
       },
       // 绑 80/443 要特权端口；只给这一条能力，其余全 drop。
       securityContext: { runAsUser: 0, allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"], add: ["NET_BIND_SERVICE"] } },
-      readinessProbe: { tcpSocket: { port: 443 }, initialDelaySeconds: 1, periodSeconds: 5, failureThreshold: 3 },
+      // 探针不能用 tcpSocket：边车只绑 127.0.0.1（pod 内可达、pod 外不可达），
+      // kubelet 的 tcp 探针打的是 pod IP → 永远 connection refused → pod 永远
+      // NotReady → warm 租约永远停在 provisioning（2026-12-31 线上实测）。
+      readinessProbe: {
+        exec: { command: ["node", "-e", "const s=require('net').connect(443,'127.0.0.1');s.on('connect',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),1500)"] },
+        initialDelaySeconds: 1, periodSeconds: 5, failureThreshold: 3,
+      },
     }] : [];
     return {
       apiVersion: "v1",

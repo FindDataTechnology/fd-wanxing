@@ -115,7 +115,10 @@ async function resolveLease(leaseId) {
       const body = await res.json();
       const lease = body.sandbox ?? body;
       info = {
-        at: now, ok: ["claimed", "ready"].includes(lease.state),
+        // warm 池里的 pod 在 provisioning 阶段就要轮询注册中心（runner 启动即拉），
+        // 只放 claimed/ready 会让热池里的沙箱永远拿不到网 → 永远 ready 不了 → 死锁。
+        // 租约凭证只注入到属于该租约的 pod 里，所以放行 provisioning 不扩大口子。
+        at: now, ok: ["provisioning", "ready", "claimed"].includes(lease.state),
         reason: lease.state, tenant: lease.tenant, template: lease.template_id,
         egress_profile: lease.egress_profile || "default-deny", state: lease.state,
       };
