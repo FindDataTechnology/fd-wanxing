@@ -99,6 +99,11 @@ function emitReport(report, scenario) {
   process.exit(report.ok ? 0 : 1);
 }
 
+// 判据提前失败时不要直接 process.exit：那会跳过 finally 里的 /unbind 与租约释放，
+// 把 warm 沙箱和 lease 留在 claimed 状态（2027-01-01 实测 A3 在 sandbox-bound 失败后
+// 01MB6X9V0B217690FD8F3482D7 一直 claimed）。抛 EarlyExit，走正常收尾后再 emitReport。
+class EarlyExit extends Error {}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const nowIso = () => new Date().toISOString();
 
@@ -271,7 +276,7 @@ async function scenarioA3() {
       health.status === 200 && health.json?.enabled === true,
       `status=${health.status} enabled=${health.json?.enabled} error=${health.json?.error?.code ?? health.error ?? ""}`,
     )) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
 
     // 2) 模板在册
@@ -281,7 +286,7 @@ async function scenarioA3() {
     report.facts.template_found = !!tpl;
     if (tpl) report.facts.template_egress_profile = tpl.egress_profile ?? null;
     if (!report.add("sandbox-template-present", !!tpl, `wanted=${templateId} have=${tplList.map((t) => t?.id).join(",") || "(none)"}`)) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
 
     // 3) claim 一个沙箱（真 HTTP；warm 命中则数毫秒起，冷启最多等 waitMs）
@@ -296,7 +301,7 @@ async function scenarioA3() {
     entryPath = sbx0?.entry_path ?? (leaseId ? `/api/fleet/v1/sandboxes/${leaseId}/entry` : null);
     report.facts.claim = { status: claim.status, id: leaseId, state: sbx0?.state ?? null, from_pool: claim.json?.from_pool ?? null, entry_path: entryPath, error: claim.json?.error ?? claim.error ?? null };
     if (!report.add("claim-sandbox", claim.status === 201 && !!leaseId, `status=${claim.status} id=${leaseId ?? "(none)"} state=${sbx0?.state ?? "(none)"} from_pool=${claim.json?.from_pool ?? "(none)"}`)) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
 
     // 4) 等租约 ready（claim 返回时可能还在 provisioning）
@@ -310,7 +315,7 @@ async function scenarioA3() {
     podName = lease?.pod_name ?? null;
     report.facts.lease = { state: lease?.state ?? null, pod_name: podName, node: lease?.node ?? null };
     if (!report.add("lease-ready", ["ready", "claimed"].includes(String(lease?.state)) && !!podName, `state=${lease?.state} pod=${podName ?? "(none)"} node=${lease?.node ?? "(none)"}`)) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
 
     // 4.5) /bind：把 warm 沙箱绑到本会话并交付会话授信（grant，调度层签发）。
@@ -321,7 +326,7 @@ async function scenarioA3() {
     const grant = grantKey ? mintSessionGrant({ sessionId, key: grantKey }) : "";
     report.facts.bind = { grant_key_found: !!grantKey, grant_preview: grant ? `${grant.slice(0, 12)}…` : "" };
     if (!report.add("grant-minted", !!grant, grantKey ? "model-egress-creds.grant_key 签出本会话授信（1h）" : "拿不到 model-egress-creds.grant_key（kubectl 读不到 secret，可用 WANXING_SANDBOX_GRANT_KEY 覆盖）")) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
     const bind = await httpJson(`${base}${entryPath}/bind`, {
       method: "POST",
@@ -335,7 +340,7 @@ async function scenarioA3() {
       bind.status === 200 && bind.json?.ok === true && bind.json?.bound === true && bind.json?.granted === true,
       `status=${bind.status} bound=${bind.json?.bound} granted=${bind.json?.granted} err=${JSON.stringify(bind.json?.error ?? null).slice(0, 160)}`,
     )) {
-      emitReport(report, "A3");
+      throw new EarlyExit();
     }
 
     // 5) 投递一次真实 ACP 回合：经 entry_path 的 /turn（session-runner 契约 {input}），
@@ -469,7 +474,7 @@ async function scenarioA3() {
       );
     }
   } catch (e) {
-    report.add("a3-harness", false, String(e?.stack ?? e).slice(0, 500));
+    if (!(e instanceof EarlyExit)) report.add("a3-harness", false, String(e?.stack ?? e).slice(0, 500));
   } finally {
     if (leaseId && !args.keep) {
       if (entryPath) {
