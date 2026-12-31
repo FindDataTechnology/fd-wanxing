@@ -465,8 +465,12 @@ test("sandbox entry proxy: POST JSON body 经 express.json 之后仍完整转发
   await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
   const upPort = upstream.address().port;
 
+  const emitted = [];
   const handler = createSandboxEntryHandler({
-    getPlane: () => ({ entryTarget: () => ({ host: "127.0.0.1", port: upPort }) }),
+    getPlane: () => ({
+      entryTarget: () => ({ host: "127.0.0.1", port: upPort }),
+      emit: (id, kind, payload) => { emitted.push({ id, kind, payload }); return Promise.resolve({ seq: emitted.length, kind, payload }); },
+    }),
     requireToken: (req, res) => {
       if (req.headers.authorization !== "Bearer svc-token") {
         res.status(401).json({ error: "fleet service credential required" });
@@ -507,6 +511,18 @@ test("sandbox entry proxy: POST JSON body 经 express.json 之后仍完整转发
     assert.equal(seen.authorization, "runner-grant-1", "x-sandbox-authorization 改写成 authorization，观察面凭证不透传");
     assert.deepEqual(JSON.parse(seen.body), body, "JSON body 必须原样到达 runner");
 
+    // 回合级留痕：入口 /turn 在 sandbox_events 记 turn_started → turn_ended（status + duration_ms），
+    // 否则探针只能看到 pool.*/sandbox.* 生命周期事件，对不上「哪一回合」。
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(emitted.map((e) => e.kind).slice(0, 2), ["turn_started", "turn_ended"]);
+    assert.equal(emitted[0].id, "sbx-1");
+    assert.equal(emitted[0].payload.method, "POST");
+    assert.equal(emitted[0].payload.path, "/turn");
+    const endedEv = emitted.find((e) => e.kind === "turn_ended");
+    assert.equal(endedEv.payload.status, 200);
+    assert.equal(typeof endedEv.payload.duration_ms, "number");
+    const afterTurn = emitted.length;
+
     // GET 经入口仍通（无 body 的路径不受影响），且不带 runner 凭证
     const g = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-1/entry/health`, { headers: { authorization: "Bearer svc-token" } });
     assert.equal(g.status, 200);
@@ -519,6 +535,7 @@ test("sandbox entry proxy: POST JSON body 经 express.json 之后仍完整转发
     const deny = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-1/entry/health`);
     assert.equal(deny.status, 401);
     assert.equal(seen, before, "401 的请求不得触达上游");
+    assert.equal(emitted.length, afterTurn, "非 /turn 请求（/health、401）不得写回合事件");
   } finally {
     srv.close();
     upstream.close();

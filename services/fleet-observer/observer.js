@@ -119,14 +119,40 @@ export function createSandboxEntryHandler({ getPlane, requireToken, sandboxOff, 
       headers["content-length"] = String(entryBody.length);
       delete headers["transfer-encoding"];
     }
+    // 回合级留痕：入口的 /turn 请求写进该沙箱的 sandbox_events（turn_started → turn_ended），
+    // 否则事件流里只有 pool.*/sandbox.* 生命周期事件，探针/审计无法把「这一回合」和沙箱 id 对上。
+    // 留痕失败绝不影响代理本身（catch 吞掉，只做取证）。
+    const isTurn = suffix === "/turn";
+    const turnStartedAt = Date.now();
+    const emitTurn = (kind, payload) => {
+      if (!isTurn || typeof plane.emit !== "function") return;
+      try {
+        const p = plane.emit(req.params.id, kind, payload);
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch {
+        /* 留痕失败不能改代理结果 */
+      }
+    };
+    emitTurn("turn_started", { method: req.method, path: upstreamPath });
+    let turnEnded = false;
+    const endTurn = (payload) => {
+      if (turnEnded) return;
+      turnEnded = true;
+      emitTurn("turn_ended", { ...payload, duration_ms: Date.now() - turnStartedAt });
+    };
     const upstream = httpRequest({
       host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: 30_000,
     }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers);
+      if (isTurn) {
+        up.on("end", () => endTurn({ status: up.statusCode ?? 502 }));
+        up.on("error", () => endTurn({ status: up.statusCode ?? 502, aborted: true }));
+      }
       up.pipe(res);
     });
     upstream.on("timeout", () => upstream.destroy(new Error("sandbox entry timeout")));
     upstream.on("error", (e) => {
+      endTurn({ status: 502, error: String(e?.message ?? e) });
       if (!res.headersSent) res.status(502).json({ error: { code: "SANDBOX_UNREACHABLE", message: String(e?.message ?? e) } });
       else res.end();
     });
