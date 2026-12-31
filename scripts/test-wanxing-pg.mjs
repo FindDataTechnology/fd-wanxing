@@ -41,8 +41,10 @@ const SMOKE_DELETES = [
   { sql: "DELETE FROM facade.wanxing_host_allowance WHERE agent_slug LIKE 'packs-smoke%'" },
   { sql: "DELETE FROM facade.wanxing_embed_settings WHERE agent_slug LIKE 'packs-smoke%'" },
   { sql: "DELETE FROM facade.wanxing_plans WHERE user_id = 4242" },
+  // 写回行按「归属 smoke 账号的 mission」删，不按 msn_% 全表扫：mission id 都是
+  // msn_ 开头，全表删会顺手清掉真实 mission 的写回幂等记录。先删子表再删 mission。
+  { sql: "DELETE FROM facade.wanxing_mission_writebacks w WHERE EXISTS (SELECT 1 FROM facade.wanxing_missions m WHERE m.id = w.mission_id AND m.owner_email = $1)", params: [SMOKE_EMAIL] },
   { sql: "DELETE FROM facade.wanxing_missions WHERE owner_email = $1", params: [SMOKE_EMAIL] },
-  { sql: "DELETE FROM facade.wanxing_mission_writebacks WHERE mission_id LIKE 'msn_%'" },
   { sql: "DELETE FROM facade.wanxing_deployer_earnings WHERE usage_id LIKE 'smoke%'" },
   { sql: "DELETE FROM facade.wanxing_collections WHERE owner_email = $1", params: [SMOKE_EMAIL] },
   { sql: "DELETE FROM facade.wanxing_meta WHERE key LIKE 'smoke%'" },
@@ -137,6 +139,95 @@ test("facade store: device / mailbox / allowlist / request / usage / plan / miss
     const attempts = store.deployAttemptsSince(SMOKE_EMAIL);
     assert.equal(attempts[0].status, "success");
   } finally {
+    store.close();
+  }
+});
+
+// M3 1.1 four-tuple-immutable（PG 真库）：非法输入不落行；进入 planning 后没有
+// 第二条写路径能改写 goal/model/window/costCapMinutes/approval，只有 abort 出得去。
+test("mission four-tuple over PG (four-tuple-immutable): invalid never lands a row; transitions/artifacts never rewrite it; only abort exits planning", { skip: !pgUri }, async () => {
+  const store = createWanxingStore({ pgUri });
+  const raw = new pg.Client({ connectionString: pgUri });
+  try {
+    await raw.connect();
+    const countSmoke = async () =>
+      (await raw.query("SELECT count(*)::int AS n FROM facade.wanxing_missions WHERE owner_email = $1", [SMOKE_EMAIL])).rows[0].n;
+    const rowsBefore = await countSmoke();
+
+    const good = {
+      ownerId: 4242, ownerEmail: SMOKE_EMAIL, goal: "smoke pg four-tuple", model: "smoke-model-pg",
+      windowStart: NOW - 1_000, windowEnd: NOW + 3_600_000, costCapMinutes: 5, approval: "human",
+    };
+    for (const bad of [
+      { ...good, goal: "   " },
+      { ...good, costCapMinutes: 0 },
+      { ...good, costCapMinutes: 1.5 },
+      { ...good, windowEnd: good.windowStart },
+      { ...good, windowStart: "not-a-number" },
+      { ...good, approval: "maybe" },
+    ]) {
+      assert.throws(() => store.missionCreate(bad), /goal|costCapMinutes|window|approval/);
+    }
+    assert.equal(await countSmoke(), rowsBefore, "invalid four-tuples must not land a row on PG");
+
+    const m = store.missionCreate(good);
+    assert.ok(m.id.startsWith("msn_"));
+    assert.equal(m.status, "draft");
+    const tuple = (x) => ({
+      goal: x.goal, model: x.model, windowStart: x.windowStart, windowEnd: x.windowEnd,
+      costCapMinutes: x.costCapMinutes, approval: x.approval,
+    });
+    const original = tuple(m);
+    assert.deepEqual(original, {
+      goal: "smoke pg four-tuple", model: "smoke-model-pg", windowStart: good.windowStart,
+      windowEnd: good.windowEnd, costCapMinutes: 5, approval: "human",
+    });
+
+    // draft → submitted → planning：唯一的状态写点是 missionTransition（乐观并发）
+    assert.equal(store.missionTransition(m.id, "draft", "submitted", "owner").status, "submitted");
+    const planning = store.missionTransition(m.id, "submitted", "planning", "system", "smoke dispatch", {
+      dispatchToken: "mt_smoke_pg", dispatchTokenAt: NOW,
+    });
+    assert.equal(planning.status, "planning");
+    assert.equal(planning.dispatchToken, "mt_smoke_pg");
+    assert.deepEqual(tuple(planning), original, "draft→planning must not touch the four-tuple");
+    // 从错的 from 再写必落空（没有第二条能改状态/字段的写路径）
+    assert.equal(store.missionTransition(m.id, "draft", "aborted", "owner"), null);
+    // 产物补丁（plan/report）只动产物列
+    const patched = store.missionPatchArtifacts(m.id, { plan: { steps: ["smoke"] }, report: { text: "smoke" } });
+    assert.deepEqual(patched.plan, { steps: ["smoke"] });
+    assert.deepEqual(tuple(patched), original, "missionPatchArtifacts must not touch the four-tuple");
+    // 就算在 options 包里塞四元组字段（goal/fourTuple...）也只认产物列：JS 解构不透传未知键
+    const sneaky = store.missionTransition(m.id, "planning", "awaiting_approval", "system", "", {
+      goal: "rewritten by transition", model: "other", costCapMinutes: 999, approval: "auto", fourTuple: good,
+    });
+    assert.equal(sneaky.status, "awaiting_approval");
+    assert.deepEqual(tuple(store.missionGet(m.id)), original, "stray option keys must not rewrite the four-tuple");
+
+    // 直接读 PG 行（不走 store 投影）：六列仍是创建时的值
+    const row = (await raw.query(
+      "SELECT goal, model, window_start, window_end, cost_cap_minutes, approval FROM facade.wanxing_missions WHERE id = $1",
+      [m.id],
+    )).rows[0];
+    assert.deepEqual(
+      { goal: row.goal, model: row.model, windowStart: Number(row.window_start), windowEnd: Number(row.window_end), costCapMinutes: Number(row.cost_cap_minutes), approval: row.approval },
+      original,
+      "PG row's four-tuple columns must still equal the creation values",
+    );
+
+    // 唯一出口是 abort（四元组原样保留）。注意：store.missionTransition 是纯乐观并发
+    // 写入点、本身不认状态机——「终止态拒绝后续迁移」由 missions.js 的 RULES 在面层
+    // 把关（test-wanxing-missions.mjs「terminal states refuse every further transition」）。
+    const aborted = store.missionTransition(m.id, "awaiting_approval", "aborted", "owner", "smoke abort");
+    assert.equal(aborted.status, "aborted");
+    assert.deepEqual(tuple(aborted), original);
+
+    // 没有「更新 mission」的 store 面：能写 wanxing_missions 的只有 create/transition/patchArtifacts
+    for (const k of ["missionUpdate", "missionEdit", "missionRewrite", "missionPut", "missionSet"]) {
+      assert.equal(typeof store[k], "undefined", `store.${k} must not exist (the four-tuple has no update surface)`);
+    }
+  } finally {
+    await raw.end().catch(() => {});
     store.close();
   }
 });
