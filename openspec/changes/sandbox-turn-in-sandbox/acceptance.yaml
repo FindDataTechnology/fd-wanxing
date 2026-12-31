@@ -1,13 +1,17 @@
+# US-SBX-004 场景证据声明（story-evidence-binding 格式：story + scenario 两个字段）。
+# 本 change 只覆盖 A3/A4；A1/A2 由 acp-sandbox 承担，故这里不重复声明。
+# 声明解析器（lib/story-evidence-decl.js readAcceptanceDecl）读 `scenario: id`，
+# 写 `id:` 会被整条丢弃 → proposal 侧的 scorer 报 NARRATIVE_DRIFT。
 scenarios:
-  - id: us-sbx-004.A3
-    change: sandbox-turn-in-sandbox
-    story: US-SBX-004
+  - story: US-SBX-004
+    scenario: A3
     kind: command-succeeds
     command: node scripts/probe-sandbox-turn.mjs --scenario A3
+    expect: "pass"
     evidence: "fd-prod 真实 harness 回合：/proc/version=4.19.0-gvisor + egress 审计行 + 事件 seq + 沙箱 env 无模型 key"
-  - id: us-sbx-004.A4
-    change: sandbox-turn-in-sandbox
-    story: US-SBX-004
+  - story: US-SBX-004
+    scenario: A4
     kind: command-succeeds
     command: node scripts/probe-sandbox-turn.mjs --scenario A4
+    expect: "pass"
     evidence: "WANXING_SANDBOX_ENABLED=0 时具名 sandbox_plane_disabled，不静默裸跑"

@@ -1,25 +1,21 @@
 scenarios:
-  - id: us-wx-mission-roundtrip.acc-wx-mr-1
-    change: wanxing-mission-roundtrip
-    story: us-wx-mission-roundtrip
+  - story: us-wx-mission-roundtrip
+    scenario: acc-wx-mr-1
     kind: command-succeeds
     command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A1
     evidence: "draft→planning 落库、非法输入结构化拒绝不落行、planning 后不可改写"
-  - id: us-wx-mission-roundtrip.acc-wx-mr-2
-    change: wanxing-mission-roundtrip
-    story: us-wx-mission-roundtrip
+  - story: us-wx-mission-roundtrip
+    scenario: acc-wx-mr-2
     kind: command-succeeds
     command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A2
     evidence: "context_id=mission:<id> 归因 + 派发边界具名超支拒绝"
-  - id: us-wx-mission-roundtrip.acc-wx-mr-3
-    change: wanxing-mission-roundtrip
-    story: us-wx-mission-roundtrip
+  - story: us-wx-mission-roundtrip
+    scenario: acc-wx-mr-3
     kind: command-succeeds
     command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A3
     evidence: "reported + planner 产物 + 费用回溯到原始回合与 settlement 构成"
-  - id: us-wx-mission-roundtrip.acc-wx-mr-4
-    change: wanxing-mission-roundtrip
-    story: us-wx-mission-roundtrip
+  - story: us-wx-mission-roundtrip
+    scenario: acc-wx-mr-4
     kind: command-succeeds
     command: node scripts/probe-wanxing-mission-roundtrip.mjs --scenario A4
     evidence: "基线 5 行 / 最新 2026-10-12 下先红，真 mission 跑通后新增 reported 行"
