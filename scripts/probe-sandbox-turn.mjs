@@ -14,12 +14,16 @@
 //   node scripts/probe-sandbox-turn.mjs --scenario A4
 //   WANXING_OBSERVER_URL=http://fleet-observer.fd-prod.svc.cluster.local:3200 \
 //   WANXING_FLEET_TOKEN=<fleet ingest token> \
-//   [WANXING_SANDBOX_TURN_AUTH=<x-sandbox-authorization 的 grant>] \
 //   [WANXING_SANDBOX_TEMPLATE=acp-gvisor] [WANXING_KUBECTL_NS=fd-prod] \
+//   [WANXING_SANDBOX_GRANT_KEY=<hex>]（缺省用 kubectl 读 fd-prod/model-egress-creds 的 grant_key）\
 //   [WANXING_PROBE_KUBECTL=kubectl] [--wait-ms 120000] [--keep] [--json] \
 //   node scripts/probe-sandbox-turn.mjs --scenario A3
 //
 // 退出码：0 全过；1 有判据不过；2 用法/缺少必需环境。
+//
+// A3 的授信不靠外部传 grant：探针按 egress-sidecar 的 facetg1 格式现签一枚
+// 绑定本次 sessionId 的 grant，POST {entry_path}/bind 绑进沙箱（沙箱内
+// session-runner 用 /bind 拿到的 grant 调模型出口），回合后 /unbind 解绑再退池。
 //
 // A4 在本进程里起一个真的 fleet-observer（WANXING_SANDBOX_ENABLED=0，临时
 // dataRoot，127.0.0.1 随机端口），用真 HTTP 打沙箱面：/sandboxes/health 必须
@@ -34,6 +38,7 @@
 // （observer HTTP 面不暴露 pod 内 /proc/version 与容器 env）。
 
 import http from "node:http";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -111,6 +116,26 @@ async function httpJson(url, { method = "GET", headers = {}, body = null, timeou
     return { status: res.status, json, text: text.slice(0, 600) };
   } catch (e) {
     return { status: 0, json: null, text: "", error: String(e?.message ?? e) };
+  }
+}
+
+// 会话授信 grant 的格式与签发方（paas session-plane 调度层）一致：
+// `facetg1.<b64url {sid, exp}>.<hmac-sha256(base64url)>`，HMAC key = model-egress-creds.grant_key。
+// 探针在这里当「调度层的最小替身」：只为本会话签一张 1 小时授信，用来过 model-egress 的验签。
+function mintSessionGrant({ sessionId, key, ttlMs = 3600_000 }) {
+  const payload = Buffer.from(JSON.stringify({ sid: String(sessionId), exp: Math.floor((Date.now() + ttlMs) / 1000) })).toString("base64url");
+  const sig = createHmac("sha256", key).update(`facetg1.${payload}`).digest("base64url");
+  return `facetg1.${payload}.${sig}`;
+}
+
+async function resolveGrantKey(ns) {
+  if (process.env.WANXING_SANDBOX_GRANT_KEY) return String(process.env.WANXING_SANDBOX_GRANT_KEY);
+  const r = await kubectl(["-n", ns, "get", "secret", "model-egress-creds", "-o", "jsonpath={.data.grant_key}"]);
+  if (!r.ok) return "";
+  try {
+    return Buffer.from(String(r.stdout).trim(), "base64").toString("utf8").trim();
+  } catch {
+    return "";
   }
 }
 
@@ -235,6 +260,7 @@ async function scenarioA3() {
 
   let leaseId = null;
   let podName = null;
+  let entryPath = null;
 
   try {
     // 1) 沙箱面必须是开着的（否则这是 A4 的负例，不是 A3）
@@ -267,7 +293,7 @@ async function scenarioA3() {
     });
     const sbx0 = claim.json?.sandbox ?? null;
     leaseId = sbx0?.id ?? null;
-    const entryPath = sbx0?.entry_path ?? (leaseId ? `/api/fleet/v1/sandboxes/${leaseId}/entry` : null);
+    entryPath = sbx0?.entry_path ?? (leaseId ? `/api/fleet/v1/sandboxes/${leaseId}/entry` : null);
     report.facts.claim = { status: claim.status, id: leaseId, state: sbx0?.state ?? null, from_pool: claim.json?.from_pool ?? null, entry_path: entryPath, error: claim.json?.error ?? claim.error ?? null };
     if (!report.add("claim-sandbox", claim.status === 201 && !!leaseId, `status=${claim.status} id=${leaseId ?? "(none)"} state=${sbx0?.state ?? "(none)"} from_pool=${claim.json?.from_pool ?? "(none)"}`)) {
       emitReport(report, "A3");
@@ -287,7 +313,33 @@ async function scenarioA3() {
       emitReport(report, "A3");
     }
 
-    // 5) 投递一次真实 ACP 回合：经 entry_path 的 /turn，x-sandbox-authorization 是调用方 grant
+    // 4.5) /bind：把 warm 沙箱绑到本会话并交付会话授信（grant，调度层签发）。
+    //      session-runner 的 /turn 只对已绑定的沙箱开工（未绑 409 NOT_BOUND），
+    //      模型出口网关（model-egress）只认 grant（无授信 401 GRANT_REQUIRED）——
+    //      所以这一跳是调度层在探针里的最小替身：用同一把 grant_key 签一张本会话授信。
+    const grantKey = await resolveGrantKey(ns);
+    const grant = grantKey ? mintSessionGrant({ sessionId, key: grantKey }) : "";
+    report.facts.bind = { grant_key_found: !!grantKey, grant_preview: grant ? `${grant.slice(0, 12)}…` : "" };
+    if (!report.add("grant-minted", !!grant, grantKey ? "model-egress-creds.grant_key 签出本会话授信（1h）" : "拿不到 model-egress-creds.grant_key（kubectl 读不到 secret，可用 WANXING_SANDBOX_GRANT_KEY 覆盖）")) {
+      emitReport(report, "A3");
+    }
+    const bind = await httpJson(`${base}${entryPath}/bind`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-sandbox-authorization": grant },
+      body: { sessionId, userId: "probe-sandbox-turn", harness: "doubao-acp", abilityDigest: null, grant },
+      timeoutMs: 30_000,
+    });
+    report.facts.bind.response = { status: bind.status, bound: bind.json?.bound, granted: bind.json?.granted, error: bind.json?.error ?? null };
+    if (!report.add(
+      "sandbox-bound",
+      bind.status === 200 && bind.json?.ok === true && bind.json?.bound === true && bind.json?.granted === true,
+      `status=${bind.status} bound=${bind.json?.bound} granted=${bind.json?.granted} err=${JSON.stringify(bind.json?.error ?? null).slice(0, 160)}`,
+    )) {
+      emitReport(report, "A3");
+    }
+
+    // 5) 投递一次真实 ACP 回合：经 entry_path 的 /turn（session-runner 契约 {input}），
+    //    x-sandbox-authorization 是调用方 grant。
     //    回合前先记基线（seq 最大值 / egress ts 最大值）：回合证据只认「回合开始后新出现的」，
     //    否则热池里 11 小时的 poll 流量与生命周期事件会冒充回合证据。
     const evBefore = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
@@ -299,21 +351,14 @@ async function scenarioA3() {
     report.facts.turn_baseline = { seq_before: seqBefore, egress_max_ts_before: egressMaxTsBefore, turn_started_at: Date.now() };
 
     const turnHeaders = { ...authHeaders };
-    if (turnAuth) turnHeaders["x-sandbox-authorization"] = turnAuth;
-    const turnBody = {
-      jsonrpc: "2.0",
-      id: `probe-sbt-${Date.now().toString(36)}`,
-      method: "message/send",
-      params: {
-        context_id: sessionId,
-        message: { role: "user", message_id: `probe-${Date.now().toString(36)}`, parts: [{ kind: "text", text: "Reply with the single word: pong." }] },
-      },
-    };
+    if (turnAuth || grant) turnHeaders["x-sandbox-authorization"] = turnAuth || grant;
+    const turnBody = { input: "Reply with the single word: pong.", timeoutMs: 150000 };
     const turn = await httpJson(`${base}${entryPath}/turn`, { method: "POST", headers: turnHeaders, body: turnBody, timeoutMs: 300_000 });
     const turnErr = turn.json?.error ?? null;
-    const turnOk = turn.status >= 200 && turn.status < 300 && !turnErr;
-    report.facts.turn = { status: turn.status, error: turnErr, body_head: (turn.text || "").slice(0, 300) };
-    report.add("turn-delivered", turnOk, `status=${turn.status} err=${turnErr ? JSON.stringify(turnErr).slice(0, 200) : "(none)"} body=${(turn.text || "").slice(0, 200)}`);
+    const turnText = typeof turn.json?.output?.text === "string" ? turn.json.output.text : "";
+    const turnOk = turn.status >= 200 && turn.status < 300 && !turnErr && turn.json?.ok === true && turnText.trim().length > 0;
+    report.facts.turn = { status: turn.status, error: turnErr, body_head: (turn.text || "").slice(0, 300), text: turnText.slice(0, 200) };
+    report.add("turn-delivered", turnOk, `status=${turn.status} err=${turnErr ? JSON.stringify(turnErr).slice(0, 200) : "(none)"} text=${JSON.stringify(turnText.slice(0, 80))} body=${(turn.text || "").slice(0, 160)}`);
 
     // 6) events：按沙箱 id 回查 events，回合开始后新出现的事件里要有「回合级」事件（非生命周期）的 seq
     const ev = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
@@ -339,18 +384,31 @@ async function scenarioA3() {
     // 7) egress：回合开始之后新落下的 allow/deny 审计行（模型出口走 egress-proxy 就会落行）
     //    背景噪声：沙箱里的 runner 每 60s 轮询自己的 serving registry，会持续给同一个
     //    host 落 allow 行。回合前已出现 >=20 次的 host 视为背景，不算回合证据。
-    const eg = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/egress?limit=500`, { headers: authHeaders });
-    const rows = Array.isArray(eg.json?.egress) ? eg.json.egress : [];
-    const hostCountBefore = {};
-    for (const r of rows) {
-      if (Number(r?.ts) > egressMaxTsBefore) continue;
-      const h = String(r?.host ?? "");
-      if (h) hostCountBefore[h] = (hostCountBefore[h] || 0) + 1;
+    //    egress-proxy 按 EGRESS_AUDIT_FLUSH_MS（2s）批量回传，回合刚结束时新行可能还在
+    //    路上——轮询几次（最多 ~9s）再判，别把回传延迟当红。
+    let eg = null;
+    let rows = [];
+    let hostCountBefore = {};
+    let bgHosts = new Set();
+    let newRows = [];
+    let turnRows = [];
+    let decisions = {};
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      eg = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/egress?limit=500`, { headers: authHeaders });
+      rows = Array.isArray(eg.json?.egress) ? eg.json.egress : [];
+      hostCountBefore = {};
+      for (const r of rows) {
+        if (Number(r?.ts) > egressMaxTsBefore) continue;
+        const h = String(r?.host ?? "");
+        if (h) hostCountBefore[h] = (hostCountBefore[h] || 0) + 1;
+      }
+      bgHosts = new Set(Object.entries(hostCountBefore).filter(([, n]) => n >= 20).map(([h]) => h));
+      newRows = rows.filter((r) => Number(r?.ts) > egressMaxTsBefore);
+      turnRows = newRows.filter((r) => !bgHosts.has(String(r?.host ?? "")));
+      decisions = turnRows.reduce((acc, r) => { const d = String(r?.decision ?? "?"); acc[d] = (acc[d] || 0) + 1; return acc; }, {});
+      if (turnRows.length > 0) break;
+      await sleep(1800);
     }
-    const bgHosts = new Set(Object.entries(hostCountBefore).filter(([, n]) => n >= 20).map(([h]) => h));
-    const newRows = rows.filter((r) => Number(r?.ts) > egressMaxTsBefore);
-    const turnRows = newRows.filter((r) => !bgHosts.has(String(r?.host ?? "")));
-    const decisions = turnRows.reduce((acc, r) => { const d = String(r?.decision ?? "?"); acc[d] = (acc[d] || 0) + 1; return acc; }, {});
     report.facts.egress = {
       status: eg.status,
       count: rows.length,
@@ -414,6 +472,11 @@ async function scenarioA3() {
     report.add("a3-harness", false, String(e?.stack ?? e).slice(0, 500));
   } finally {
     if (leaseId && !args.keep) {
+      if (entryPath) {
+        // 退池前先解绑：warm 复用的沙箱不能带着上一个会话的绑定/授信被下一个会话捡到。
+        const ub = await httpJson(`${base}${entryPath}/unbind`, { method: "POST", headers: authHeaders, body: { sessionId }, timeoutMs: 10_000 });
+        report.facts.unbind = { status: ub.status, bound: ub.json?.bound ?? null, granted: ub.json?.granted ?? null };
+      }
       const rel = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}`, { method: "DELETE", headers: authHeaders });
       report.facts.release = { status: rel.status, state: rel.json?.sandbox?.state ?? null, keep: false };
     }
