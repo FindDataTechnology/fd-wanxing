@@ -85,6 +85,56 @@ const latencyField = (p, name) => nullableInt(p?.latency?.[`${name}_ms`]);
 // to the poll phase instead of waiting for the next timer tick.
 const yieldToEventLoop = () => new Promise((resolve) => setImmediate(resolve));
 
+// ── 沙箱稳定入口代理（导出以便用真 express.json + 真 HTTP 上游真跑测试）─────
+// 调用方只认 sandbox id；pod 换了（suspend→resume、warm 接管）路径不变。
+// 两条纪律：
+//   1) 观察面凭证（Bearer ingestToken）绝不透传给沙箱里的 runner；调用方要带
+//      runner 自己的凭证就放 x-sandbox-authorization，这里改写成 authorization。
+//   2) body 转发：observer 的 app.use(express.json()) 在本 handler 之前已经把
+//      JSON 请求流读完（req.readableEnded=true）。此时再 req.pipe(upstream) 发不
+//      出任何字节，而 content-length 头仍是原值 → 上游一直等那 N 个字节，直
+//      到 30s 超时（fd-prod 实测：POST /entry/turn 带 JSON body → 502
+//      "sandbox entry timeout"，GET /entry/health 正常）。已读完的必须把
+//      req.body 重新序列化发出去并改 content-length；没被读过的（其他
+//      content-type 的流式请求）仍走 pipe。
+export function createSandboxEntryHandler({ getPlane, requireToken, sandboxOff, sandboxErr }) {
+  return function sandboxEntryHandler(req, res) {
+    if (!requireToken(req, res)) return;
+    const plane = getPlane();
+    if (!plane) return sandboxOff(res);
+    let target;
+    try { target = plane.entryTarget(req.params.id); } catch (e) { return sandboxErr(res, e); }
+    const suffix = req.params[0] ? `/${String(req.params[0]).replace(/^\/+/, "")}` : "";
+    const qsAt = req.url.indexOf("?");
+    const upstreamPath = (suffix || "/") + (qsAt >= 0 ? req.url.slice(qsAt) : "");
+    const headers = { ...req.headers, host: `${target.host}:${target.port}` };
+    delete headers.authorization;
+    if (headers["x-sandbox-authorization"]) {
+      headers.authorization = headers["x-sandbox-authorization"];
+      delete headers["x-sandbox-authorization"];
+    }
+    let entryBody = null;
+    if (req.readableEnded) {
+      entryBody = Buffer.from(req.body === undefined ? "" : JSON.stringify(req.body));
+      headers["content-length"] = String(entryBody.length);
+      delete headers["transfer-encoding"];
+    }
+    const upstream = httpRequest({
+      host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: 30_000,
+    }, (up) => {
+      res.writeHead(up.statusCode ?? 502, up.headers);
+      up.pipe(res);
+    });
+    upstream.on("timeout", () => upstream.destroy(new Error("sandbox entry timeout")));
+    upstream.on("error", (e) => {
+      if (!res.headersSent) res.status(502).json({ error: { code: "SANDBOX_UNREACHABLE", message: String(e?.message ?? e) } });
+      else res.end();
+    });
+    if (entryBody !== null) upstream.end(entryBody);
+    else req.pipe(upstream);
+  };
+}
+
 export function createObserver({
   dataRoot,
   ingestToken,
@@ -1844,35 +1894,12 @@ export function createObserver({
   });
 
   // 稳定入口：调用方只认 sandbox id；pod 换了（suspend→resume、warm 接管）路径不变。
-  const sandboxEntryHandler = (req, res) => {
-    if (!requireToken(req, res)) return;
-    if (!sandboxPlane) return sandboxOff(res);
-    let target;
-    try { target = sandboxPlane.entryTarget(req.params.id); } catch (e) { return sandboxErr(res, e); }
-    const suffix = req.params[0] ? `/${String(req.params[0]).replace(/^\/+/, "")}` : "";
-    const qsAt = req.url.indexOf("?");
-    const upstreamPath = (suffix || "/") + (qsAt >= 0 ? req.url.slice(qsAt) : "");
-    const headers = { ...req.headers, host: `${target.host}:${target.port}` };
-    delete headers.authorization;
-    // 观察面凭证不能透传给沙箱里的 runner；调用方要带 runner 自己的凭证就放在
-    // x-sandbox-authorization，这里改写成 authorization。两条凭证不能混用。
-    if (headers["x-sandbox-authorization"]) {
-      headers.authorization = headers["x-sandbox-authorization"];
-      delete headers["x-sandbox-authorization"];
-    }
-    const upstream = httpRequest({
-      host: target.host, port: target.port, path: upstreamPath, method: req.method, headers, timeout: 30_000,
-    }, (up) => {
-      res.writeHead(up.statusCode ?? 502, up.headers);
-      up.pipe(res);
-    });
-    upstream.on("timeout", () => upstream.destroy(new Error("sandbox entry timeout")));
-    upstream.on("error", (e) => {
-      if (!res.headersSent) res.status(502).json({ error: { code: "SANDBOX_UNREACHABLE", message: String(e?.message ?? e) } });
-      else res.end();
-    });
-    req.pipe(upstream);
-  };
+  const sandboxEntryHandler = createSandboxEntryHandler({
+    getPlane: () => sandboxPlane,
+    requireToken,
+    sandboxOff,
+    sandboxErr,
+  });
   app.all("/api/fleet/v1/sandboxes/:id/entry", sandboxEntryHandler);
   app.all("/api/fleet/v1/sandboxes/:id/entry/*", sandboxEntryHandler);
 

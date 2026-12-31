@@ -442,3 +442,85 @@ test("sandbox store: PG 下 sandbox_* 表名被限定到 observer schema（不�
   // 非 sandbox 表不动
   assert.equal(qualifySandboxSql("SELECT * FROM events WHERE ts >= ?"), "SELECT * FROM events WHERE ts >= ?");
 });
+
+// ── 沙箱稳定入口代理：真 express.json + 真 HTTP 上游（POST JSON body 必须转发）──
+// fd-prod 2027-01-01 实测回归：observer 的 app.use(express.json()) 在进入入口代理
+// 之前就把 JSON 请求流读完了，req.pipe(upstream) 发不出任何字节而 content-length
+// 头还在 → 上游等到 30s 超时，POST /entry/turn 恒 502 "sandbox entry timeout"。
+test("sandbox entry proxy: POST JSON body 经 express.json 之后仍完整转发，x-sandbox-authorization→authorization，不卡 30s 超时", async () => {
+  const { createSandboxEntryHandler } = await import("../services/fleet-observer/observer.js");
+  const express = (await import("express")).default;
+  const http = await import("node:http");
+
+  let seen = null;
+  const upstream = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => { b += c; });
+    req.on("end", () => {
+      seen = { method: req.method, url: req.url, authorization: req.headers.authorization ?? null, body: b };
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upPort = upstream.address().port;
+
+  const handler = createSandboxEntryHandler({
+    getPlane: () => ({ entryTarget: () => ({ host: "127.0.0.1", port: upPort }) }),
+    requireToken: (req, res) => {
+      if (req.headers.authorization !== "Bearer svc-token") {
+        res.status(401).json({ error: "fleet service credential required" });
+        return false;
+      }
+      return true;
+    },
+    sandboxOff: (res) => res.status(503).json({ error: { code: "SANDBOX_PLANE_DISABLED" } }),
+    sandboxErr: (res, e) => res.status(e?.statusCode ?? 500).json({ error: { code: e?.code ?? "SANDBOX_ERROR", message: String(e?.message ?? e) } }),
+  });
+
+  const app = express();
+  app.use(express.json({ limit: "4mb" }));
+  app.all("/api/fleet/v1/sandboxes/:id/entry", handler);
+  app.all("/api/fleet/v1/sandboxes/:id/entry/*", handler);
+  const srv = http.createServer(app);
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const body = {
+      jsonrpc: "2.0", id: "t1", method: "message/send",
+      params: { context_id: "probe-1", message: { role: "user", parts: [{ kind: "text", text: "pong" }] } },
+    };
+    const t0 = Date.now();
+    const res = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-1/entry/turn`, {
+      method: "POST",
+      headers: { authorization: "Bearer svc-token", "x-sandbox-authorization": "runner-grant-1", "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const out = await res.json();
+    const elapsed = Date.now() - t0;
+    assert.equal(res.status, 200);
+    assert.equal(out.ok, true);
+    assert.ok(elapsed < 5000, `entry POST 不应卡进 30s 超时（实测 ${elapsed}ms）`);
+    assert.equal(seen.method, "POST");
+    assert.equal(seen.url, "/turn");
+    assert.equal(seen.authorization, "runner-grant-1", "x-sandbox-authorization 改写成 authorization，观察面凭证不透传");
+    assert.deepEqual(JSON.parse(seen.body), body, "JSON body 必须原样到达 runner");
+
+    // GET 经入口仍通（无 body 的路径不受影响），且不带 runner 凭证
+    const g = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-1/entry/health`, { headers: { authorization: "Bearer svc-token" } });
+    assert.equal(g.status, 200);
+    assert.equal(seen.method, "GET");
+    assert.equal(seen.url, "/health");
+    assert.equal(seen.authorization, null, "没有 x-sandbox-authorization 时不得带 runner 凭证");
+
+    // 观察面凭证缺失 → 401，不打上游
+    const before = seen;
+    const deny = await fetch(`${base}/api/fleet/v1/sandboxes/sbx-1/entry/health`);
+    assert.equal(deny.status, 401);
+    assert.equal(seen, before, "401 的请求不得触达上游");
+  } finally {
+    srv.close();
+    upstream.close();
+  }
+});
