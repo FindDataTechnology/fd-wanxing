@@ -124,6 +124,19 @@ async function httpJson(url, { method = "GET", headers = {}, body = null, timeou
   }
 }
 
+// 只对幂等 GET 做重试：观察面在 PG 慢查询/维护回合会偶发连接重置或 5xx（2027-01-01 实测
+// 回合后 GET events 一次 status=0，但事件已持久化 seq=4/5）。写操作（/bind /turn /unbind /
+// DELETE）绝不自动重试，避免重复投递或重复释放。
+async function httpGetJsonRetry(url, opts = {}, { attempts = 4, delayMs = 1500 } = {}) {
+  let out;
+  for (let i = 0; i < attempts; i += 1) {
+    out = await httpJson(url, { ...opts, method: "GET" });
+    if (out.status >= 200 && out.status < 300 && out.json) return out;
+    if (i < attempts - 1) await sleep(delayMs);
+  }
+  return out;
+}
+
 // 会话授信 grant 的格式与签发方（paas session-plane 调度层）一致：
 // `facetg1.<b64url {sid, exp}>.<hmac-sha256(base64url)>`，HMAC key = model-egress-creds.grant_key。
 // 探针在这里当「调度层的最小替身」：只为本会话签一张 1 小时授信，用来过 model-egress 的验签。
@@ -347,10 +360,10 @@ async function scenarioA3() {
     //    x-sandbox-authorization 是调用方 grant。
     //    回合前先记基线（seq 最大值 / egress ts 最大值）：回合证据只认「回合开始后新出现的」，
     //    否则热池里 11 小时的 poll 流量与生命周期事件会冒充回合证据。
-    const evBefore = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
+    const evBefore = await httpGetJsonRetry(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
     const seqBefore = (Array.isArray(evBefore.json?.events) ? evBefore.json.events : [])
       .reduce((m, e) => Math.max(m, Number(e?.seq) || 0), 0);
-    const egBefore = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/egress?limit=500`, { headers: authHeaders });
+    const egBefore = await httpGetJsonRetry(`${base}/api/fleet/v1/sandboxes/${leaseId}/egress?limit=500`, { headers: authHeaders });
     const egressMaxTsBefore = (Array.isArray(egBefore.json?.egress) ? egBefore.json.egress : [])
       .reduce((m, r) => Math.max(m, Number(r?.ts) || 0), 0);
     report.facts.turn_baseline = { seq_before: seqBefore, egress_max_ts_before: egressMaxTsBefore, turn_started_at: Date.now() };
@@ -366,7 +379,7 @@ async function scenarioA3() {
     report.add("turn-delivered", turnOk, `status=${turn.status} err=${turnErr ? JSON.stringify(turnErr).slice(0, 200) : "(none)"} text=${JSON.stringify(turnText.slice(0, 80))} body=${(turn.text || "").slice(0, 160)}`);
 
     // 6) events：按沙箱 id 回查 events，回合开始后新出现的事件里要有「回合级」事件（非生命周期）的 seq
-    const ev = await httpJson(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
+    const ev = await httpGetJsonRetry(`${base}/api/fleet/v1/sandboxes/${leaseId}/events?limit=500`, { headers: authHeaders });
     const events = Array.isArray(ev.json?.events) ? ev.json.events : [];
     const newEvents = events.filter((e) => Number(e?.seq) > seqBefore);
     const turnEvents = newEvents.filter((e) => !LIFECYCLE_EVENT.test(String(e?.kind ?? "")));

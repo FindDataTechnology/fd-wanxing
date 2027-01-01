@@ -277,3 +277,10 @@ A3 早期版本 10/11 通过、`turn-delivered` 失败（504 HARNESS_TIMEOUT）�
   }
 }
 ```
+
+## 集群读者全绿实录（链探针 4.1，2027-01-01）
+
+- 部署（fd-infra-deploy main）：`all-services/prod/fd-wanxing-sandbox-turn-probe*.yaml` 6 文件；CronJob `fd-prod/fd-wanxing-sandbox-turn-probe` 每日 09:30 CST 顺序跑 A3→A4，镜像 `ccr.ccs.tencentyun.com/finddata/zhiyantai-platform:sha-4234364`，initContainer 从 `infra-telemetry:sha-1b0bb94` 取 kubectl，三片 ConfigMap 内联 esbuild bundle + SQL；`run-probe.sh` 任一场景非 0 即整轮 exit 1，全绿打印 `M2_ALL_PASS`。
+- 手工 Job `fd-wstp-manual-1340`（cheap-6）**Complete 1/1，20s**：A3 **11/11 PASS**（session `probe-sbt-mycjyu4n`、lease `01MB7VDYCS041820008D5FDA17`、warm 池 pod `sbx-008d5fda17`@cheap-7，`turn` 200 `pong` 9924ms，events=5、seq_before=3、新增 `turn_started,turn_ended`，egress 2 行 allow `model-egress.fd-prod.svc.cluster.local,api.anthropic.com`，`/proc/version=Linux 4.19.0-gvisor`，沙箱 env 26 项无模型 key）；A4 **5/5 PASS**（enabled=false，claim/turn 均 503 `SANDBOX_PLANE_DISABLED`，不产生租约）；日志结尾 `M2_ALL_PASS`。
+- 首轮失败与修复：`fd-wstp-manual-1300` 唯一红项 `turn-delivered` 504 HARNESS_TIMEOUT，根因 sub2api OpenRouter 免费模型当日额度耗尽（accounts 14/15 `free-models-per-day-high-balance`，1000/day，reset 2027-01-02 00:00 UTC）；`fd-wstp-manual-1325` 回合已 200 `pong`，但回合后 `GET events` 偶发 status=0 假红（回查 PG 事件 seq 4/5 已持久化）；因此给只读 GET 加幂等重试 `httpGetJsonRetry`（4 次×1.5s，写操作不重试），重建 bundle 并重新 apply；`fd-wstp-manual-1340` 全绿。验证期间临时把账号 14 的 `deepseek-v4.1-flash` 映射切到付费同名模型，通过后立即还原为 `nvidia/nemotron-3.5-lightning:free`，未保留任何收费映射。
+- 复跑单测：`node --test --test-concurrency=1 scripts/test-sandbox-plane.mjs` 16/16；`node scripts/test-session-plane.mjs` 23/23。
