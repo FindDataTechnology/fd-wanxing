@@ -1,0 +1,828 @@
+{
+ "fetched_at": "2027-01-01T13:01:02+08:00",
+ "agents": [
+  {
+   "slug": "packs-ut_bjmuw5kxad83kimpmlg-reception",
+   "name": "寻数分身",
+   "description": "想了解寻数（FindData）？和这个接待角色聊：企业是谁、项目在做什么、产品有什么能力。回答出自随版本冻结的策展语料，答不了的如实说。",
+   "version": "6",
+   "tags": [
+    "分身",
+    "企业接待",
+    "寻数"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "facade": true,
+   "facade_stance": "hosted",
+   "chatable": true,
+   "category": "company",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-xfyxvzonqfelnfigm0djvw-lex-console-copilot",
+   "name": "识律控制台伴随助手",
+   "description": "识律控制台副驾：导览、配额账单解读、凭据指引、经确认的页面导航。",
+   "version": "2",
+   "tags": [
+    "lex",
+    "copilot",
+    "finddata"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "legal",
+   "featured": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-zfmcsx8kw1dwroyqgp6qra-reception",
+   "name": "陈思诗的分身",
+   "description": "FindData AI 数据产品与平台工程师陈思诗的数智分身，介绍壹座、谦面、萬星三大产品与“先查证再写结论”的工作方法。",
+   "version": "1",
+   "tags": [
+    "分身",
+    "数智分身",
+    "陈思诗"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "facade": true,
+   "facade_stance": "hosted",
+   "chatable": true,
+   "category": "company",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-_fn7pti9th5jmg3ynqut0w-pack-wire-strategy-lab",
+   "name": "策略工坊助手",
+   "description": "把一句话策略想法收敛成可执行方案：确认数据覆盖、权重语义与回测口径，产出策略定义/回测解读/风控参数；数字标注来源与期数，回测不预示未来。",
+   "version": "7",
+   "tags": [
+    "柏讯",
+    "量化",
+    "策略",
+    "回测",
+    "wire"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-quant": [
+     "compute_sma",
+     "summarize_concentration",
+     "summarize_return"
+    ],
+    "wire-build-mcp": [
+     "wire_artifact_dashboard_create",
+     "wire_artifact_doc_create",
+     "wire_artifact_publish",
+     "wire_artifact_update",
+     "wire_dataset_schema"
+    ],
+    "fd-paper-trading": [
+     "create_strategy",
+     "get_bars",
+     "get_strategy",
+     "get_strategy_run",
+     "list_positions",
+     "list_strategy_templates",
+     "run_backtest",
+     "search_instruments",
+     "start_strategy"
+    ]
+   },
+   "chatable": true,
+   "category": "wire",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-_vcfzzuxpgkirsj5pozigg-builder",
+   "name": "分身工坊",
+   "description": "想拥有自己的 AI 分身？和工坊聊几句：它采访你、整理语料、生成可直接发布的 manifest 和发布指引。",
+   "version": "6",
+   "tags": [
+    "分身",
+    "创作工具",
+    "引导"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "facade": true,
+   "facade_stance": "hosted",
+   "chatable": true,
+   "category": "company",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-bnmxrv4mdswfswp5aipjww-mentor",
+   "name": "数智分身导师",
+   "description": "想拥有自己的 AI 分身？和导师聊几轮：它采访你、整理语料、生成可直接发布的 manifest 和发布指引。",
+   "version": "1",
+   "tags": [
+    "分身",
+    "数智分身",
+    "引导"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "facade": true,
+   "facade_stance": "hosted",
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-constellation",
+   "name": "萬星专家",
+   "description": "萬星产品线：人与人经由各自的智能体相连，自主采集信息、深度协作；FindDataRouter 是第一颗星。",
+   "version": "2",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "featured": true,
+   "turns7d": 7,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-facet",
+   "name": "谦面专家",
+   "description": "谦面产品线：千人千面，人人搭建自己的文本与数据 AI 工作流，从 DAAS 平台起步。",
+   "version": "2",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 134,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-guide",
+   "name": "产品向导",
+   "description": "公司前台。介绍 FindData 全貌、跨产品线关系与使命；法律、数据、工作流、智能体互联、平台部署等话题负责分诊到对应产品线专家。",
+   "version": "3",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "market-public": [
+     "list_concepts",
+     "list_entities",
+     "data_stats"
+    ]
+   },
+   "chatable": true,
+   "category": "guide",
+   "featured": true,
+   "turns7d": 454,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-juchuang",
+   "name": "剧创专家",
+   "description": "识律家族·剧创：结构化剧本与分镜",
+   "version": "6",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-lex",
+   "name": "识律专家",
+   "description": "识律产品线：让法律被读懂。LawBench 合同智能、微调法律模型、法律语料库。",
+   "version": "2",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "featured": true,
+   "turns7d": 26,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-shilun",
+   "name": "实论专家",
+   "description": "识律家族·实论：论文检索与严肃写作",
+   "version": "6",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-wire",
+   "name": "柏讯专家",
+   "description": "柏讯产品线：让 AI 替你读世界。开放数据本体、MCP 数据服务与背后的爬虫平台。",
+   "version": "2",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "market-public": [
+     "list_concepts",
+     "list_entities",
+     "resolve_entity",
+     "get_entity",
+     "semantic_search_entities",
+     "read",
+     "read_series",
+     "data_stats",
+     "restaurant_universe",
+     "restaurant_series",
+     "flower_universe",
+     "flower_price_series",
+     "hotel_universe",
+     "hotel_series"
+    ]
+   },
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-yizuo",
+   "name": "壹座专家",
+   "description": "壹座产品线：智能体团队执行平台。组合、管理、迭代并分享你自己的智能体团队；开源（MIT），覆盖网页、小程序与桌面端，支持私有化部署。",
+   "version": "1",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 47,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-zhengxin",
+   "name": "政心专家",
+   "description": "识律家族·政心：政治思想理解工具",
+   "version": "6",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-zhesi",
+   "name": "哲思专家",
+   "description": "识律家族·哲思：世界观工坊",
+   "version": "6",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "guide",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-ddleuicn2qz4hh5x1x0gsg-product-advisor",
+   "name": "产品顾问",
+   "description": "判断寻数的哪条产品线能解决你的问题，以及怎么接入。",
+   "version": "8",
+   "tags": [
+    "customer",
+    "consulting"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [
+    {
+     "id": "product-fit",
+     "name": "产品适配",
+     "tags": [],
+     "examples": null,
+     "security": null,
+     "description": "根据业务问题推荐产品线",
+     "input_modes": null,
+     "output_modes": null
+    },
+    {
+     "id": "onboarding",
+     "name": "接入咨询",
+     "tags": [],
+     "examples": null,
+     "security": null,
+     "description": "说明接入需要准备什么",
+     "input_modes": null,
+     "output_modes": null
+    }
+   ],
+   "chatable": true,
+   "category": "consulting",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-ddleuicn2qz4hh5x1x0gsg-project-assessor",
+   "name": "项目评估师",
+   "description": "判断一个数据或 AI 项目值不值得做、该怎么做。",
+   "version": "8",
+   "tags": [
+    "customer",
+    "consulting"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [
+    {
+     "id": "project-assess",
+     "name": "项目评估",
+     "tags": [],
+     "examples": null,
+     "security": null,
+     "description": "按五维框架评估可行性与成本",
+     "input_modes": null,
+     "output_modes": null
+    },
+    {
+     "id": "first-step",
+     "name": "第一步建议",
+     "tags": [],
+     "examples": null,
+     "security": null,
+     "description": "给出最小验证方案",
+     "input_modes": null,
+     "output_modes": null
+    }
+   ],
+   "chatable": true,
+   "category": "consulting",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-emdgueipicw-rzhkuilslg-acp-report",
+   "name": "ACP 报告员",
+   "description": "ACP 报告员：非 public ACP 验证岗，回答以「sh4-acp 报告：」开头。",
+   "version": "3",
+   "tags": [],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-egayyoazvtf0fwllvagaqa-pack-wire-macro-analyst",
+   "name": "宏观经济研究员",
+   "description": "柏讯 · 投研三镜头 · 三员投研团队：宏观分析（环境）、估值分析（价值）、投委会多空质询（博弈）三个独立镜头审读同一问题。集群任务下扇出聚合；单聊可切换任一角色。舆情/风控等更多角色可入动态集群叠加。",
+   "version": "2",
+   "tags": [
+    "柏讯",
+    "投研",
+    "集群",
+    "cluster"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-daas-mcp": [
+     "daas_get_indicator",
+     "daas_run_indicator"
+    ],
+    "fd-cn-report": [
+     "get_ministry_stat",
+     "get_nbs_stat",
+     "list_ministries"
+    ],
+    "fd-open-data-mcp": [
+     "ai_search",
+     "data_stats",
+     "get_entity",
+     "list_concepts",
+     "read",
+     "read_series"
+    ],
+    "fd-find-data-business-mcp": [
+     "city_read",
+     "city_search_variables",
+     "gta_read",
+     "gta_search_variables",
+     "registry_coverage",
+     "wb_read",
+     "wb_search_indicators",
+     "yearbook_read",
+     "yearbook_search_indicators"
+    ]
+   },
+   "chatable": true,
+   "category": "research",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z",
+   "cluster": {
+    "id": "egaYyOaZVTf0FWlLvaGAQA",
+    "name": "投研三镜头",
+    "role": "default",
+    "members": 3,
+    "slug": "egayyoazvtf0fwllvagaqa",
+    "url": "https://wanxing.finddatatech.cloud/api/wanxing/v1/a2a/cluster/egayyoazvtf0fwllvagaqa"
+   }
+  },
+  {
+   "slug": "packs-egayyoazvtf0fwllvagaqa-pack-wire-valuation-analyst",
+   "name": "股票估值分析师",
+   "description": "柏讯 · 投研三镜头 · 三员投研团队：宏观分析（环境）、估值分析（价值）、投委会多空质询（博弈）三个独立镜头审读同一问题。集群任务下扇出聚合；单聊可切换任一角色。舆情/风控等更多角色可入动态集群叠加。",
+   "version": "2",
+   "tags": [
+    "柏讯",
+    "投研",
+    "集群",
+    "cluster",
+    "security-pending"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-daas-mcp": [
+     "daas_get_indicator",
+     "daas_list_indicators",
+     "daas_list_sources",
+     "daas_run_indicator",
+     "daas_search_entities"
+    ],
+    "fd-cn-report": [
+     "extract_indicators",
+     "get_bse_company",
+     "get_company",
+     "get_filing",
+     "get_financial_statements",
+     "get_financials",
+     "get_indicator",
+     "get_sse_company",
+     "get_szse_company",
+     "list_filings",
+     "list_indicators",
+     "list_report_types",
+     "search_reports"
+    ],
+    "fd-open-data-mcp": [
+     "data_stats",
+     "get_entity",
+     "resolve_entity"
+    ],
+    "fd-find-data-business-mcp": [
+     "gta_read",
+     "gta_search_variables",
+     "ia35_company_search",
+     "registry_coverage"
+    ]
+   },
+   "chatable": true,
+   "category": "research",
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z",
+   "cluster": {
+    "id": "egaYyOaZVTf0FWlLvaGAQA",
+    "name": "投研三镜头",
+    "role": "default",
+    "members": 3,
+    "slug": "egayyoazvtf0fwllvagaqa",
+    "url": "https://wanxing.finddatatech.cloud/api/wanxing/v1/a2a/cluster/egayyoazvtf0fwllvagaqa"
+   }
+  },
+  {
+   "slug": "packs-ev5e51eth7e5mcvydrl9rg-market-flash-briefer",
+   "name": "市场快讯速览员",
+   "description": "发来一段财经新闻/公告/评论，收回一页固定版式速览：三行结论、五个要点、一处存疑。",
+   "version": "1",
+   "tags": [
+    "market",
+    "briefing",
+    "速览"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-i262i0tuwtf9wslex12cow-mission-planner",
+   "name": "萬星 Planner",
+   "description": "萬星 Planner · Mission Planner · M2 任务拆解执行体：消费任务定义面的派发契约——一句话目标 → 拆解计划（search_agents 实查步骤 agent）→ 按状态机串行驱动步骤 → 终态报告与通知。节奏自巡检驱动多回合推进。",
+   "version": "4",
+   "tags": [
+    "萬星",
+    "planner",
+    "任务",
+    "M2"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "category": "planning",
+   "turns7d": 13,
+   "status": "serving",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-nol2xkatzp2kierrc_gtka-pack-wire-adaptive-rotation-analyst",
+   "name": "柏讯 · 自适应轮动助手",
+   "description": "把市场状态、行业强弱与组内个股收敛成可执行权重向量：regime 判定 → 组 IR 排序 → 组内残差动量 → 风险预算 → TargetWeights 实例；信号不可得如实声明、参数重标留痕。",
+   "version": "10",
+   "tags": [
+    "柏讯",
+    "轮动",
+    "策略",
+    "wire"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-quant": [
+     "check_observation_sufficiency",
+     "check_series_as_of_bounds",
+     "compute_factor_exposure",
+     "compute_grouped_returns",
+     "compute_information_coefficient",
+     "compute_sma",
+     "detect_regime_slow",
+     "detect_shock_fast",
+     "document_regime_defaults",
+     "rank_factor_scores",
+     "split_walk_forward_windows",
+     "summarize_concentration",
+     "summarize_drawdown",
+     "summarize_information_ratio",
+     "summarize_return",
+     "summarize_turnover",
+     "summarize_volatility",
+     "validate_no_lookahead"
+    ],
+    "fd-daas-mcp": [
+     "alerts_get_series_latest",
+     "daas_get_indicator",
+     "daas_list_indicators"
+    ],
+    "fd-cn-report": [
+     "list_report_types"
+    ],
+    "wire-build-mcp": [
+     "wire_artifact_dashboard_create",
+     "wire_artifact_doc_create",
+     "wire_artifact_publish",
+     "wire_artifact_update",
+     "wire_dataset_schema"
+    ],
+    "fd-paper-trading": [
+     "create_strategy",
+     "get_bars",
+     "list_positions",
+     "run_backtest",
+     "search_instruments",
+     "start_strategy"
+    ]
+   },
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-qnhd7b3j1-hkddkzzq_fuq-doc-report-writer",
+   "name": "文档工坊 · 报告撰写",
+   "description": "文档工坊 · Office 文档生成与编辑：商务报告（docx）、数据工作簿（xlsx）、汇报演示（pptx）三场景成稿，配验证过的封面配方、中式设计系统与生成后质检 postcheck；支持编辑用户上传的原件（fetch_document_file 取原件）。回合内免费。",
+   "version": "2",
+   "tags": [
+    "官方功能集",
+    "文档",
+    "Office",
+    "报告",
+    "security-pending"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-thd65-7sfbt_z0kftvhgiw-brief-writer",
+   "name": "简报写手",
+   "description": "外部好货 · 简报快写：外作者贡献的可部署 pack，几句话输入快速成稿一份结构化简报。",
+   "version": "1",
+   "tags": [
+    "文档",
+    "security-pending"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-wqpd5rpcfl3qihg6oldamg-pack-wire-decision-review-analyst-d1da519d4",
+   "name": "柏讯 · 决策复盘助手",
+   "description": "以决策账本为准复盘：到期结算 alpha、点内检索、持仓体检与反思提炼；不改写历史、样本不足明说不足、不下无据结论。",
+   "version": "7",
+   "tags": [
+    "柏讯",
+    "复盘",
+    "决策",
+    "wire"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-quant": [
+     "record_decision",
+     "retrieve_decisions",
+     "settle_decision",
+     "summarize_concentration",
+     "summarize_drawdown",
+     "summarize_pack_performance",
+     "summarize_return",
+     "summarize_volatility"
+    ],
+    "fd-daas-mcp": [
+     "daas_get_indicator",
+     "daas_list_indicators",
+     "daas_run_indicator",
+     "daas_search_entities"
+    ],
+    "fd-cn-report": [
+     "get_company",
+     "list_indicators"
+    ],
+    "wire-build-mcp": [
+     "wire_artifact_dashboard_create",
+     "wire_artifact_doc_create",
+     "wire_artifact_publish",
+     "wire_artifact_update",
+     "wire_dataset_schema"
+    ],
+    "fd-paper-trading": [
+     "get_account",
+     "get_bars",
+     "get_strategy_run",
+     "list_accounts",
+     "list_orders",
+     "list_positions",
+     "list_strategy_runs"
+    ]
+   },
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  },
+  {
+   "slug": "packs-wqpd5rpcfl3qihg6oldamg-pack-wire-decision-review-analyst",
+   "name": "柏讯 · 决策复盘助手",
+   "description": "以决策账本为准复盘：到期结算 alpha、点内检索、持仓体检与反思提炼；不改写历史、样本不足明说不足、不下无据结论。",
+   "version": "16",
+   "tags": [
+    "柏讯",
+    "复盘",
+    "决策",
+    "wire"
+   ],
+   "capabilities": {
+    "streaming": true
+   },
+   "skills": [],
+   "toolFace": {
+    "fd-quant": [
+     "record_decision",
+     "retrieve_decisions",
+     "settle_decision",
+     "settle_portfolio",
+     "summarize_concentration",
+     "summarize_drawdown",
+     "summarize_pack_performance",
+     "summarize_return",
+     "summarize_volatility"
+    ],
+    "fd-daas-mcp": [
+     "alerts_get_series_latest",
+     "alerts_list_series",
+     "daas_get_indicator",
+     "daas_list_indicators",
+     "daas_list_source_tables",
+     "daas_run_indicator"
+    ],
+    "fd-cn-report": [
+     "get_company",
+     "list_indicators"
+    ],
+    "wire-build-mcp": [
+     "wire_artifact_publish",
+     "wire_artifact_update",
+     "wire_dataset_schema"
+    ],
+    "fd-paper-trading": [
+     "get_account",
+     "get_bars",
+     "get_strategy_run",
+     "list_accounts",
+     "list_orders",
+     "list_positions",
+     "list_strategy_runs"
+    ]
+   },
+   "chatable": true,
+   "turns7d": 0,
+   "status": "idle",
+   "status_as_of": "2027-01-01T05:00:33.910Z"
+  }
+ ]
+}

@@ -37,6 +37,25 @@ const execute = args.includes('--execute');
 const PUBLIC_API = (process.env.WANXING_PUBLIC_API || 'https://wanxing.finddatatech.cloud').replace(/\/$/, '');
 const PACKS_DIR = process.env.FACET_PACKS_DIR || path.join(os.homedir(), '.facet', 'packs');
 const PACK_MATCH = process.env.REHEARSAL_PACK_MATCH || 'pack-wire';
+const PACK_ID = process.env.REHEARSAL_PACK_ID || '';
+const RECEIPTS_DIR = process.env.REHEARSAL_RECEIPTS_DIR || 'docs/audit/rehearsal-install-receipts';
+
+/** 本地是否真有这个 pack：收据 packId 对齐 + written 路径全部存在（不看收据里的 ok 字段） */
+function localInstall(packId) {
+  if (!fs.existsSync(RECEIPTS_DIR)) return { installed: false, reason: `无收据目录 ${RECEIPTS_DIR}` };
+  const files = fs.readdirSync(RECEIPTS_DIR).filter((f) => f.endsWith('.json'));
+  for (const f of files) {
+    let doc;
+    try { doc = JSON.parse(fs.readFileSync(path.join(RECEIPTS_DIR, f), 'utf8')); } catch { continue; }
+    if (packId && String(doc.packId) !== packId) continue;
+    const written = Array.isArray(doc.written) ? doc.written : [];
+    const missing = written.filter((w) => !fs.existsSync(w));
+    if (written.length && missing.length === 0) {
+      return { installed: true, receipt: f, packId: doc.packId, version: doc.version, written };
+    }
+  }
+  return { installed: false, reason: '没有 packId 对齐且 written 路径完整存在的安装收据' };
+}
 
 function emit(obj) {
   process.stdout.write(JSON.stringify(obj, null, 1) + '\n');
@@ -69,8 +88,11 @@ async function A1() {
   const agents = await cloudAgents();
   const local = localPacks();
   const cloudPacks = [...new Set(agents.map((a) => packIdFromSlug(a.slug)).filter(Boolean))];
-  const matchedLocal = local.filter((p) => p.includes(PACK_MATCH));
-  const cloudTargets = agents.filter((a) => String(a.slug).includes(PACK_MATCH));
+  const inst = localInstall(PACK_ID);
+  const matchedLocal = inst.installed ? [inst.packId] : local.filter((p) => p.includes(PACK_MATCH));
+  const cloudTargets = PACK_ID
+    ? agents.filter((a) => String(a.slug).toLowerCase().startsWith(`packs-${PACK_ID.toLowerCase()}-`))
+    : agents.filter((a) => String(a.slug).includes(PACK_MATCH));
   const ok = matchedLocal.length > 0 && cloudTargets.length > 0;
   return report('A1', ok ? 'pass' : 'fail', {
     packs_dir: PACKS_DIR,
@@ -78,17 +100,22 @@ async function A1() {
     local_matched: matchedLocal,
     cloud_agents_matched: cloudTargets.length,
     cloud_pack_ids: cloudPacks.length,
-  }, ok ? {} : {
+  }, ok ? { pack_id: PACK_ID, local_install: inst } : {
     remediation: [
-      `本地在册 pack 里没有匹配 "${PACK_MATCH}" 的项，云端同 pack 也无法对应`,
-      '先 facet install 目标 pack（或用 pack 目录直挂），让两端出现同一个 pack，A1 才可能绿',
+      inst.installed
+        ? `本地已装 ${inst.packId} v${inst.version}，但云端目录没有 packs-${String(PACK_ID).toLowerCase()}-* 的实例：需要在万星把该 pack 部署一次`
+        : '本地没有该 pack 的有效安装收据：先 facet install <packId> --base https://facet.finddatatech.cloud --project <dir>',
+      '云端目录 slug 会把 pack id 小写化，因此必须用规范 packId 比对，不能靠名称匹配',
     ],
+    local_install: inst,
   });
 }
 
 async function A2() {
   const agents = await cloudAgents();
-  const targets = agents.filter((a) => String(a.slug).includes(PACK_MATCH));
+  const targets = PACK_ID
+    ? agents.filter((a) => String(a.slug).toLowerCase().startsWith(`packs-${PACK_ID.toLowerCase()}-`))
+    : agents.filter((a) => String(a.slug).includes(PACK_MATCH));
   const summary = targets.map((a) => ({ slug: a.slug, name: a.name, status: a.status, turns7d: a.turns7d }));
   const ok = summary.length > 0 && summary.every((t) => Boolean(t.status));
   return report('A2', ok ? 'pass' : 'fail', { matched: summary.length, agents: summary });

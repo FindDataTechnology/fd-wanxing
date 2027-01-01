@@ -1,0 +1,55 @@
+{
+ "ok": true,
+ "packId": "0tTprnlfj0d13u9QNgnKOA",
+ "name": "ERP 账本内核能力包",
+ "version": 10,
+ "target": "claude-code",
+ "scope": "项目级",
+ "written": [
+  "/Users/chengsishi/rehearsal/erp-ledger/.claude/skills/erp-ledger-discipline/SKILL.md"
+ ],
+ "skippedKinds": [],
+ "mcp": [
+  {
+   "registryName": "fd-erp-ledger-mcp",
+   "status": "needs-key",
+   "endpoint": "https://mcp.finddatatech.cloud/fd-erp-ledger-mcp/mcp",
+   "requiredGroup": null
+  }
+ ],
+ "coreMcp": {
+  "ok": true,
+  "supported": true,
+  "target": "claude-code",
+  "entryName": "facet-core",
+  "transport": "stdio",
+  "mode": "mcp-stdio",
+  "file": "/Users/chengsishi/rehearsal/erp-ledger/.mcp.json",
+  "scope": "project",
+  "command": "/opt/homebrew/Cellar/node/26.13.0_2/bin/node",
+  "args": [
+   "/Users/chengsishi/.facet/runtime/releases/cacb693b39c7e594ae0eb2c933ff5ba637677714/facet/cli/facet.js",
+   "core",
+   "mcp"
+  ],
+  "envFile": "/Users/chengsishi/.facet/core-env.json",
+  "envKeys": [
+   "FACET_HOME",
+   "FACET_PACKS_DIR",
+   "FACET_PROFILES_DIR",
+   "FACET_WORK_STORE_URL",
+   "FACET_WORK_SPACE",
+   "FACET_PG_URI",
+   "PLATFORM_DATA_DIR",
+   "PLATFORM_PG_URI",
+   "TIDE_PG_URI",
+   "TIDE_PG_HOST",
+   "TIDE_PG_PORT",
+   "TIDE_PG_USER",
+   "TIDE_PG_DATABASE"
+  ],
+  "mcpEnvKeys": [
+   "FACET_CORE_ENV_FILE"
+  ]
+ }
+}
