@@ -1,0 +1,55 @@
+flow_template: tide-env-gated
+review_verify: combined
+stories: [us-wx-local-cloud-migration]
+tasks:
+  - id: "1.1"
+    kind: implement
+    harness: claude
+    change: wanxing-migration-rehearsal
+    files:
+      - scripts/probe-wanxing-migration-rehearsal.mjs
+      - openspec/changes/wanxing-migration-rehearsal/acceptance.yaml
+    acceptance:
+      - id: probe-declared
+        kind: command-succeeds
+        command: node --check scripts/probe-wanxing-migration-rehearsal.mjs
+    cls: codeable
+
+  - id: "2.1"
+    kind: implement
+    harness: claude
+    change: wanxing-migration-rehearsal
+    needs: ["1.1"]
+    files: []
+    acceptance:
+      - id: same-pack-both-ends
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A1
+    cls: env-gated
+
+  - id: "3.1"
+    kind: verify
+    harness: claude
+    change: wanxing-migration-rehearsal
+    needs: ["2.1"]
+    files: []
+    acceptance:
+      - id: cloud-side-in-service
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A2
+    cls: env-gated
+
+  - id: "4.1"
+    kind: verify
+    harness: claude
+    change: wanxing-migration-rehearsal
+    needs: ["3.1"]
+    files: []
+    acceptance:
+      - id: local-real-turn
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A3 --execute
+      - id: cloud-real-turn
+        kind: command-succeeds
+        command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A4 --execute
+    cls: env-gated

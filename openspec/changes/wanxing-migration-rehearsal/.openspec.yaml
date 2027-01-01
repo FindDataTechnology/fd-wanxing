@@ -1,0 +1,4 @@
+schema: spec-driven
+skip_specs: true
+created: '2027-01-01'
+x-note: 本 change 只加探针与证据包，不改任何能力规格（内部证据治理），故跳过 specs delta。

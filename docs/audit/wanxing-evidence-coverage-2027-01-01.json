@@ -1,0 +1,1082 @@
+{
+ "summary": {
+  "generated_at": "2027-01-01T12:50:14",
+  "blueprint": "docs/audit/sources/wanxing-blueprint-v43.yaml",
+  "ttl_days": 7,
+  "stories": 66,
+  "declared_dist": {
+   "ready": 66
+  },
+  "computed_dist": {
+   "dangling": 65,
+   "no_change": 1
+  },
+  "probe_bound_stories": 0,
+  "verified_stories": 0,
+  "dangling_change_refs": 66,
+  "chain_probes": {
+   "fd-wanxing": {
+    "probe": "fd-wanxing/scripts/probe-serving-chain.py",
+    "state": "electrified",
+    "schedule": "40 9 * * *"
+   }
+  }
+ },
+ "stories": [
+  {
+   "id": "us-wx-run-any-ai-workload",
+   "title": "任何 AI 能力一次声明即上线运行",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 2,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra",
+    "verify-backfill-wanxing"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-one-plane",
+   "title": "一个平面看清并管住所有线上运行",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-lease-fair",
+   "title": "租约与配额：单租户不饿死别人，故障租约可回收",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-managed-infra",
+   "title": "纳管其他 AI 原生基础设施（契约接入，不夺产权）",
+   "declared": "ready",
+   "criteria": 3,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-deliverable",
+   "title": "公有云、私有化、多机同形交付",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-catalog-browse",
+   "title": "目录里查得到服务，含定价与调用方式",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-catalog-browse-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-metering-console",
+   "title": "控制台按角色展示用量与结算",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-metering-console-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-deploy-serve",
+   "title": "服务部署一次即驻留，凭据即门面",
+   "declared": "ready",
+   "criteria": 1,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-deploy-serve-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-playground-before-buy",
+   "title": "目录里直接试调一次再决定买不买",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-playground-before-buy-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-retire-service",
+   "title": "服务下架有确定的退役路径",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-retire-service-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-call-trace",
+   "title": "每次调用可回查轨迹（谁、何时、花多少）",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-call-trace-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-listing-review",
+   "title": "服务上架有审核闸，未过审不进目录",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-listing-review-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-version-pin",
+   "title": "服务版本可锁定，调用方不被静默升级",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-version-pin-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-sla-readout",
+   "title": "每个服务的可用性读数公开可查",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-sla-readout-evidence"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-billing-dispute",
+   "title": "用量争议可回查原始调用记录",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-admission-budget",
+   "title": "预算与准入：谁能被调、花多少有硬护栏",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-budget-alerts",
+   "title": "租户级花费预算与预算告警：跨 workload 管住总花费，越过阈值提前告警",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-scope",
+   "title": "调用方凭据作用域权限：只放行约定的方法与路径前缀",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-managed-infra-ops",
+   "title": "被管基础设施的容量/用量读数与控制台登记探测",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-webhooks",
+   "title": "告警通知 Webhook 与投递留痕",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-runtime-audit",
+   "title": "全局运行审计读面",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-managed-infra-remove",
+   "title": "被管基础设施移除纳管",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-quota-console",
+   "title": "租户配额控制台管理",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-runtime-health-alerts",
+   "title": "运行质量告警 Webhook 事件（健康退化与 SLA 违约）",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-quota-reset",
+   "title": "租户配额恢复默认",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-audit",
+   "title": "租户级配置审计读面",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-version-activate",
+   "title": "工作负载版本显式激活与回滚",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-silences",
+   "title": "告警静默（维护窗口）",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-managed-infra-sla-cost",
+   "title": "被管基础设施 SLA / 成本读数",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-delivery-retry",
+   "title": "告警投递重试、死信与手动重放",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-canary-rollout",
+   "title": "工作负载灰度发布与自动回滚",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-managed-infra-thresholds",
+   "title": "被管基础设施 SLA / 成本阈值告警",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-rollout-auto-promote",
+   "title": "灰度发布到期自动晋级",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-lifecycle",
+   "title": "调用方凭据有效期与按 key 限速",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-dead-letter-batch-replay",
+   "title": "告警死信按 Webhook 批量重放",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-workload-protection-limits",
+   "title": "工作负载容量上限护栏",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-rotation",
+   "title": "调用方凭据无感轮换",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-webhook-edit-rotate",
+   "title": "告警 Webhook 编辑、启停与密钥轮换",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-workload-maintenance-window",
+   "title": "工作负载维护窗口",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-rotation-grace",
+   "title": "调用方凭据轮换宽限期",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-webhook-retry-policy",
+   "title": "告警 Webhook 单条重试策略",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-rollout-weight-adjust",
+   "title": "灰度权重在线调整",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-webhook-workload-filter",
+   "title": "告警 Webhook 工作负载过滤",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-maintenance-alert-silence",
+   "title": "维护窗口内告警自动静默",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-sla-target-adjust",
+   "title": "SLA 目标在线调整",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-lease-admin-reclaim",
+   "title": "租约管理员强制回收",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-audit-csv-export",
+   "title": "审计 CSV 导出",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-key-policy-update",
+   "title": "调用方凭据策略在线更新",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-workload-bulk-lease-reclaim",
+   "title": "工作负载批量回收活跃租约",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-invocation-csv-export",
+   "title": "调用轨迹 CSV 导出",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-bulk-revoke",
+   "title": "调用方凭据批量吊销",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-lease-admin-extend",
+   "title": "租约管理员在线延长",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-invocation-caller-insights",
+   "title": "调用轨迹按调用方筛选与调用方/错误码聚合",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-key-expiring",
+   "title": "调用方凭据到期预警查询",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-lease-stale-detection",
+   "title": "租约心跳停滞检测",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-caller-error-rate-alert",
+   "title": "调用方错误率 / 租约停滞 / 凭据到期 Webhook 告警",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-delivery-filter",
+   "title": "告警投递记录按事件 / 状态 / Webhook / 时间窗筛选",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-delivery-stats",
+   "title": "告警投递健康统计（窗口内按事件与 Webhook 聚合）",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-alert-delivery-csv-export",
+   "title": "告警投递筛选结果导出 CSV",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-runtime-overview",
+   "title": "租户运行总览",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-tenant-audit-csv-export",
+   "title": "租户配置审计导出 CSV",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-settlement-csv-export",
+   "title": "结算明细导出 CSV",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "wanxing-ai-native-cloud-infra"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wx-fleet-scheduler-overview",
+   "title": "调度账本总览——在万星控制台查看跨机 Fleet 调度器的目标/工作/节点摘要",
+   "declared": "ready",
+   "criteria": 3,
+   "changes": 0,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "no_change"
+  },
+  {
+   "id": "us-wanxing-orchestration-loop",
+   "title": "wanxing 领域的长程编排与自迭代闭环",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "domain-orchestration-wanxing"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wanxing-acp-packet-parallel",
+   "title": "wanxing 的 18 槽工作包切分与 ACP 并行派发",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "domain-orchestration-wanxing"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  },
+  {
+   "id": "us-wanxing-evidence-self-iteration",
+   "title": "wanxing 场景级验证绑定与自迭代收敛",
+   "declared": "ready",
+   "criteria": 2,
+   "changes": 1,
+   "resolved": 0,
+   "archived": 0,
+   "dangling": [
+    "domain-orchestration-wanxing"
+   ],
+   "probes": 0,
+   "probe_ids": [],
+   "last_change_date": null,
+   "computed": "dangling"
+  }
+ ]
+}

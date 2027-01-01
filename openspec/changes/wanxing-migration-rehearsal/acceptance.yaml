@@ -1,0 +1,21 @@
+scenarios:
+  - story: us-wx-local-cloud-migration
+    scenario: acc-wx-mig-1
+    kind: command-succeeds
+    command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A1
+    evidence: "本地在册 pack 与云端已部署 pack 出现同一个身份（按 pack 前缀比对）；两端没有同源 pack 时红"
+  - story: us-wx-local-cloud-migration
+    scenario: acc-wx-mig-2
+    kind: command-succeeds
+    command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A2
+    evidence: "云端公开目录里目标 pack 的实例在册且状态可读；公开面 502 等不可用时如实红"
+  - story: us-wx-local-cloud-migration
+    scenario: acc-wx-mig-3
+    kind: command-succeeds
+    command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A3 --execute
+    evidence: "本机跑通一次真回合并产出可核对 JSON；无 LOCAL_TURN_CMD 时 skip，不伪造成功"
+  - story: us-wx-local-cloud-migration
+    scenario: acc-wx-mig-4
+    kind: command-succeeds
+    command: node scripts/probe-wanxing-migration-rehearsal.mjs --scenario A4 --execute
+    evidence: "经 /a2a/<slug> 打一次真回合成功；账对照交 wanxing-mission-roundtrip A3"
