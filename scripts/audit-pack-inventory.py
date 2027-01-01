@@ -23,6 +23,7 @@ import json
 import os
 import re
 import urllib.request
+import concurrent.futures
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -54,6 +55,17 @@ def domain_of(name: str) -> str:
     return "其他"
 
 
+def classify(badge, team_state, skills):
+    """三分类，和 docs/program/pack-to-ability-layering.md 的判据一致。"""
+    if team_state == "present":
+        return "solution"
+    if badge == "blueprint":
+        return "solution"
+    if badge == "toolkit" and skills <= 2:
+        return "ability"
+    return "bundle"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", default=None)
@@ -61,6 +73,15 @@ def main() -> int:
     args = ap.parse_args()
 
     packs = fetch(f"{FACET}/api/packs?pageSize=200").get("packs", [])
+
+    def detail(pack):
+        try:
+            return fetch(f"{FACET}/api/packs/{pack['id']}")
+        except Exception:
+            return {**pack, "_detail_failed": True}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        details = list(pool.map(detail, packs))
     catalog_note = "live"
     try:
         agents = fetch(f"{WANXING}/api/wanxing/v1/agents").get("agents", [])
@@ -87,7 +108,9 @@ def main() -> int:
             deployed[key]["turns7d"] += int(a.get("turns7d") or 0)
 
     rows = []
-    for p in packs:
+    skill_names: list[str] = []
+    mcp_names: list[str] = []
+    for p in details:
         pid = str(p.get("id"))
         hit = deployed.get(pid.lower())
         is_local = any(pid.lower() in l.lower() for l in local)
@@ -97,10 +120,27 @@ def main() -> int:
             state = "deployed_idle"
         else:
             state = "shelf_only"
+        manifest = p.get("manifest") or {}
+        skills = [
+            s if isinstance(s, str) else str(s.get("name") or s.get("id") or "")
+            for s in (manifest.get("skills") or [])
+        ]
+        mcps = [
+            m if isinstance(m, str) else str(m.get("registryName") or m.get("name") or m.get("url") or m.get("id") or "")
+            for m in (manifest.get("mcpServers") or [])
+        ]
+        skill_names.extend([s for s in skills if s])
+        mcp_names.extend([m for m in mcps if m])
+        team_state = (p.get("team") or {}).get("state")
         rows.append({
             "id": pid,
             "name": p.get("name"),
             "version": p.get("version"),
+            "badge": p.get("badge"),
+            "line": p.get("lineLabel"),
+            "skills": len(skills),
+            "mcp": len(mcps),
+            "klass": classify(p.get("badge"), team_state, len(skills)),
             "domain": domain_of(str(p.get("name") or "")),
             "agents": hit["agents"] if hit else 0,
             "turns7d": hit["turns7d"] if hit else 0,
@@ -122,6 +162,11 @@ def main() -> int:
         "state_dist": {s: sum(1 for r in rows if r["state"] == s) for s in ("deployed_active", "deployed_idle", "shelf_only")},
         "retire_candidates": sum(1 for r in rows if r["retire_candidate"]),
         "domains": {d: len(v) for d, v in sorted(by_domain.items(), key=lambda kv: -len(kv[1]))},
+        "class_dist": {k: sum(1 for r in rows if r["klass"] == k) for k in ("solution", "ability", "bundle")},
+        "skill_entries": len(skill_names),
+        "skill_distinct": len(set(skill_names)),
+        "mcp_entries": len(mcp_names),
+        "mcp_distinct": len(set(mcp_names)),
     }
     payload = {"summary": summary, "rows": rows}
 
@@ -131,6 +176,8 @@ def main() -> int:
         print(f"云端目录取值：{summary['catalog_source']}")
         print(f"注册表 {summary['registry_packs']} 个 pack｜云端在役 {summary['cloud_packs']} 个 pack / {summary['cloud_agents']} 个 agent")
         print(f"状态分布 {summary['state_dist']}｜退役候选 {summary['retire_candidates']}")
+        print(f"三分类 {summary['class_dist']}｜skill 条目 {summary['skill_entries']}（去重 {summary['skill_distinct']}）"
+              f"｜mcp 引用 {summary['mcp_entries']}（去重 {summary['mcp_distinct']}）")
         print("域分布：" + "，".join(f"{d} {n}" for d, n in summary["domains"].items()))
 
     if args.out_dir:
@@ -155,6 +202,8 @@ def render(payload: dict, by_domain) -> str:
         f"- 云端在役：**{s['cloud_packs']}** 个 pack / **{s['cloud_agents']}** 个 agent",
         f"- 只在货架上（shelf_only）：**{s['state_dist']['shelf_only']}**；已上线但 7 日 0 回合（deployed_idle）：**{s['state_dist']['deployed_idle']}**",
         f"- 退役候选（只上架、本地也没装）：**{s['retire_candidates']}**",
+        f"- 三分类（solution / ability / bundle）：**{s['class_dist']}**",
+        f"- 包内 skill 条目 **{s['skill_entries']}**（去重 **{s['skill_distinct']}**）；mcp 引用 **{s['mcp_entries']}**（去重 **{s['mcp_distinct']}**）",
         "",
         "## 域分布",
         "",
@@ -165,9 +214,9 @@ def render(payload: dict, by_domain) -> str:
         live = sum(1 for r in items if r["state"].startswith("deployed"))
         shelf = sum(1 for r in items if r["state"] == "shelf_only")
         lines.append(f"| {d} | {len(items)} | {live} | {shelf} |")
-    lines += ["", "## 明细", "", "| pack | v | 域 | 云端 agent | 7日回合 | 状态 |", "|---|---|---|---|---|---|"]
-    for r in sorted(payload["rows"], key=lambda r: (r["state"], r["domain"], str(r["name"]))):
-        lines.append(f"| {r['name']} | {r['version']} | {r['domain']} | {r['agents']} | {r['turns7d']} | {r['state']} |")
+    lines += ["", "## 明细", "", "| pack | 分类 | v | 域 | skill | agent | 7日回合 | 状态 |", "|---|---|---|---|---|---|---|---|"]
+    for r in sorted(payload["rows"], key=lambda r: (r["klass"], r["state"], str(r["name"]))):
+        lines.append(f"| {r['name']} | {r['klass']} | {r['version']} | {r['domain']} | {r['skills']} | {r['agents']} | {r['turns7d']} | {r['state']} |")
     return "\n".join(lines) + "\n"
 
 

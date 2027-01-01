@@ -1,5 +1,5 @@
 {
- "fetched_at": "2027-01-01T13:01:02+08:00",
+ "fetched_at": "2027-01-01T13:09:05+08:00",
  "agents": [
   {
    "slug": "packs-ut_bjmuw5kxad83kimpmlg-reception",
@@ -21,7 +21,7 @@
    "category": "company",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-xfyxvzonqfelnfigm0djvw-lex-console-copilot",
@@ -42,7 +42,7 @@
    "featured": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-zfmcsx8kw1dwroyqgp6qra-reception",
@@ -64,7 +64,7 @@
    "category": "company",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-_fn7pti9th5jmg3ynqut0w-pack-wire-strategy-lab",
@@ -111,7 +111,7 @@
    "category": "wire",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-_vcfzzuxpgkirsj5pozigg-builder",
@@ -133,7 +133,7 @@
    "category": "company",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-bnmxrv4mdswfswp5aipjww-mentor",
@@ -154,7 +154,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-constellation",
@@ -171,7 +171,7 @@
    "featured": true,
    "turns7d": 7,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-facet",
@@ -187,7 +187,7 @@
    "category": "guide",
    "turns7d": 134,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-guide",
@@ -209,9 +209,9 @@
    "chatable": true,
    "category": "guide",
    "featured": true,
-   "turns7d": 454,
+   "turns7d": 453,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-juchuang",
@@ -227,7 +227,7 @@
    "category": "guide",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-lex",
@@ -244,7 +244,7 @@
    "featured": true,
    "turns7d": 26,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-shilun",
@@ -260,7 +260,7 @@
    "category": "guide",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-wire",
@@ -294,7 +294,7 @@
    "category": "guide",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-yizuo",
@@ -310,7 +310,7 @@
    "category": "guide",
    "turns7d": 47,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-zhengxin",
@@ -326,7 +326,7 @@
    "category": "guide",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-btnrv2p_jhmczqqxcf0gia-intro-zhesi",
@@ -342,7 +342,7 @@
    "category": "guide",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-ddleuicn2qz4hh5x1x0gsg-product-advisor",
@@ -382,7 +382,7 @@
    "category": "consulting",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-ddleuicn2qz4hh5x1x0gsg-project-assessor",
@@ -422,7 +422,7 @@
    "category": "consulting",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-emdgueipicw-rzhkuilslg-acp-report",
@@ -437,7 +437,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-egayyoazvtf0fwllvagaqa-pack-wire-macro-analyst",
@@ -488,7 +488,7 @@
    "category": "research",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z",
+   "status_as_of": "2027-01-01T05:08:57.935Z",
    "cluster": {
     "id": "egaYyOaZVTf0FWlLvaGAQA",
     "name": "投研三镜头",
@@ -553,7 +553,7 @@
    "category": "research",
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z",
+   "status_as_of": "2027-01-01T05:08:57.935Z",
    "cluster": {
     "id": "egaYyOaZVTf0FWlLvaGAQA",
     "name": "投研三镜头",
@@ -580,7 +580,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-i262i0tuwtf9wslex12cow-mission-planner",
@@ -601,7 +601,7 @@
    "category": "planning",
    "turns7d": 13,
    "status": "serving",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-nol2xkatzp2kierrc_gtka-pack-wire-adaptive-rotation-analyst",
@@ -666,7 +666,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-qnhd7b3j1-hkddkzzq_fuq-doc-report-writer",
@@ -687,7 +687,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-thd65-7sfbt_z0kftvhgiw-brief-writer",
@@ -705,7 +705,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-wqpd5rpcfl3qihg6oldamg-pack-wire-decision-review-analyst-d1da519d4",
@@ -763,7 +763,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   },
   {
    "slug": "packs-wqpd5rpcfl3qihg6oldamg-pack-wire-decision-review-analyst",
@@ -822,7 +822,7 @@
    "chatable": true,
    "turns7d": 0,
    "status": "idle",
-   "status_as_of": "2027-01-01T05:00:33.910Z"
+   "status_as_of": "2027-01-01T05:08:57.935Z"
   }
  ]
 }
